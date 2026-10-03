@@ -14,9 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selector and coverage bootstrap, so a project whose tests live outside `test/` gets
   coverage-based test selection instead of running the whole suite for every mutant. It
   defaults to `["test"]`, the previous behaviour.
+- A call route may name a list of functions, a list of modules, or both, one route per
+  module × name pair with the same arity and treatment:
+  `{Logger, [:debug, :info, :warning, :error], :skip}`, `{[Mixpanel, Segment], :track, :skip}`.
+  The matched-no-call warning treats such an entry as one, as it treats `:*`: it warns only
+  when none of the calls it names matched. A `--skip-call` for one of those calls takes it
+  out of the entry and leaves the rest.
 
 ### Changed
 
+- A call route's module can no longer be written as an atom path (`[:Ecto, :Query]` for
+  `Ecto.Query`). That spelling was never documented, and a list in the module slot now
+  means a list of modules; write the module itself.
 - OperandSwap no longer produces a swap that the expression around it cannot observe:
   a calendar or `Version` `compare/2` tested against `:eq` (or any atom except `:lt`/`:gt`),
   or `Date.diff/2` or `a - b` tested for equality with zero, never changes its result when

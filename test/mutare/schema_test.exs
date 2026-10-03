@@ -1410,6 +1410,8 @@ defmodule Mutare.SchemaTest do
       def f(u), do: Mixpanel.track(u, "e", %{})
       def g(x), do: Sentry.capture(x)
       def h(x), do: x + 1
+      def i(x), do: Segment.page(x)
+      def j(x), do: Amplitude.log(x)
     end
     """)
 
@@ -1424,13 +1426,26 @@ defmodule Mutare.SchemaTest do
           # Wrong arity — recorded.
           {Mixpanel, :track, 2, :skip},
           # No such module anywhere — recorded.
-          {Mixpanel.Missing, :track, :any, :raw}
+          {Mixpanel.Missing, :track, :any, :raw},
+          # A name list one of whose names matched (`Segment.page/1`) — one entry, matched.
+          {Segment, [:page, :absent], 1, :raw},
+          # A name list none of whose names matched — recorded whole.
+          {Mixpanel, [:identify, :alias], :skip},
+          # A module list one of whose modules matched (`Amplitude.log/1`) — matched.
+          {[Absent, Amplitude], :log, 1, :raw},
+          # A module list none of whose modules matched — recorded whole.
+          {[Absent, AlsoAbsent], :log, :skip}
         ]
       )
 
-    assert Enum.map(schema.ineffective_call_routes, &Mutare.CallRouting.Spec.key/1) == [
-             {[:Mixpanel], :track, 2},
-             {[:Mixpanel, :Missing], :track, :any}
+    assert Enum.map(
+             schema.ineffective_call_routes,
+             &Enum.map(&1, fn spec -> Mutare.CallRouting.Spec.key(spec) end)
+           ) == [
+             [{[:Mixpanel], :track, 2}],
+             [{[:Mixpanel, :Missing], :track, :any}],
+             [{[:Mixpanel], :identify, :any}, {[:Mixpanel], :alias, :any}],
+             [{[:Absent], :log, :any}, {[:AlsoAbsent], :log, :any}]
            ]
   end
 
@@ -1456,8 +1471,11 @@ defmodule Mutare.SchemaTest do
         ]
       )
 
-    assert Enum.map(schema.ineffective_call_routes, &Mutare.CallRouting.Spec.key/1) == [
-             {:*, :and, 2}
+    assert Enum.map(
+             schema.ineffective_call_routes,
+             &Enum.map(&1, fn spec -> Mutare.CallRouting.Spec.key(spec) end)
+           ) == [
+             [{:*, :and, 2}]
            ]
   end
 

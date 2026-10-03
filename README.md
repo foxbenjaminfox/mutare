@@ -232,6 +232,9 @@ call_routes: [
   # skip the whole call: nothing inside it is mutated, and the call itself is never rewritten
   {Mixpanel, :track, 3, :skip},
 
+  # a list of names (or of modules) is one entry per name: here, the Logger macros at any arity
+  {Logger, [:debug, :info, :notice, :warning, :error], :skip},
+
   # every argument of `from/_` is left as written
   {Ecto.Query, :from, :raw},
 
@@ -247,7 +250,7 @@ call_routes: [
 ]
 ```
 
-An entry is `{Module, :name, arity, treatment}`, or `{Module, :name, treatment}` to match any arity. The treatment is either `:skip` for the whole call, one word for every argument, or a per-position list:
+An entry is `{Module, :name, arity, treatment}`, or `{Module, :name, treatment}` to match any arity. `Module` and `:name` may each be a list, standing for every module × name pair, with the same arity and treatment (`{[Mixpanel, Segment], :track, :skip}`); Mutare warns about such an entry as matching nothing only if none of those calls matched. The treatment is either `:skip` for the whole call, one word for every argument, or a per-position list:
 
 - `:skip` — the whole call is an inert leaf, arguments included. A value piped into the call is its first argument, so `a |> f(b)` is skipped exactly as `f(a, b)` is — a skipped stage in the middle of a chain takes everything upstream with it; to keep those mutants, route the call by position instead (`{Mixpanel, :track, 3, [:expression, :raw, :raw]}`). A skipped call in tail position still gets the enclosing function's return-value mutants (those test the function, not the call). `mix mutare --skip-call Mixpanel.track/3` is the same thing from the command line. `:skip` applies to whatever the name resolves to — `Kernel.if/2` or a special form (`{Kernel.SpecialForms, :case, :skip}`) included. The forms Mutare analyzes structurally (`if`, `case`, the boolean operators, …) accept `:skip` and nothing else, and definitions (`def`, `defmodule`, `use`, …) cannot be routed, and neither can literal or pattern syntax (`{}`, `%{}`, `<<>>`, `=`, …); `# mutare:ignore` is the tool for a definition, `--mutators` or `# mutare:ignore[<family>]` for a literal family.
 - `:raw` — leave the argument exactly as written (no descent, no mutation).

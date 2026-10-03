@@ -95,15 +95,19 @@ defmodule Mutare.Options.Registry do
           ":mutators must be omitted or set to a list of mutators, got: #{inspect(other)}"
   end
 
-  # Resolve and validate `:call_routes` through `Mutare.CallRouting.Registry` into `Mutare.CallRouting.Spec`s. The
-  # resolution is purely syntactic (no reflection), so an entry naming a module that is not a
-  # dependency of the Mutare process (e.g. `Ecto.Query`) is accepted. `nil`/absent means none;
-  # the built-ins (`Kernel.match?`/`destructure`) and mutator-provided macros are merged later,
-  # in `Mutare.Transform`. `Mutare.CallRouting.Registry.resolve/1` raises a descriptive error on a bad entry.
+  # Resolve and validate `:call_routes` through `Mutare.CallRouting.Registry`: one group of
+  # `Mutare.CallRouting.Spec`s per entry (a name list resolves to several), kept grouped so the
+  # ineffective-route diagnostic can speak of the entry as written; a group already resolved
+  # passes through, so an `Options` struct validates as itself. The resolution is purely
+  # syntactic (no reflection), so an entry naming a module that is not a dependency of the Mutare
+  # process (e.g. `Ecto.Query`) is accepted. `nil`/absent means none; the built-in routes
+  # (`Mutare.CallRouting.Registry`'s: `Kernel.match?`/`destructure`, the logging skips) and
+  # mutator-provided ones are merged later, in `Mutare.Transform`.
+  # `Mutare.CallRouting.Registry.resolve_entries/1` raises a descriptive error on a bad entry.
   defp validate_call_routes!(nil), do: []
 
   defp validate_call_routes!(macros) when is_list(macros),
-    do: Mutare.CallRouting.Registry.resolve(macros)
+    do: Mutare.CallRouting.Registry.resolve_entries(macros)
 
   defp validate_call_routes!(other) do
     raise ArgumentError, ":call_routes must be a list of route entries, got: #{inspect(other)}"

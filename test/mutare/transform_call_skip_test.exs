@@ -118,6 +118,29 @@ defmodule Mutare.TransformCallSkipTest do
       assert Enum.frequencies_by(sites, & &1.line) == %{7 => 2, 8 => 2}
       assert_compiles(meta)
     end
+
+    test "a name list routes each name as its own entry would" do
+      %{metamutant: meta, sites: sites} =
+        transform(@local_call_source, [Mutare.Mutators.IfCondition], [
+          {:*, [:foobar, :other], 0, :skip}
+        ])
+
+      # foobar/0 and other/0 are skipped everywhere; foobar/1 is not named at its arity.
+      assert Enum.frequencies_by(sites, & &1.line) == %{7 => 2}
+      assert_compiles(meta)
+    end
+
+    test "a module list routes each module as its own entry would" do
+      %{metamutant: meta, sites: sites} =
+        transform(@local_call_source, [Mutare.Mutators.IfCondition], [
+          {[CallRouteLocal, CallRouteOtherLocal], :foobar, 0, :skip}
+        ])
+
+      # Both modules' remote foobar/0 calls and the imported one are skipped; local calls are
+      # not resolved to their module, as with a single module-specific entry.
+      assert Enum.frequencies_by(sites, & &1.line) == Map.new([5, 7, 8, 19], &{&1, 2})
+      assert_compiles(meta)
+    end
   end
 
   describe "the call-level :skip — an inert leaf" do

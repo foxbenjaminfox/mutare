@@ -790,13 +790,39 @@ defmodule Mutare.OptionsTest do
     test "resolves declarative entries to Macro.Specs (no reflection on the module)" do
       assert Options.new(call_routes: [{Ecto.Query, :from, :any, :raw}]).call_routes ==
                [
-                 %Mutare.CallRouting.Spec{
-                   module: [:Ecto, :Query],
-                   name: :from,
-                   arity: :any,
-                   args: :raw
-                 }
+                 [
+                   %Mutare.CallRouting.Spec{
+                     module: [:Ecto, :Query],
+                     name: :from,
+                     arity: :any,
+                     args: :raw
+                   }
+                 ]
                ]
+    end
+
+    test "keeps a name list's specs together, one group per entry" do
+      assert [[%{name: :debug}, %{name: :info}], [%{name: :track}]] =
+               Options.new(
+                 call_routes: [{Logger, [:debug, :info], :skip}, {Mixpanel, :track, :skip}]
+               ).call_routes
+    end
+
+    test "an Options struct with routes validates as itself" do
+      options =
+        Options.new(
+          call_routes: [{[Logger, MyLog], [:debug, :info], :skip}, {Mixpanel, :track, :skip}]
+        )
+
+      assert Options.new(options) == options
+    end
+
+    test "a group of resolved specs mixed with an unresolved entry is rejected" do
+      [[spec]] = Options.new(call_routes: [{Mixpanel, :track, :skip}]).call_routes
+
+      assert_raise ArgumentError, ~r/must be \{module, name, arity, treatments\}/, fn ->
+        Options.new(call_routes: [[spec, {Segment, :track, :skip}]])
+      end
     end
 
     test "rejects a non-list" do
@@ -820,7 +846,7 @@ defmodule Mutare.OptionsTest do
         Options.new(call_routes: [{Kernel, :def, 2, :skip}])
       end
 
-      assert [%Mutare.CallRouting.Spec{args: :skip}] =
+      assert [[%Mutare.CallRouting.Spec{args: :skip}]] =
                Options.new(call_routes: [{Kernel, :if, 2, :skip}]).call_routes
     end
   end

@@ -346,7 +346,8 @@ defmodule Mix.Tasks.Mutare do
         # aren't mutated; a list treats each position (`:expression`, `:raw`,
         # `:interior`, a keyed `[timeout: :raw]` refinement of a keyword argument);
         # `:*` wildcards a slot: {M, :*, :skip} = whole module, {:*, name, :raw}
-        # = that name in any module (a more specific line overrides)
+        # = that name in any module (a more specific line overrides); a module or
+        # name list, {Logger, [:debug, :info, :warning], :skip}, routes each alike
         call_routes: [{Mixpanel, :track, 3, :skip}, {Ecto.Query, :from, :raw}],
         # extend the built-in timeout table (and any label a companion package
         # documents) to your own functions: {Module, :fun, arity, positions, label}

@@ -147,7 +147,7 @@ defmodule Mutare.Schema do
           ineffective_ignores: [{String.t(), Directive.t(), pos_integer() | nil}],
           unknown_directives: [{String.t(), pos_integer(), String.t()}],
           ineffective_skip_lifting: [Lifting.skip_entry()],
-          ineffective_call_routes: [Mutare.CallRouting.Spec.t()],
+          ineffective_call_routes: [Mutare.CallRouting.Registry.resolved_entry()],
           ineffective_argument_marks: [Mutare.Mutator.mark_declaration()],
           degraded_uses: [degraded_use()]
         }
@@ -748,7 +748,8 @@ defmodule Mutare.Schema do
   # the transform. A `nil` `:mutators` lets `Mutare.Transform` use its default set (we never hard-code that default
   # here); when set it carries the resolved `Mutare.Mutator.Spec`s — including any
   # `{module, opts}` config (e.g. a mutator's `call_option_keys: false`). `:call_routes` carries the
-  # resolved `Mutare.CallRouting.Spec`s (known-macro argument routing), `[]` when none; `:extensions`
+  # resolved `Mutare.CallRouting.Spec`s (known-macro argument routing; the option groups them per
+  # entry, the transform takes them flat), `[]` when none; `:extensions`
   # carries non-mutating modules implementing `Mutare.CallRouting`, `Mutare.UseExpansion`, or both;
   # the transform merges those capabilities with built-ins and enabled mutator capabilities.
   # `:expand_uses` carries the `use`-expansion toggle (default `true`), and `:verify_invariants`
@@ -768,7 +769,7 @@ defmodule Mutare.Schema do
     # `macro_opts`'s `if false` mutant is equivalent (`[call_routes: []]` behaves as no `:call_routes`), but
     # `if true` is a real kill (macros then never reach the transform) on the same [conditional]
     # family/line — so it is deliberately *not* ignored (a line filter would hide the kill).
-    macro_opts = if macros == [], do: [], else: [call_routes: macros]
+    macro_opts = if macros == [], do: [], else: [call_routes: Enum.concat(macros)]
     extension_opts = if extensions == [], do: [], else: [extensions: extensions]
 
     # mutare:ignore[operand_swap] equivalent — disjoint keyword keys read by key, so order is irrelevant
@@ -870,9 +871,10 @@ defmodule Mutare.Schema do
   # entry that reached nothing anywhere in the scan, so the Mix task can warn — otherwise a
   # typo'd module or a wrong arity leaves the entry silently inert. Three facilities, one
   # mechanism: a `:skip_lifting` entry that matched no function (`def parse(input, opts \\ [])`
-  # is arity 2 — the *written* head, not a caller's); a declarative `call_routes:` entry whose key
-  # (`Mutare.CallRouting.Spec.key/1`, wildcards included — a concrete call reaching a wildcard
-  # route through the lookup cascade counts as that route's match) no resolved call hit; and an
+  # is arity 2 — the *written* head, not a caller's); a declarative `call_routes:` entry none of
+  # whose keys (`Mutare.CallRouting.Spec.key/1`, wildcards included — a concrete call reaching a
+  # wildcard route through the lookup cascade counts as that route's match) a resolved call hit —
+  # a name list is one entry, ineffective only when no name in it matched, as a `:*` is; and an
   # `argument_marks:` entry whose `{module, function, arity}` no resolved call carried a mark for.
   # Matches are read off the resolver's stamps (`Mutare.Transform.ConfigMatches`) and unioned from
   # the count pass, which sees every scanned file (a zero-site file included; an unparseable file
@@ -894,10 +896,9 @@ defmodule Mutare.Schema do
             |> MapSet.difference(matched.skip_lifting)
             |> Enum.sort_by(&Lifting.format_entry/1),
           ineffective_call_routes:
-            Enum.reject(
-              options.call_routes,
-              &MapSet.member?(matched.routes, Mutare.CallRouting.Spec.key(&1))
-            ),
+            Enum.reject(options.call_routes, fn specs ->
+              Enum.any?(specs, &MapSet.member?(matched.routes, Mutare.CallRouting.Spec.key(&1)))
+            end),
           ineffective_argument_marks:
             Enum.reject(options.argument_marks, fn {module, fun, arity, _positions, _label} ->
               MapSet.member?(

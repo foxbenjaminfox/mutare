@@ -296,15 +296,15 @@ defmodule Mutare.CallRouting.Spec do
 
     * Elixir module atoms become alias-path lists
     * Erlang module atoms remain atoms
-    * normalized non-empty atom lists pass through unchanged
     * the `:*` wildcard remains `:*`
+
+  A list is not a module reference: in a route entry's module slot it is a list of modules,
+  which `Mutare.CallRouting.Registry` expands before any reaches here.
 
       iex> Mutare.CallRouting.Spec.normalize_module(Ecto.Query)
       [:Ecto, :Query]
       iex> Mutare.CallRouting.Spec.normalize_module(:binary)
       :binary
-      iex> Mutare.CallRouting.Spec.normalize_module([:Ecto, :Query])
-      [:Ecto, :Query]
   """
   @spec normalize_module(term()) :: module_key()
   def normalize_module(@wildcard), do: @wildcard
@@ -319,18 +319,10 @@ defmodule Mutare.CallRouting.Spec do
     end
   end
 
-  def normalize_module(list) when is_list(list) and list != [] do
-    if Enum.all?(list, &is_atom/1) do
-      list
-    else
-      raise ArgumentError, "call route module path must be a list of atoms, got: #{inspect(list)}"
-    end
-  end
-
   def normalize_module(other) do
     raise ArgumentError,
-          "call route module must be a module (Kernel, Ecto.Query), an Erlang atom " <>
-            "(:binary), or an atom path ([:Ecto, :Query]), got: #{inspect(other)}"
+          "call route module must be a module (Kernel, Ecto.Query) or an Erlang atom " <>
+            "(:binary), got: #{inspect(other)}"
   end
 
   defp validate_name(name) when is_atom(name), do: name

@@ -23,7 +23,7 @@ defmodule Mutare.Options do
           paths: [String.t()],
           exclude: [String.t()],
           mutators: [Mutare.Mutator.Spec.t()] | nil,
-          call_routes: list(),
+          call_routes: [Mutare.CallRouting.Registry.resolved_entry()],
           argument_marks: [Mutare.Mutator.mark_declaration()],
           skip_lifting: MapSet.t(Mutare.Lifting.skip_entry()),
           extensions: [Mutare.Extension.Spec.t()],

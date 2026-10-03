@@ -154,10 +154,37 @@ defmodule Mutare.ConfigTest do
                skip_call: "Foo.bar/1"
              )[:call_routes] == [{Other, :f, 2, :raw}, {Foo, :bar, 1, :skip}]
 
+      # A file entry's name list loses only the names a flag took over; emptied, it goes.
+      assert Config.merge(
+               [call_routes: [{Logger, [:debug, :info], :raw}, {Foo, [:bar], 1, :raw}]],
+               skip_call: "Logger.info",
+               skip_call: "Foo.bar/1"
+             )[:call_routes] == [
+               {Logger, [:debug], :raw},
+               {Logger, :info, :any, :skip},
+               {Foo, :bar, 1, :skip}
+             ]
+
+      # Across a module list too: the modules that kept the same names share an entry.
+      assert Config.merge(
+               [call_routes: [{[Logger, MyLog, OtherLog], [:debug, :info], 1, :raw}]],
+               skip_call: "Logger.info/1",
+               skip_call: "OtherLog.info/1"
+             )[:call_routes] == [
+               {[Logger, OtherLog], [:debug], 1, :raw},
+               {[MyLog], [:debug, :info], 1, :raw},
+               {Logger, :info, 1, :skip},
+               {OtherLog, :info, 1, :skip}
+             ]
+
       # An entry the registry would reject is left in place, for Options.new/1 to report.
       assert Config.merge([call_routes: [{Kernel, :if, 2, :raw}]], skip_call: "Foo.bar/1")[
                :call_routes
              ] == [{Kernel, :if, 2, :raw}, {Foo, :bar, 1, :skip}]
+
+      assert Config.merge([call_routes: [{Foo, [], 1, :raw}]], skip_call: "Foo.bar/1")[
+               :call_routes
+             ] == [{Foo, [], 1, :raw}, {Foo, :bar, 1, :skip}]
 
       refute Keyword.has_key?(Config.merge([], []), :call_routes)
     end

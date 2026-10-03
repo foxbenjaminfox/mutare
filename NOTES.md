@@ -15768,3 +15768,36 @@ and result/duration accounting from the observable trace, without reading the op
 state. The focused policy/transition tests passed (11 tests and one property).
 The full suite, including the existing harness, timeout, kill-confirmation and partition
 subprocess tests, passed: 106 doctests, 43 properties, 4,420 tests, zero failures and one skip.
+
+### A route's module and name lists are one entry to the diagnostic (2026-10-03)
+
+`{Logger, [:debug, :info, :warning, :error], :skip}` is shorthand for one route per name, and
+`{[Mixpanel, Segment], :track, :skip}` for one per module; with both, one per pair.
+`Registry.resolve/1` expands them, so the registry, the lookup cascade and the
+duplicate-override check never see a list: two entries naming one call collide as two
+written entries would.
+
+The one place a list is more than shorthand is the matched-no-call warning. A list is
+written as a set ("the logging macros"), so the entry is warned about only when none of the
+calls it names matched, as `{Logger, :*, :skip}` is. Per pair, a copied list of every level
+would warn in any project that never calls `Logger.notice`, until the user trimmed it, and a
+call to that level added later would then mutate unnoticed. The cost is that a misspelled
+name inside a list that otherwise matches goes unreported. To keep the entry as written,
+`Options` holds `call_routes` as one group of specs per entry (`Registry.resolve_entries/1`),
+and the transform and `--list-macros` take them flat.
+
+`--skip-call Logger.info` over a file's list entry removes only the pairs the flag took
+over, so the flag still overrides only the call it names. With lists in both slots the rest
+may not be one module list × one name list, so the entry is rewritten as one per distinct
+set of kept names, the modules that kept it sharing the entry.
+
+**The atom-path module spelling is gone.** `Spec.normalize_module/1` used to pass an atom
+list through as an already-normalized key (`[:Ecto, :Query]`), from the first routing
+registry, where it made normalization idempotent. Nothing internal relied on it — a resolved
+spec travels as a `%Spec{}` — and it was never documented as input, but its error message
+offered it. A module list would have collided with it: `[:ets, :dets]` is both two Erlang
+modules and the path of an Elixir module `ets.dets`, and only a guess from capitalisation
+could tell them apart. A list in the module slot now always means a list of modules.
+
+Left out: lists in the arity slot, `hosted_macros/0` selectors, and `argument_marks:`.
+Nothing has asked for them.

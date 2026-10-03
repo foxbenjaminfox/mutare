@@ -36,22 +36,77 @@ defmodule Mutare.CallRouting.Registry do
   def builtin,
     do: @builtin |> resolve() |> Enum.map(&Entry.static(&1, {:builtin, __MODULE__}))
 
-  @spec resolve([Mutare.CallRouting.route() | Spec.t()] | term()) :: [Spec.t()]
-  def resolve(entries) when is_list(entries), do: Enum.map(entries, &resolve!/1)
+  @typedoc """
+  One route entry, resolved: a spec per call it names — one for an entry naming a module and a
+  function, and one per pair for a module list and/or a name list
+  (`{[Logger, MyApp.Log], [:debug, :info], :any, :skip}` is four). Kept together where a
+  diagnostic must speak of the entry as written (`Mutare.Schema`'s ineffective-route check).
+  An already-resolved entry passes through `resolve_entries/1` unchanged, so `Mutare.Options.new/1`
+  can take back the `Options` it built.
+  """
+  @type resolved_entry :: [Spec.t(), ...]
 
-  def resolve(other) do
+  @type input :: Mutare.CallRouting.route() | Spec.t() | resolved_entry()
+
+  @spec resolve([input()] | term()) :: [Spec.t()]
+  def resolve(entries), do: entries |> resolve_entries() |> Enum.concat()
+
+  @spec resolve_entries([input()] | term()) :: [resolved_entry()]
+  def resolve_entries(entries) when is_list(entries), do: Enum.map(entries, &resolve!/1)
+
+  def resolve_entries(other) do
     raise ArgumentError, ":call_routes must be a list of route entries, got: #{inspect(other)}"
   end
 
-  defp resolve!(%Spec{} = spec), do: spec
-  defp resolve!({module, name, arity, args}), do: Spec.new(module, name, arity, args)
-  defp resolve!({module, name, args}), do: Spec.new(module, name, :any, args)
+  defp resolve!(%Spec{} = spec), do: [spec]
+  defp resolve!({module, name, arity, args}), do: expand(module, name, arity, args)
+  defp resolve!({module, name, args}), do: expand(module, name, :any, args)
 
-  defp resolve!(other) do
+  defp resolve!([%Spec{} | _] = entry) do
+    if Enum.all?(entry, &is_struct(&1, Spec)), do: entry, else: invalid_entry!(entry)
+  end
+
+  defp resolve!(other), do: invalid_entry!(other)
+
+  @spec invalid_entry!(term()) :: no_return()
+  defp invalid_entry!(other) do
     raise ArgumentError,
           "a macro route must be {module, name, arity, treatments} or " <>
             "{module, name, treatments}, got: #{inspect(other)}"
   end
+
+  # A module list and a name list are shorthand for one entry per module × name pair, sharing
+  # arity and treatment. Each module and name is validated by `Spec.new/4`; what is checked here
+  # is what only a list can get wrong. The wildcard is refused inside one: beside `:*` every
+  # other element is redundant.
+  defp expand(module, name, arity, args) do
+    for module <- slot!(module, "module"),
+        name <- slot!(name, "name"),
+        do: Spec.new(module, name, arity, args)
+  end
+
+  defp slot!(values, slot) when is_list(values) do
+    wildcard = inspect(Spec.wildcard())
+
+    cond do
+      values == [] ->
+        raise ArgumentError, "a call route's #{slot} list must not be empty"
+
+      Spec.wildcard() in values ->
+        raise ArgumentError,
+              "a call route's #{slot} list cannot contain #{wildcard}; use #{wildcard} alone " <>
+                "in the #{slot} slot"
+
+      values != Enum.uniq(values) ->
+        raise ArgumentError,
+              "a call route's #{slot} list repeats #{inspect(values -- Enum.uniq(values))}"
+
+      true ->
+        values
+    end
+  end
+
+  defp slot!(value, _slot), do: [value]
 
   @spec from_mutators([Mutator.Spec.t()]) :: [Entry.t()]
   def from_mutators(mutator_specs) when is_list(mutator_specs) do

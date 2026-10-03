@@ -92,11 +92,11 @@ defmodule Mutare.CLI.Diagnostics do
   # `:skip_lifting`: these live in config, not source, so `--strict-ignores` leaves them alone.
   defp warn_ineffective_call_routes(%Schema{ineffective_call_routes: []}), do: :ok
 
-  defp warn_ineffective_call_routes(%Schema{ineffective_call_routes: specs}) do
-    for spec <- specs do
+  defp warn_ineffective_call_routes(%Schema{ineffective_call_routes: entries}) do
+    for specs <- entries do
       IO.puts(
         :stderr,
-        "warning: :call_routes entry #{format_route(spec)} matched no call — check the module " <>
+        "warning: :call_routes entry #{format_route(specs)} matched no call — check the module " <>
           "name, the function name, and the arity (a piped receiver counts toward it)"
       )
     end
@@ -120,8 +120,17 @@ defmodule Mutare.CLI.Diagnostics do
   end
 
   # A route as the user would write it: `{Mixpanel, :track, 3}` / `{Ecto.Query, :*, :any}`.
-  defp format_route(%Mutare.CallRouting.Spec{module: module, name: name, arity: arity}),
-    do: "{#{format_route_module(module)}, #{inspect(name)}, #{inspect(arity)}}"
+  # An entry's specs share an arity and cross its modules with its names, so each slot is
+  # printed back from its distinct values: one bare, several as the list the user wrote.
+  defp format_route([%Mutare.CallRouting.Spec{arity: arity} | _] = specs) do
+    modules = specs |> Enum.map(& &1.module) |> Enum.uniq() |> Enum.map(&format_route_module/1)
+    names = specs |> Enum.map(& &1.name) |> Enum.uniq() |> Enum.map(&inspect/1)
+
+    "{#{format_slot(modules)}, #{format_slot(names)}, #{inspect(arity)}}"
+  end
+
+  defp format_slot([one]), do: one
+  defp format_slot(several), do: "[" <> Enum.join(several, ", ") <> "]"
 
   defp format_route_module(path) when is_list(path), do: inspect(Module.concat(path))
   defp format_route_module(atom), do: inspect(atom)

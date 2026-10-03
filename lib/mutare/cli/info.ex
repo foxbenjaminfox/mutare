@@ -198,7 +198,7 @@ defmodule Mutare.CLI.Info do
   # — omitting them would hide every extension-contributed routing.
   def print_macro_registry(%Options{} = options) do
     specs = Mutators.resolve(options.mutators || Mutators.all())
-    registry = Macros.build(options.call_routes, specs, options.extensions)
+    registry = Macros.build(Enum.concat(options.call_routes), specs, options.extensions)
 
     Mix.shell().info(
       "Known macros (arguments routed specially, not mutated as plain expressions):\n"

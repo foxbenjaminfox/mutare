@@ -18,13 +18,10 @@ defmodule Mutare.CallRouting.RegistryTest do
       assert Spec.normalize_module(:string) == :string
     end
 
-    test "an already-normalized atom path is kept verbatim" do
-      assert Spec.normalize_module([:Ecto, :Query]) == [:Ecto, :Query]
-    end
-
-    test "a malformed module reference raises" do
+    test "a malformed module reference raises, an atom path among them" do
       assert_raise ArgumentError, fn -> Spec.normalize_module("Ecto.Query") end
-      assert_raise ArgumentError, fn -> Spec.normalize_module([:Ecto, "Query"]) end
+      # The key form is not an input spelling: a list in the module slot is a module list.
+      assert_raise ArgumentError, fn -> Spec.normalize_module([:Ecto, :Query]) end
     end
   end
 
@@ -62,6 +59,90 @@ defmodule Mutare.CallRouting.RegistryTest do
 
       assert [%Spec{module: [:Ecto, :Query], name: :from, arity: :any, args: :raw}] =
                Macros.resolve([{Ecto.Query, :from, :raw}])
+    end
+
+    test "a name list resolves to one spec per name, kept together by resolve_entries/1" do
+      assert [
+               [
+                 %Spec{module: [:Logger], name: :debug, arity: :any, args: :skip},
+                 %Spec{module: [:Logger], name: :info, arity: :any, args: :skip}
+               ],
+               [%Spec{name: :from}]
+             ] =
+               Macros.resolve_entries([
+                 {Logger, [:debug, :info], :skip},
+                 {Ecto.Query, :from, :raw}
+               ])
+
+      assert [%Spec{name: :debug, arity: 1}, %Spec{name: :info, arity: 1}] =
+               Macros.resolve([{Logger, [:debug, :info], 1, :skip}])
+    end
+
+    test "a name list must be non-empty, wildcard-free and duplicate-free, each name valid" do
+      assert_raise ArgumentError, ~r/name list must not be empty/, fn ->
+        Macros.resolve([{Logger, [], :skip}])
+      end
+
+      assert_raise ArgumentError, ~r/cannot contain :\*/, fn ->
+        Macros.resolve([{Logger, [:info, :*], :skip}])
+      end
+
+      assert_raise ArgumentError, ~r/name list repeats \[:info\]/, fn ->
+        Macros.resolve([{Logger, [:info, :info], :skip}])
+      end
+
+      assert_raise ArgumentError, ~r/name must be an atom/, fn ->
+        Macros.resolve([{Logger, [:info, "debug"], :skip}])
+      end
+
+      # Each name meets the single-name rules: a structural form takes only :skip.
+      assert_raise ArgumentError, ~r/accepts only :skip/, fn ->
+        Macros.resolve([{Kernel, [:max, :if], 2, :raw}])
+      end
+    end
+
+    test "a module list resolves to one spec per module, crossed with a name list" do
+      assert [
+               [
+                 %Spec{module: [:Mixpanel], name: :track, arity: :any},
+                 %Spec{module: :segment, name: :track, arity: :any}
+               ]
+             ] = Macros.resolve_entries([{[Mixpanel, :segment], :track, :skip}])
+
+      assert [
+               %Spec{module: [:Logger], name: :debug, arity: 1},
+               %Spec{module: [:Logger], name: :info, arity: 1},
+               %Spec{module: [:MyApp, :Log], name: :debug, arity: 1},
+               %Spec{module: [:MyApp, :Log], name: :info, arity: 1}
+             ] = Macros.resolve([{[Logger, MyApp.Log], [:debug, :info], 1, :skip}])
+
+      # Each module wholesale.
+      assert [%Spec{module: [:Sentry], name: :*}, %Spec{module: [:Mixpanel], name: :*}] =
+               Macros.resolve([{[Sentry, Mixpanel], :*, :skip}])
+    end
+
+    test "a module list must be non-empty, wildcard-free and duplicate-free, each module valid" do
+      assert_raise ArgumentError, ~r/module list must not be empty/, fn ->
+        Macros.resolve([{[], :info, :skip}])
+      end
+
+      assert_raise ArgumentError, ~r/module list cannot contain :\*/, fn ->
+        Macros.resolve([{[Logger, :*], :info, :skip}])
+      end
+
+      assert_raise ArgumentError, ~r/module list repeats \[Logger\]/, fn ->
+        Macros.resolve([{[Logger, MyApp.Log, Logger], :info, :skip}])
+      end
+
+      assert_raise ArgumentError, ~r/call route module must be a module/, fn ->
+        Macros.resolve([{[Logger, "MyApp.Log"], :info, :skip}])
+      end
+    end
+
+    test "a name list overlapping another configured entry is a duplicate override" do
+      assert_raise ArgumentError, ~r/duplicate declarative :call_routes entries/, fn ->
+        Macros.build([{Logger, [:debug, :info], :skip}, {Logger, :info, :any, :raw}], [])
+      end
     end
 
     test "is idempotent on an already-resolved spec" do

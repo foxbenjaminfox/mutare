@@ -88,5 +88,10 @@ route it instead of annotating each line:
 
 ```elixir
 # .mutare.exs
-call_routes: [{MyApp.Telemetry, :emit, 2, :skip}, {Sentry, :*, :skip}]
+call_routes: [
+  {MyApp.Telemetry, :emit, 2, :skip},
+  {Sentry, :*, :skip},
+  # a name (or module) list routes each alike
+  {Logger, [:debug, :info, :notice, :warning, :error], :skip}
+]
 ```

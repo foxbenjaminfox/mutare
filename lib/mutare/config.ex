@@ -313,8 +313,8 @@ defmodule Mutare.Config do
   # Merging is by normalized route key (`{module, name, arity}`, however either side spelt it): a
   # file entry for the same call is replaced — the flag wins for that call, and the registry's
   # one-override-per-key rule is never tripped — unrelated entries stay, and a skip repeated on the
-  # command line is stated once. `Module.function` (no arity) skips every arity; `Module.*` skips
-  # the whole module.
+  # command line is stated once. A file entry's module or name list loses only the pairs a flag
+  # took over. `Module.function` (no arity) skips every arity; `Module.*` skips the whole module.
   defp append_skip_calls(config, flags) do
     case Keyword.get_values(flags, :skip_call) do
       [] ->
@@ -327,13 +327,62 @@ defmodule Mutare.Config do
         keys = skips |> Enum.map(&route_key/1) |> Enum.reject(&is_nil/1) |> MapSet.new()
 
         Keyword.update(config, :call_routes, skips, fn existing ->
-          Enum.reject(List.wrap(existing), &MapSet.member?(keys, route_key(&1))) ++ skips
+          Enum.flat_map(List.wrap(existing), &without_keys(&1, keys)) ++ skips
         end)
     end
   end
 
-  # The normalized key of a `call_routes:` entry (`{module_key, name, arity}`), or `nil` for one
-  # the registry would reject — left in place here so `Mutare.Options.new/1` reports it properly.
+  # A list in the module or name slot stands for every module × name pair it crosses. The pairs
+  # a flag took over leave; the rest are written back with the modules that kept the same names
+  # sharing one entry, so `{[A, B], [:x, :y], …}` minus `A.x` is `{[A], [:y], …}` and
+  # `{[B], [:x, :y], …}`. An empty list is left for `Mutare.Options.new/1` to report.
+  defp without_keys(entry, keys) when tuple_size(entry) in [3, 4] do
+    {module_slot, name_slot} = {elem(entry, 0), elem(entry, 1)}
+    names = List.wrap(name_slot)
+
+    kept =
+      for module <- List.wrap(module_slot) do
+        {module, Enum.reject(names, &MapSet.member?(keys, pair_key(entry, module, &1)))}
+      end
+
+    cond do
+      module_slot == [] or name_slot == [] -> [entry]
+      Enum.all?(kept, fn {_module, kept_names} -> kept_names == names end) -> [entry]
+      true -> kept |> regroup() |> Enum.map(&rewrite(entry, &1))
+    end
+  end
+
+  defp without_keys(entry, _keys), do: [entry]
+
+  defp pair_key(entry, module, name),
+    do: entry |> put_elem(0, module) |> put_elem(1, name) |> route_key()
+
+  # `[{module, names}]` → `[{modules, names}]`, one per distinct non-empty `names`, in first-seen order.
+  defp regroup(kept) do
+    Enum.reduce(kept, [], fn
+      {_module, []}, groups ->
+        groups
+
+      {module, names}, groups ->
+        case List.keyfind(groups, names, 1) do
+          {modules, ^names} -> List.keyreplace(groups, names, 1, {modules ++ [module], names})
+          nil -> groups ++ [{[module], names}]
+        end
+    end)
+  end
+
+  # A slot keeps the spelling it was written in: a bare atom stays bare (it held one value).
+  defp rewrite(entry, {modules, names}) do
+    entry
+    |> put_elem(0, respell(elem(entry, 0), modules))
+    |> put_elem(1, respell(elem(entry, 1), names))
+  end
+
+  defp respell(slot, values) when is_list(slot), do: values
+  defp respell(_slot, [value]), do: value
+
+  # The normalized key of a single-name `call_routes:` entry (`{module_key, name, arity}`), or
+  # `nil` for one the registry would reject — left in place here so `Mutare.Options.new/1` reports it properly.
   defp route_key(entry) do
     [spec] = Mutare.CallRouting.Registry.resolve([entry])
     Mutare.CallRouting.Spec.key(spec)

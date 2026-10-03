@@ -83,7 +83,12 @@ defmodule Mutare.CallRouting.MeaningPropertyTest do
 
   # --- building -----------------------------------------------------------------
 
-  defp route({{m, n, a}, treatment}), do: {m, n, a, treatment}
+  # Keys are generated in the registry's normalized form, the one calls are looked up by; a
+  # route entry writes the module itself (`A.B`, not `[:A, :B]`).
+  defp route({{m, n, a}, treatment}), do: {written(m), n, a, treatment}
+
+  defp written(module) when is_list(module), do: Module.concat(module)
+  defp written(module), do: module
 
   defp build(config, code) do
     [a, b] = GeneratedRoutes.providers()
@@ -141,7 +146,7 @@ defmodule Mutare.CallRouting.MeaningPropertyTest do
         forall new_key <- such_that(k <- key(), when: not MapSet.member?(configured, k)) do
           before = build(config, code)
           after_ = build(config ++ [{new_key, :skip}], code)
-          added = Spec.new(elem(new_key, 0), elem(new_key, 1), elem(new_key, 2), :skip)
+          added = Spec.new(written(elem(new_key, 0)), elem(new_key, 1), elem(new_key, 2), :skip)
 
           Enum.all?(@calls, fn call ->
             was = meaning(before, call)

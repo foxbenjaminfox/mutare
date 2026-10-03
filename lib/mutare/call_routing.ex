@@ -139,7 +139,7 @@ defmodule Mutare.CallRouting do
 
   ## Route forms and precedence
 
-  A route is `{module, name, arity, treatments}` or `{module, name, treatments}` for any arity, where `treatments` is `:skip`, one position for every argument, or a per-position list (padded with `:expression`). `:*` in the name position covers a whole module; `:*` in the module position is the last-resort name-only match for calls whose module cannot be resolved. Exact routes beat any-arity routes, which beat whole-module routes, which beat name-only routes — so `{Mixpanel, :*, :skip}` plus `{Mixpanel, :track, 3, [:expression, :raw, :raw]}` skips every Mixpanel call except `track/3`, which mutates its first argument.
+  A route is `{module, name, arity, treatments}` or `{module, name, treatments}` for any arity, where `treatments` is `:skip`, one position for every argument, or a per-position list (padded with `:expression`). The module and the name may each be a list, shorthand for one route per module × name pair with the same arity and treatments: `{Logger, [:debug, :info, :warning, :error], :any, :skip}`, `{[Mixpanel, Segment], :track, :skip}`. `:*` in the name position covers a whole module; `:*` in the module position is the last-resort name-only match for calls whose module cannot be resolved. Exact routes beat any-arity routes, which beat whole-module routes, which beat name-only routes — so `{Mixpanel, :*, :skip}` plus `{Mixpanel, :track, 3, [:expression, :raw, :raw]}` skips every Mixpanel call except `track/3`, which mutates its first argument.
 
   Identical declarations from multiple code providers coalesce. Conflicting code-provided routes raise `Mutare.CallRouting.ContractError` instead of depending on configuration order. A declarative `call_routes:` entry is an explicit final override for its key, restricted to the user-tier vocabulary above; a configured `:skip` that displaces an adapter's hosted route is honoured (the user turned the call off), not reported as the adapter's contract violation. A configured `:skip` withholds mutation, not what the declaration it displaced — or shadowed, when a more specific skip wins over an any-arity, module-wide or name-only declaration — said the arguments *mean*: `destructure/2`'s pattern still binds and `match?/2`'s still binds nothing for the analysis that decides what an enclosing mutant must preserve, whether the skipped call is read directly or inside another skipped call's arguments — a static declaration is read as declared, a classifier the skip withholds (or providers that disagreed) as unknown, which withholds the dependent mutants. A configured positional route replaces the meaning too. The `--skip-call Module.fun/arity` flag is the CLI spelling of a `:skip` entry.
 
@@ -159,7 +159,8 @@ defmodule Mutare.CallRouting do
   modules, subject to the precedence of more specific routes above.
 
   A configured route (or mark) that matched no call anywhere in a full scan is reported as a
-  warning, so a typo'd module or a wrong arity never sits silently inert.
+  warning, so a typo'd module or a wrong arity never sits silently inert. An entry with a list
+  is one entry, warned about only when none of the calls it names matched — as `:*` is.
 
   ## The committed surface
 
@@ -178,11 +179,11 @@ defmodule Mutare.CallRouting do
   @typedoc """
   A call route entry returned by `c:call_routes/0`: a `{module, name, arity, treatment}`
   4-tuple or a `{module, name, treatment}` 3-tuple (arity `:any`). `module`/`name`/`arity` may be
-  the wildcard `:*`; `treatment` is the call-level `:skip`, a static `t:treatment/0`, a list of
+  the wildcard `:*`; `module` and `name` may also be non-empty lists, one route per pair; `treatment` is the call-level `:skip`, a static `t:treatment/0`, a list of
   treatments, or the `:routing` classifier sentinel.
   """
-  @type route_module :: atom()
-  @type route_name :: atom()
+  @type route_module :: atom() | [atom(), ...]
+  @type route_name :: atom() | [atom(), ...]
   @type route_arity :: non_neg_integer() | :any | :*
   @type route_args :: :skip | treatment() | [treatment()] | :routing
   @type route ::

@@ -15,8 +15,10 @@ defmodule Mutare.CLI.DiagnosticsTest do
   test "an ineffective :call_routes entry is named as the user wrote it" do
     schema = %Schema{
       ineffective_call_routes: [
-        Mutare.CallRouting.Spec.new(Mixpanel, :track, 2, :skip),
-        Mutare.CallRouting.Spec.new(Ecto.Query, :*, :any, :raw)
+        [Mutare.CallRouting.Spec.new(Mixpanel, :track, 2, :skip)],
+        [Mutare.CallRouting.Spec.new(Ecto.Query, :*, :any, :raw)],
+        Mutare.CallRouting.Registry.resolve([{Logger, [:debug, :info], :skip}]),
+        Mutare.CallRouting.Registry.resolve([{[Mixpanel, :segment], [:track, :page], 2, :skip}])
       ]
     }
 
@@ -24,6 +26,11 @@ defmodule Mutare.CLI.DiagnosticsTest do
 
     assert err =~ "warning: :call_routes entry {Mixpanel, :track, 2} matched no call"
     assert err =~ "warning: :call_routes entry {Ecto.Query, :*, :any} matched no call"
+    assert err =~ "warning: :call_routes entry {Logger, [:debug, :info], :any} matched no call"
+
+    assert err =~
+             "warning: :call_routes entry {[Mixpanel, :segment], [:track, :page], 2} matched no call"
+
     assert err =~ "a piped receiver counts toward it"
   end
 
@@ -41,7 +48,7 @@ defmodule Mutare.CLI.DiagnosticsTest do
     # Config entries are warning-only even under `--strict-ignores`, which is scoped to the
     # `# mutare:` comment namespace.
     schema = %Schema{
-      ineffective_call_routes: [Mutare.CallRouting.Spec.new(Mixpanel, :track, 2, :skip)]
+      ineffective_call_routes: [[Mutare.CallRouting.Spec.new(Mixpanel, :track, 2, :skip)]]
     }
 
     capture_io(:stderr, fn ->
