@@ -94,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--only` no longer makes a configured `skip_lifting:`, `call_routes:` or
   `argument_marks:` entry that matches only outside the `--only` paths warn as matching
   nothing.
+- A run stopped early by `--time-budget` or `--max-survivors` no longer spends minutes
+  before it finishes. Each mutant's run used to receive a copy of every mutant's test
+  selection, which on a large suite is over a hundred megabytes; after an early stop the
+  copies for the untested mutants continued, one after another (about ten minutes for
+  6,550 mutants on a 6,777-test suite). Every mutant's run also waited for its copy
+  before starting.
 - On Elixir 1.18 and 1.19, a kept sandbox rebuilds a dependency whose `mix.lock` entry
   changed. It used to keep its old build: after an upgrade that moved the version
   requirement, the compile failed with `does not match the requirement`, and after one

@@ -58,8 +58,18 @@ defmodule Mutare.Runner.PartitionCheck do
       kills ->
         ctx.on_phase.({:checking_partitions, length(kills)})
 
+        # Each task gets the selection of its own kill only, and no reporter (it reports
+        # nothing): a task copies what its closure and input hold, and the whole selection of a
+        # `:tests` run, like a reporter's state, is run-sized (`Mutare.Runner.Stream` does the
+        # same for each mutant's task).
+        task_ctx = %{ctx | reporter: &unreported/1}
+
         kills
-        |> Task.async_stream(&rerun(ctx, &1), max_concurrency: length(kills), timeout: :infinity)
+        |> Enum.map(&{&1, %{task_ctx | selection: own_selection(ctx, &1)}})
+        |> Task.async_stream(fn {kill, kill_ctx} -> rerun(kill_ctx, kill) end,
+          max_concurrency: length(kills),
+          timeout: :infinity
+        )
         |> Enum.flat_map(fn {:ok, failed} -> failed end)
         # Drain every concurrent check before confirming timeouts without contention.
         |> Enum.flat_map(&confirm_timeout(ctx, &1))
@@ -80,6 +90,13 @@ defmodule Mutare.Runner.PartitionCheck do
     |> Enum.sort()
     |> Enum.map(fn {_partition, kills} -> Enum.min_by(kills, & &1.duration_ms) end)
   end
+
+  defp unreported(_result), do: :ok
+
+  defp own_selection(%RunCtx{selection: {:selective, outcomes}}, %Result{site: site}),
+    do: {:selective, Map.take(outcomes, [site.id])}
+
+  defp own_selection(%RunCtx{selection: selection}, _kill), do: selection
 
   # The kill's tests, rerun on its own partition with no mutant.
   defp rerun(%RunCtx{} = ctx, %Result{site: site, partition: partition} = kill) do

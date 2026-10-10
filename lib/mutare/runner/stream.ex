@@ -27,15 +27,24 @@ defmodule Mutare.Runner.Stream do
     # in-flight stragglers (≤ one per worker, exactly as before) complete, and every later site comes
     # back a trivial skip.
     capped = :atomics.new(1, signed: false)
+    deadline = ctx.deadline
+
+    # The task body must not close over `ctx`: a task copies everything its closure and input
+    # hold, and the `:tests` selection maps every mutant to its covering test names (128 MB on
+    # a 6,777-test suite), so each task paid for a copy of the whole run's selection — and
+    # draining an early stop's skipped remainder took minutes. Each task gets the context it
+    # needs, built here in the collecting process.
+    task_ctx = %{ctx | reporter: &unreported/1}
 
     sites
+    |> Elixir.Stream.map(&{&1, for_site(task_ctx, &1)})
     |> Task.async_stream(
-      fn site ->
+      fn {site, site_ctx} ->
         cond do
           :atomics.get(capped, 1) == 1 ->
             :capped
 
-          past_deadline?(ctx.deadline) ->
+          past_deadline?(deadline) ->
             :atomics.put(capped, 1, 1)
             :capped
 
@@ -43,7 +52,7 @@ defmodule Mutare.Runner.Stream do
             # No reporting here — that's the collector's call to make (this result may still be
             # discarded as a post-stop straggler). Hydration stays in the worker, where it
             # parallelises (NOTES "Deferred site-code hydration").
-            MutantRun.run(ctx, site)
+            MutantRun.run(site_ctx, site)
         end
       end,
       # `max_concurrency` is driven from the pool itself so it can never drift from
@@ -56,6 +65,17 @@ defmodule Mutare.Runner.Stream do
     )
     |> collect_until_stop(ctx, capped)
   end
+
+  # `ctx` as one site's run reads it: the selection holds that site's entry alone. A run-all
+  # selection is the same for every site and carries nothing per mutant.
+  defp for_site(%RunCtx{selection: {:selective, outcomes}} = ctx, site),
+    do: %{ctx | selection: {:selective, Map.take(outcomes, [site.id])}}
+
+  defp for_site(%RunCtx{} = ctx, _site), do: ctx
+
+  # A task's reporter: reporting is the collector's (`collect_until_stop/3`), and a reporter
+  # can hold run-sized state (5.8 MB under `--events` on the same suite) a task would copy.
+  defp unreported(_result), do: :ok
 
   # The monotonic instant the wall-clock budget (`--time-budget`) expires, or nil when unset. Read
   # once, here, so the clock starts as the per-mutant phase begins (compile/baseline/probe are not
