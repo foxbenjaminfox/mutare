@@ -94,4 +94,79 @@ defmodule Mutare.Runner.BaselineRunnerTest do
       assert Enum.map(run.results, & &1.status) == [:killed]
     end
   end
+
+  describe "run/2 (the probe as the baseline)" do
+    # Every suite run logs whether it captured coverage and which mutant it ran, so a test can
+    # read back the sequence of runs the sandbox saw.
+    defp logging_project(name) do
+      Project.build(name, %{
+        "lib/flaky.ex" => "defmodule Flaky do\n  def add(a, b), do: a + b\nend\n",
+        "test/flaky_test.exs" => """
+        defmodule FlakyTest do
+          use ExUnit.Case
+
+          test "adds" do
+            run = {
+              System.get_env("#{Mutare.Coverage.Recorder.env_var()}") != nil,
+              System.get_env("#{Mutare.Selector.env_var()}")
+            }
+
+            File.write!("runs.log", inspect(run) <> "\\n", [:append])
+            assert Flaky.add(1, 2) == 3
+          end
+        end
+        """
+      })
+    end
+
+    defp runs(sandbox) do
+      sandbox
+      |> Path.join("runs.log")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&(&1 |> Code.eval_string() |> elem(0)))
+    end
+
+    @probe {true, "0"}
+    @baseline {false, "0"}
+
+    @tag :runner
+    @tag timeout: 180_000
+    test "a green probe is the only run before the mutants" do
+      %{project: project, sandbox: sandbox} = logging_project(:probe_is_baseline)
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+
+      assert Enum.map(run.results, & &1.status) == [:killed]
+      assert run.baseline_ms > 0
+      assert [@probe | mutants] = runs(sandbox)
+      refute @baseline in mutants
+    end
+
+    @tag :runner
+    @tag timeout: 180_000
+    test "a whole-suite selection also runs the plain baseline, which times its cap" do
+      %{project: project, sandbox: sandbox} = logging_project(:probe_then_baseline)
+
+      assert {:ok, _run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 test_selection: :full,
+                 mutators: [:arithmetic]
+               )
+
+      assert [@probe, @baseline | _mutants] = runs(sandbox)
+    end
+
+    @tag :runner
+    @tag timeout: 180_000
+    test "several baseline runs are plain runs ahead of the probe" do
+      %{project: project, sandbox: sandbox} = logging_project(:baseline_runs_first)
+
+      assert {:ok, _run} =
+               Mutare.run(project, sandbox: sandbox, baseline_runs: 2, mutators: [:arithmetic])
+
+      assert [@baseline, @baseline, @probe | _mutants] = runs(sandbox)
+    end
+  end
 end

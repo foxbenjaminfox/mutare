@@ -701,7 +701,7 @@ defmodule Mutare.Options.Registry do
   defp show_compile_timeout(nil), do: "uncapped"
   defp show_compile_timeout(ms), do: to_string(ms)
 
-  defp show_probe_timeout(nil), do: "derived from the per-mutant cap"
+  defp show_probe_timeout(nil), do: "10× the per-mutant cap, after a baseline"
   defp show_probe_timeout(ms), do: to_string(ms)
 
   defp show_schedulers(:all), do: "all (workers are not trimmed)"

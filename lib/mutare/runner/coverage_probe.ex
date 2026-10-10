@@ -2,11 +2,11 @@ defmodule Mutare.Runner.CoverageProbe do
   @moduledoc """
   Select the test files to run for each mutant — coverage-driven test selection.
 
-  Runs *after* `Mutare.Runner.Baseline` has confirmed the suite green and measured
-  the timing; this module is purely about coverage and never green-checks or times
-  anything. Keeping the two apart is the point: folding coverage into the baseline
-  made `baseline_ms` a sum of per-file process boots (an inflated timeout cap), and
-  meant the suite was never confirmed green *together* — only file-by-file.
+  The probe is a whole-suite run with no mutant active, so a green probe has also
+  checked what `Mutare.Runner.Baseline` checks: `run_green/4` is that single run, timed,
+  and `Mutare.Runner` uses it in place of the baseline when it can. `run/4` is the
+  probe alone, after a plain baseline has confirmed the suite green and timed it, so
+  it never green-checks or times anything.
 
   It is **one instrumented suite run**. The probe runs `mix test` once at baseline
   with the coverage-capture flag set, so the metamutant self-records — *in the test
@@ -70,12 +70,13 @@ defmodule Mutare.Runner.CoverageProbe do
   whole suite — prohibitive on a large project — a failed probe run is retried
   once before degrading: the baseline was green moments earlier, so a probe
   failure is usually a flaky test, and one extra suite run is cheap next to a
-  whole run's selection quality. The probe run is wall-clock capped for the same reason (by
-  default a generous multiple of the per-mutant cap, since instrumentation adds
-  overhead a plain baseline doesn't have; `:probe_timeout` sets an explicit cap
-  instead): a pathological interaction between the coverage capture and the
-  target's hot loops must degrade to run-all, not hang the whole run at the
-  probe stage forever.
+  whole run's selection quality. The probe run is wall-clock capped for the same reason: a
+  pathological interaction between the coverage capture and the target's hot loops must
+  degrade to run-all, not hang the whole run at the probe stage. `:probe_timeout` sets the
+  cap; after a baseline it is by default a generous multiple (ten) of the per-mutant cap,
+  since instrumentation adds overhead a plain baseline doesn't have. A probe that stands for
+  the baseline has no per-mutant cap to derive one from, and is uncapped unless
+  `:probe_timeout` is set, as a baseline is.
 
   Every path into "run the whole suite" is loud. The selection's `summarize/1` counts
   whole-suite runs apart from narrowed ones and carries the run-all reason, and
@@ -162,6 +163,35 @@ defmodule Mutare.Runner.CoverageProbe do
     else
       {:error, %{cause: _} = degrade} -> {:run_all, degrade}
       {:error, error} -> {:run_all, %{cause: :dump_unreadable, error: error}}
+    end
+  end
+
+  @doc """
+  The probe run as the run's green check: one attempt, timed, that stands for the baseline
+  when it passes.
+
+  A probe is a whole-suite run with no mutant active, so a green one has checked what
+  `Mutare.Runner.Baseline` checks. Returns `{:ok, ms, selection}` when the run exits green
+  and its dump reads back, else `:not_green` — a red suite, an overrun, or an unusable
+  dump, which the caller tells apart by running the plain baseline. `ms` includes the
+  capture's overhead, which grows with the number of instrumented mutants the suite
+  executes. Takes the same options as `run/4`.
+  """
+  @spec run_green(Path.t(), Schema.t(), :tests | :coverage | :full, Invocation.run_opts()) ::
+          {:ok, non_neg_integer(), selection()} | :not_green
+  def run_green(sandbox, %Schema{} = schema, mode, opts \\ [])
+      when mode in [:tests, :coverage, :full] do
+    root = Path.expand(sandbox)
+    dump = Path.join(root, Recorder.dump_file())
+    File.rm(dump)
+
+    {micros, {_output, status}} = :timer.tc(fn -> run_probe(sandbox, root, dump, opts) end)
+
+    with true <- Exit.success?(status),
+         {:ok, coverage} <- Coverage.read_dump(dump, Mutare.RuntimeId.index(schema.sites)) do
+      {:ok, div(micros, 1000), select(mode, schema, coverage)}
+    else
+      _ -> :not_green
     end
   end
 

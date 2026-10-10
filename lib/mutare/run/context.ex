@@ -6,8 +6,9 @@ defmodule Mutare.Run.Context do
   path and `--app`/`--workspace`) and the four optional live-progress hooks
   (`reporter`, `on_phase`, `on_start`, `on_scan`).
 
-  `on_phase` receives both the phase-transition atoms (`:compiling` → `:baseline`
-  → `:coverage_probe` → `{:running, total}`) and structured **detail** events fired
+  `on_phase` receives both the phase-transition atoms (`:compiling`, then
+  `:coverage_probe` and `:baseline` in the order `Mutare.Runner` runs them — either may
+  come first, and the baseline may not run at all — then `{:running, total}`) and structured **detail** events fired
   alongside them — `{:compiled, ms}`, `{:baseline_done, ms}`, `{:coverage_done,
   summary}` (the test selection, whole-suite runs counted apart — see `Mutare.Runner`),
   `{:run_config, cfg}` (from `Mutare.Runner`), and `{:seed_app_build,

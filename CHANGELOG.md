@@ -55,6 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   narrowed every `--only` and `--line`. Nothing sets it since `--since` moved to
   `within_lines`. An `only_files:` key fails, and its error says to list the files in
   `paths:`.
+- A run makes one whole-suite run before its mutants instead of two when it can: the
+  coverage probe, which runs no mutant, now also serves as the green baseline check and
+  times the per-mutant cap. The plain baseline still runs when the probe fails, when
+  `--baseline-runs` is above 1, and when a mutant's test selection is the whole suite. A
+  scoped run (`--only`, `--line`, `--since`) of a Phoenix app with a two-minute suite saves
+  those two minutes. The `--events` phases follow: `baseline` comes after
+  `coverage_probe`, or not at all.
 - OperandSwap no longer produces a swap that the expression around it cannot observe:
   a calendar or `Version` `compare/2` tested against `:eq` (or any atom except `:lt`/`:gt`),
   or `Date.diff/2` or `a - b` tested for equality with zero, never changes its result when

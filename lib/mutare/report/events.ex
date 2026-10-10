@@ -13,8 +13,9 @@ defmodule Mutare.Report.Events do
     * `start` — the run has started, and its scan with it. `version` is this format's version
       (#{@version}), `mutare` the Mutare version.
     * `scanned` — the scan is done: `mutants` will be tested, from `files` files.
-    * `phase` — the run entered `phase`: `compiling`, `baseline`, `coverage_probe`, `running`
-      (with `mutants`, the number it will test), `confirming_timeouts` (with `mutants`, the
+    * `phase` — the run entered `phase`: `compiling`; `coverage_probe` and `baseline`, in
+      either order, the baseline only when the probe could not stand for it (a probe that
+      passes is also the green check); `running` (with `mutants`, the number it will test), `confirming_timeouts` (with `mutants`, the
       number of provisional timeouts to re-run one at a time), and, under `--partition-env`,
       `checking_partitions` (with `partitions`, the number whose environment it re-runs one
       kill's tests in with no mutant active).

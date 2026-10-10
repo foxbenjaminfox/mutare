@@ -106,7 +106,7 @@ defmodule Mutare.Options.RegistryTest do
              {"timeout", "derived from baseline run"},
              {"timeout_multiplier", "3.0"},
              {"compile_timeout", "1800000"},
-             {"probe_timeout", "derived from the per-mutant cap"},
+             {"probe_timeout", "10× the per-mutant cap, after a baseline"},
              {"max_heap_mb", "(no cap)"},
              {"baseline_runs", "1"},
              {"baseline_retries", "0"},

@@ -413,7 +413,7 @@ defmodule Mutare.OptionsTest do
   end
 
   describe ":probe_timeout" do
-    test "defaults to nil (derived from the per-mutant cap) and accepts a positive integer (ms)" do
+    test "defaults to nil (10× the per-mutant cap, after a baseline) and accepts a positive integer (ms)" do
       assert Options.new([]).probe_timeout == nil
       assert Options.new(probe_timeout: 600_000).probe_timeout == 600_000
       assert Options.new(probe_timeout: nil).probe_timeout == nil

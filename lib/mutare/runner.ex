@@ -10,7 +10,7 @@ defmodule Mutare.Runner do
 
   ## Baseline + coverage probe
 
-  Before the per-mutant loop we run the test suite once and ensure it passes (`Mutare.Runner.Baseline`) — then build a per-mutant test selection (`Mutare.Runner.CoverageProbe`) which picks the test files each mutant needs (or marks it `:no_coverage`). The two are split on purpose: a failing baseline test aborts, while coverage is advisory and degrades to running everything. The baseline can be run more than once (`:baseline_runs`) to catch a flaky suite: runs that disagree abort with `:baseline_flaky` rather than let a flaky test manufacture false mutant kills. A consistently red baseline attempt can also be retried (`:baseline_retries`, default 0) to survive startup/load flakes without weakening `:baseline_runs`' mixed-outcome check. See those modules for the selection modes.
+  Before the per-mutant loop the suite must pass with no mutant active, and a per-mutant test selection (`Mutare.Runner.CoverageProbe`) picks the test files each mutant needs (or marks it `:no_coverage`). One run usually does both: the coverage probe is itself a whole-suite run with no mutant active, so when it passes it stands for the baseline, and its time is the yardstick for the per-mutant cap. The plain, uninstrumented baseline (`Mutare.Runner.Baseline`) runs when that is not enough: when the probe fails (a red suite aborts, while coverage, being advisory, degrades to running everything), when `:baseline_runs` asks for a flakiness check, and when some mutant's selection is the whole suite, whose cap the probe's capture overhead would inflate. The baseline can be run more than once (`:baseline_runs`) to catch a flaky suite: runs that disagree abort with `:baseline_flaky` rather than let a flaky test manufacture false mutant kills. A consistently red baseline attempt can also be retried (`:baseline_retries`, default 0) to survive startup/load flakes without weakening `:baseline_runs`' mixed-outcome check. See those modules for the selection modes.
 
   ## Unanimous kill reruns
 
@@ -329,18 +329,9 @@ defmodule Mutare.Runner do
       # would execute. Only the one compile keeps the whole machine.
       fixed_opts = [{:schedulers, options.schedulers} | fixed_opts]
 
-      with {:ok, baseline_ms} <-
-             run_baseline(
-               on_phase,
-               sandbox,
-               options.baseline_runs,
-               options.baseline_retries,
-               fixed_opts
-             ) do
-        # Verbose-only detail: the baseline timing the cap is scaled from.
-        on_phase.({:baseline_done, baseline_ms})
+      with {:ok, baseline_ms, selection} <-
+             baseline_and_selection(schema, sandbox, context, fixed_opts) do
         cap = timeout_cap(baseline_ms, schema, options)
-        selection = probe_coverage(schema, sandbox, context, cap, fixed_opts)
 
         # Per owning app, the test dirs a whole-suite run may be narrowed to (the app +
         # its declared dependents). Empty for a single project, and when nothing broad
@@ -419,17 +410,45 @@ defmodule Mutare.Runner do
     end
   end
 
-  # The coverage probe, announced and run after a green baseline under the fixed (pre-pool)
-  # run options `opts` (partition, heap cap, schedulers, project root) plus its own `cap`.
-  # Returns the per-mutant test selection; `run_mutants/4` fires its `{:coverage_done, …}`
-  # once the umbrella scopes are in.
-  defp probe_coverage(schema, sandbox, %Context{} = context, cap, opts) do
-    options = context.options
+  # The green check, the timing the cap is scaled from, and the per-mutant selection.
+  #
+  # One whole-suite run gives all three when it can: the probe runs no mutant, so a green
+  # probe has checked what the baseline checks, and on a scoped run its capture costs next to
+  # nothing (NOTES "The probe is the baseline"). Its time includes the capture, though, which
+  # on a broad run over hot code is several times the suite's own; so when the selection
+  # holds a whole-suite run, whose cap that time would set, the plain baseline runs as well
+  # and times it. Several `:baseline_runs` are a flakiness check of plain runs, and any probe
+  # that is not green leaves the verdict to the plain baseline: both take the separate path.
+  defp baseline_and_selection(schema, sandbox, %Context{options: options} = context, opts) do
     on_phase = Context.hook(context, :on_phase)
-    on_phase.(:coverage_probe)
 
-    probe_opts = [{:cap, probe_cap(cap, options)} | opts]
-    CoverageProbe.run(sandbox, schema, options.test_selection, probe_opts)
+    with 1 <- options.baseline_runs,
+         _ = on_phase.(:coverage_probe),
+         probe_opts = [{:cap, explicit_probe_cap(options)} | opts],
+         {:ok, probe_ms, selection} <-
+           CoverageProbe.run_green(sandbox, schema, options.test_selection, probe_opts) do
+      if CoverageProbe.broad_runs?(selection) do
+        with {:ok, baseline_ms} <- run_baseline(on_phase, sandbox, options, opts) do
+          {:ok, baseline_ms, selection}
+        end
+      else
+        on_phase.({:baseline_done, probe_ms})
+        {:ok, probe_ms, selection}
+      end
+    else
+      _separate -> baseline_then_probe(schema, sandbox, context, opts)
+    end
+  end
+
+  defp baseline_then_probe(schema, sandbox, %Context{options: options} = context, opts) do
+    on_phase = Context.hook(context, :on_phase)
+
+    with {:ok, baseline_ms} <- run_baseline(on_phase, sandbox, options, opts) do
+      cap = timeout_cap(baseline_ms, schema, options)
+      on_phase.(:coverage_probe)
+      probe_opts = [{:cap, probe_cap(cap, options)} | opts]
+      {:ok, baseline_ms, CoverageProbe.run(sandbox, schema, options.test_selection, probe_opts)}
+    end
   end
 
   # The umbrella narrowing map. Reading the declared inter-app graph costs one Mix
@@ -464,9 +483,15 @@ defmodule Mutare.Runner do
   # notification fires immediately before `Baseline.run/4` inside the `with`
   # chain (where a bare side effect between `<-` clauses can't live). `env` carries
   # the fixed partition entry (or `[]`).
-  defp run_baseline(on_phase, sandbox, baseline_runs, baseline_retries, opts) do
+  defp run_baseline(on_phase, sandbox, %Options{} = options, opts) do
     on_phase.(:baseline)
-    Baseline.run(sandbox, baseline_runs, baseline_retries, opts)
+
+    with {:ok, baseline_ms} <-
+           Baseline.run(sandbox, options.baseline_runs, options.baseline_retries, opts) do
+      # Verbose-only detail: the baseline timing the cap is scaled from.
+      on_phase.({:baseline_done, baseline_ms})
+      {:ok, baseline_ms}
+    end
   end
 
   # Per-mutant wall-clock cap. An explicit `:timeout` (ms) wins; otherwise
@@ -505,10 +530,13 @@ defmodule Mutare.Runner do
   # `Mutare.Runner.CoverageProbe`) instead of hanging the whole run at the probe
   # stage; a probe anywhere near the derived bound is already far outside normal
   # overhead.
-  defp probe_cap(_mutant_cap, %Options{probe_timeout: ms}) when is_integer(ms) and ms > 0,
-    do: ms
+  defp probe_cap(mutant_cap, %Options{} = options),
+    do: explicit_probe_cap(options) || mutant_cap * 10
 
-  defp probe_cap(mutant_cap, %Options{}), do: mutant_cap * 10
+  # Before any baseline there is no mutant cap to derive one from, so a probe that stands
+  # for the baseline is capped only when asked to be, like the baseline itself.
+  defp explicit_probe_cap(%Options{probe_timeout: ms}) when is_integer(ms) and ms > 0, do: ms
+  defp explicit_probe_cap(%Options{}), do: nil
 
   # Remove an auto-generated fresh sandbox once the run is done with it, so
   # `--no-keep-sandbox` throwaway dirs don't accumulate in the temp dir across runs.

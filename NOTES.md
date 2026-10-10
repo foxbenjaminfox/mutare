@@ -5423,6 +5423,33 @@ the hundreds of per-mutant runs, bought for correctness and a clean contract —
 `Baseline.run/1` is the only thing that can abort with `:baseline_failed`;
 `CoverageProbe.run/3` can't fail (it returns a bare `selection`).
 
+### The probe is the baseline `[done]` (2026-10-10)
+*(Revises the entry above: the split stands, but the plain baseline now runs only when it is needed.)*
+
+Every run made two whole-suite runs before its first mutant: the baseline, then the probe.
+"Negligible against the hundreds of per-mutant runs" held for a full run and failed for the
+scoped reruns the interactive loop is made of.
+
+The probe runs no mutant, so a green probe has already checked what the baseline checks:
+`CoverageProbe.run_green/4` times one instrumented run and `Runner` uses it as both. What it
+cannot stand for:
+
+- **Its time, on a broad run.** The capture costs per executed instrumented site. Scoped, it
+  is noise (floki `--line`: probe 4.9 s, baseline 5.0 s); over every file of floki, whose
+  tokenizer is the hot path of every test, the probe took 12–19 s against a 5.6 s baseline.
+  That time sets the per-mutant cap, and a cap 2.5× too loose costs every hanging mutant
+  2.5× its wait (twice, with `:confirm_timeouts`). The cap only binds a mutant whose
+  selection is the whole suite — a `:tests`/`:coverage` selection runs a fraction of what the
+  cap allows anyway — so the plain baseline runs, after the probe, exactly when the selection
+  holds a whole-suite run (`CoverageProbe.broad_runs?/1`).
+- **A failure.** A probe that is not green (red, overrun, unreadable dump) leaves the verdict
+  to the plain baseline, which tells a red suite (abort) from a probe problem (retry, then
+  run-all), as before. A red suite costs one extra run over the old order.
+- **`:baseline_runs` > 1**, a flakiness check of plain runs: the old order.
+
+Before any baseline there is no cap to derive the probe's from, so a probe standing for the
+baseline is uncapped unless `:probe_timeout` is set — as the baseline itself always was.
+
 ### Configurable mutators — `{module, opts}` `[done]`
 A custom mutator can be **parametrized**: a `:mutators` entry may be `{module, opts}`
 (not just a bare module/family atom). `Mutare.Mutators.resolve/1` now resolves every

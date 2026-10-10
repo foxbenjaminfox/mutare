@@ -23,7 +23,7 @@ defmodule Mutare.SchedulersRunnerTest do
   # wherever the suite runs (bar a 3-core box, where the trim proves nothing).
   @trim 3
 
-  test "the baseline, the probe and the mutant runs are all trimmed" do
+  test "the probe, any plain baseline and the mutant runs are all trimmed" do
     %{project: project, sandbox: sandbox} =
       Project.build(:schedulers, %{
         "lib/sched.ex" => """
@@ -78,8 +78,9 @@ defmodule Mutare.SchedulersRunnerTest do
     {baselines, mutants} =
       Enum.split_with(others, fn {_coverage, mutant, _count} -> mutant == "0" end)
 
+    # The green probe stands for the baseline, so a plain baseline runs only when a mutant's
+    # selection is the whole suite; whichever runs is trimmed.
     assert [{_, _, @trim}] = probes
-    assert [_ | _] = baselines
     assert [_ | _] = mutants
     assert Enum.all?(baselines ++ mutants, fn {_coverage, _mutant, count} -> count == @trim end)
   end

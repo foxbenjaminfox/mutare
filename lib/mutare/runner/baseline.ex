@@ -4,8 +4,11 @@ defmodule Mutare.Runner.Baseline do
   (`MUTARE_ACTIVE_MUTANT=0`) — once, several times to catch a flaky suite, or
   with retries to survive an occasionally red startup run.
 
-  This is the authoritative green check *and* the source of `baseline_ms`. Two
-  things hang on it being a run of the *whole* suite:
+  This is the authoritative green check *and* the source of `baseline_ms` whenever the
+  coverage probe cannot stand for it: when the probe fails, when `:baseline_runs` asks
+  for several runs, and when a mutant's selection is the whole suite, which needs an
+  uninstrumented timing (`Mutare.Runner` decides). Two things hang on it being a run of
+  the *whole* suite:
 
     * **Timing.** `baseline_ms` is the wall-clock of one process boot plus the
       suite, which the runner scales into the per-mutant timeout cap. Summing

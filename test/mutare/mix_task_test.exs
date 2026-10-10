@@ -1050,15 +1050,16 @@ defmodule Mix.Tasks.MutareTest do
            )
 
     # The events tell the same run: every phase, a line per mutant, and a `finish` — written
-    # before the gate fired — whose counts are the report's.
+    # before the gate fired — whose counts are the report's. The green probe stands for the
+    # baseline, so no `baseline` phase runs.
     lines = event_lines(events)
     assert [%{"event" => "start"}, %{"event" => "scanned", "mutants" => total} | _] = lines
 
     assert lines
            |> Enum.filter(&(&1["event"] == "phase"))
            |> Enum.map(& &1["phase"])
-           |> Enum.take(4) ==
-             ~w(compiling baseline coverage_probe running)
+           |> Enum.take(3) ==
+             ~w(compiling coverage_probe running)
 
     mutant_events = Enum.filter(lines, &(&1["event"] == "mutant"))
     assert Enum.map(mutant_events, & &1["evaluated"]) == Enum.to_list(1..total)
