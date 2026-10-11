@@ -1826,6 +1826,65 @@ refs), and git does not recognise a repository without a `refs/` tree. The sandb
 deps then read as "lock mismatch" and the run died before the one compile. The v0.1.0
 release smoke test found it. `walk/2` now emits an empty directory as its own `:directory`
 entry, `mirror_source` creates it, and `prune_path` leaves a managed empty directory alone.
+### The mirror skips other checkouts and caches, and unchanged files `[done]` (2026-10-11)
+
+On a real Phoenix app, the kept sandbox's sync is a fixed cost of every rerun, and a scoped
+rerun (`--line` after writing a test) has little else that is fixed. `Mirror.sync/4` read
+every source on every run to compare it with the sandbox's copy, and copied everything
+outside `_build`/`.git`/`cover`.
+
+**What is not part of the project** (`Mirror.foreign?/3`), never mirrored, in either mode
+(fresh mode now syncs into its empty directory through the same mirror, so the two cannot
+diverge on it):
+
+- **Another linked worktree.** A directory whose `.git` is a file naming a git directory
+  that holds a `commondir` — git's own mark of a linked worktree. It is a checkout of its
+  own, never compiled or tested as part of this one. A submodule's `.git` is a file too, but
+  its git directory is a repository of its own, with no `commondir`, so it is kept (a
+  submodule can be a path dependency). The first version asked whether the gitdir's path
+  contained `/worktrees/`: when the project is itself a linked worktree, git keeps its
+  submodules' repositories under `.git/worktrees/<name>/modules/`, and every submodule was
+  dropped.
+- **A tagged cache.** A directory carrying a `CACHEDIR.TAG` with the specification's
+  signature (bford.info/cachedir), such as Cargo's `target/`. The specification is a
+  signal to copying and archiving tools that the contents are regenerable. Not every tool
+  that writes one means "nothing reads this": `uv` tags a project's `.venv`, and a suite
+  that shells out to a tool installed there would lose it. Open question; the tag is
+  honoured for now.
+- Neither is judged under `deps/`: Mix owns that tree, and a git dependency's checkout (its
+  `.git` directory included) is needed.
+
+Not excluded: `node_modules`. Nothing marks it as regenerable, and a suite may shell out to a
+tool installed there. The stat cache below takes away its per-run cost; only the first copy
+pays for it.
+
+**The manifest** (`_build/.mutare_mirror`, kept sandboxes only) records each mirrored file's
+stat in the root, the stat of the sandbox's copy once it matched, and its digest. A file is
+taken as unchanged without being read when both stats are as recorded and both recorded mtimes
+are older than the second the recorded sync began. The stat is size, mtime and inode: an
+editor's atomic save makes a new inode, and a test that writes into the sandbox's copy changes
+the sandbox stat, so the copy is restored. The second rule is git's racy-index rule, and it
+holds on both sides: a write in the same second as the sync — an editor's to the root, or a
+test's to the copy the sync just wrote — may leave every stat field as it was. (The first
+version applied it to the root only, so a test that rewrote a freshly mirrored copy in place,
+at the same length and within that second, was never restored.) A copy the sync writes is
+therefore read once more by the next sync before the manifest vouches for it. The rule
+compares filesystem mtimes with the system clock, as Mix's own staleness check does; a mount
+whose clock lags breaks both. What the manifest cannot see is a tool that rewrites a file in
+place and restores its old mtime (`touch -d`, `rsync -a --inplace`) — the same blind spot
+Mix's own staleness check has. A lost or unreadable manifest costs one full read.
+
+**An overridden source is recorded by its origin.** The sandbox holds generated files at
+some source paths (a metamutant, a wrapped `mix.exs`), each generated from bytes the run read
+once — the scan's capture, or `Sandbox`'s read. The manifest records the digest of those
+bytes (`Mirror.override/0`), not of a second read of the root: an edit between the scan and
+the sync must not be recorded as what the sandbox holds, since the suite record (not yet
+landed) is to key on these digests. Nothing vouches for an override's
+copy — it is compared byte for byte on every sync — and its entry is typed apart from a
+mirrored one, so a file that stops being overridden is never taken as mirrored. (The first
+version recorded an override with no sandbox stat, which compared equal to the stat of a
+missing file, so a copy deleted after it stopped being overridden was never restored.)
+
 ### Keyword-`do:` normalization (formatter workaround) `[done, watch Elixir]`
 `Mutare.Transform.Render` flips every block-wrapped pair key back to a plain atom
 before rendering, because of how the stdlib normalizer reads a wrapped key.

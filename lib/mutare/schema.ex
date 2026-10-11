@@ -486,21 +486,39 @@ defmodule Mutare.Schema do
 
   @doc false
   @spec materialized_sources(t()) :: %{optional(String.t()) => String.t()}
-  def materialized_sources(%__MODULE__{snapshot: %Snapshot{files: files}}) do
+  def materialized_sources(%__MODULE__{} = schema),
+    do: Map.new(materialized_files(schema), fn {rel, {content, _origin}} -> {rel, content} end)
+
+  @doc """
+  Every scanned file as the sandbox gets it, with the source it was generated from: a sited
+  file's metamutant, any other file as it is, each beside the source the scan captured. The
+  origin is what the run consumed, so it is what a later run's record of the sandbox compares
+  against (`Mutare.Sandbox.Mirror.override/0`), never a second read of the project.
+  """
+  @spec materialized_files(t()) :: %{
+          optional(String.t()) => {String.t(), String.t() | :generated}
+        }
+  def materialized_files(%__MODULE__{snapshot: %Snapshot{files: files}}) do
     Map.new(files, fn
-      %Source{rel: rel, rendered: %Rendered{metamutant: source}} -> {rel, source}
-      %Source{rel: rel, source: source} -> {rel, source}
+      %Source{rel: rel, source: source, rendered: %Rendered{metamutant: metamutant}} ->
+        {rel, {metamutant, source}}
+
+      %Source{rel: rel, source: source} ->
+        {rel, {source, source}}
     end)
   end
 
   # Hand-built schemas remain supported by the sandbox's public API. A scanned
   # schema always takes the snapshot branch, including its zero-site/skipped files.
-  def materialized_sources(%__MODULE__{
-        snapshot: nil,
-        sources: sources,
-        metamutants: metamutants
-      }),
-      do: Map.merge(sources, metamutants)
+  def materialized_files(%__MODULE__{snapshot: nil, sources: sources, metamutants: metamutants}) do
+    sources
+    |> Map.new(fn {rel, source} -> {rel, {source, source}} end)
+    |> Map.merge(
+      Map.new(metamutants, fn {rel, metamutant} ->
+        {rel, {metamutant, Map.get(sources, rel, :generated)}}
+      end)
+    )
+  end
 
   @doc "Total number of mutants in the schema."
   @spec count(t()) :: non_neg_integer()

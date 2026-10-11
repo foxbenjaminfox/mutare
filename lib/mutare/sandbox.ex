@@ -2,7 +2,8 @@ defmodule Mutare.Sandbox do
   @moduledoc """
   Materialise a schema as a runnable copy of the target project.
 
-  We copy the project to a dedicated directory (excluding build output), write
+  We copy the project to a dedicated directory (excluding build output, other
+  git worktrees nested in it, and directories tagged as caches), write
   each metamutant over its original, and prefix each `mix.exs` with a tiny
   bootstrap that combines `MUTARE_MUTANT_NAMESPACE` (the active
   mutant's file) and `MUTARE_ACTIVE_MUTANT` (its id within that file) into one
@@ -211,22 +212,19 @@ defmodule Mutare.Sandbox do
     {overrides, wrapped, declined} = override_files(root, schema, project, options)
     declined = log_declined(declined)
 
-    if options.keep_sandbox do
-      # Reuse the existing sandbox (and its `_build`): re-materialise it in place,
-      # touching only what changed and pruning what's gone. The ownership marker is
-      # neither a source nor an override, so the mirror is told to keep it.
-      Mirror.sync(root, sandbox, overrides,
-        exclude: @excluded,
-        managed: [Ownership.marker_name()]
-      )
-    else
-      # Bulk-copy the project, then overlay every generated file from the **one**
-      # `override_files/3` manifest the mirror also uses (metamutant source, coverage
-      # helper, wrapped test helper) — so adding a generated file is a single edit, not
-      # one per mode.
-      copy_project(root, sandbox)
-      write_overrides(sandbox, overrides)
-    end
+    # Re-materialise the sandbox in place, touching only what changed and pruning what's
+    # gone, with every generated file from the **one** `override_files/3` manifest overlaid
+    # (metamutant source, coverage helper, wrapped test helper). A fresh sandbox is empty, so
+    # the same sync copies the whole project into it. The ownership marker is neither a source
+    # nor an override, so the mirror is told to keep it. A kept sandbox also keeps the mirror's
+    # manifest, which spares the next sync reading every unchanged file.
+    Mirror.sync(
+      root,
+      sandbox,
+      overrides,
+      [exclude: @excluded, managed: [Ownership.marker_name()]] ++
+        if(options.keep_sandbox, do: [manifest: manifest_path(sandbox)], else: [])
+    )
 
     # Avoid recompiling unchanged dependencies on the one `mix compile` by seeding
     # their already-built artifacts from the original project. Runs for both modes;
@@ -282,6 +280,8 @@ defmodule Mutare.Sandbox do
   @spec compiled(Path.t(), Options.t()) :: :ok
   def compiled(sandbox, %Options{keep_sandbox: true}), do: Seed.record_lock(sandbox)
   def compiled(_sandbox, %Options{keep_sandbox: false}), do: :ok
+
+  defp manifest_path(sandbox), do: Path.join([sandbox, "_build", ".mutare_mirror"])
 
   @doc false
   @spec release_lock(Lock.t() | nil) :: :ok
@@ -344,12 +344,6 @@ defmodule Mutare.Sandbox do
   defp reusable_sandbox?(%Options{sandbox: sandbox, keep_sandbox: keep_sandbox}),
     do: keep_sandbox or sandbox != nil
 
-  defp copy_project(root, sandbox) do
-    for entry <- File.ls!(root), entry not in @excluded do
-      File.cp_r!(Path.join(root, entry), Path.join(sandbox, entry))
-    end
-  end
-
   # The mirror's byte-aware writer lets poison recovery (`rematerialize/2`) touch only
   # changed metamutants, preserving other mtimes for Mix's incremental compiler.
   # Selection can leave an entry identical to its original even on the first write.
@@ -357,14 +351,6 @@ defmodule Mutare.Sandbox do
     for {rel, source} <- metamutants do
       Mirror.put_file_if_changed(sandbox, rel, source)
     end
-  end
-
-  # Overlay each generated file (the `override_files/3` manifest) onto the bulk-copied project
-  # — the fresh-mode counterpart to `Mirror.sync/4`'s in-place overlay, sharing the one
-  # manifest. The byte-aware writer keeps unchanged entries at their copied mtime.
-  defp write_overrides(sandbox, overrides) do
-    for {rel, content} <- overrides, do: Mirror.put_file_if_changed(sandbox, rel, content)
-    :ok
   end
 
   # The first name in a generated family — `zero`, then `suffixed.(1)`,
@@ -470,9 +456,7 @@ defmodule Mutare.Sandbox do
 
   # The files Mutare generates rather than copies, keyed by sandbox-relative path (the same
   # key space as `Schema.metamutants` and the mirror's source entries) — the **single manifest**
-  # both materialisation modes use: `Mirror.sync/4` overlays it onto an existing sandbox, the
-  # fresh path (`prepare/3`) `write_overrides/2`-es it over a fresh copy. Adding a generated
-  # file is one edit here, automatically reaching both modes.
+  # `Mirror.sync/4` overlays in both materialisation modes.
   #
   # Returns `{overrides, wrapped, declined}`, where `wrapped` holds the relative paths of the
   # `mix.exs` files that came back with an inference hook actually attached, and `declined`
@@ -481,9 +465,11 @@ defmodule Mutare.Sandbox do
   # inference on, and telling its manifest otherwise both leaves the pathology in place and
   # invents a cache-key mismatch that cold-compiles the app.
   defp override_files(root, %Schema{} = schema, project, options) do
+    # Each override carries the bytes it was generated from (`Mirror.override/0`), read once,
+    # here or by the scan, so the record of what the sandbox holds names what the run consumed.
     overrides =
       schema
-      |> Schema.materialized_sources()
+      |> Schema.materialized_files()
       |> Map.merge(coverage_helper_files(root, project))
       |> Map.merge(helper_files(root, project, options.test_paths, attribution_source(options)))
       |> Map.merge(config_files(root))
@@ -504,13 +490,15 @@ defmodule Mutare.Sandbox do
     |> Map.keys()
     |> Enum.filter(&(Path.basename(&1) == "mix.exs"))
     |> Enum.reduce({overrides, MapSet.new(), []}, fn rel, {acc, wrapped, declined} ->
-      case CompilerOptions.project_source(Map.fetch!(acc, rel)) do
+      {content, origin} = Map.fetch!(acc, rel)
+
+      case CompilerOptions.project_source(content) do
         {:hooked, source} ->
-          {Map.put(acc, rel, @bootstrap <> ProjectEvaluation.wrap(source)),
+          {Map.put(acc, rel, {@bootstrap <> ProjectEvaluation.wrap(source), origin}),
            MapSet.put(wrapped, rel), declined}
 
         {:declined, source, reason} ->
-          {Map.put(acc, rel, @bootstrap <> ProjectEvaluation.wrap(source)), wrapped,
+          {Map.put(acc, rel, {@bootstrap <> ProjectEvaluation.wrap(source), origin}), wrapped,
            [{rel, reason} | declined]}
       end
     end)
@@ -537,7 +525,7 @@ defmodule Mutare.Sandbox do
         rel = Project.project_file(dir),
         {:ok, source} <- [File.read(Path.join(root, rel))],
         into: %{},
-        do: {rel, source}
+        do: {rel, {source, source}}
   end
 
   # The root config with the owner-death watcher prepended (see
@@ -552,8 +540,8 @@ defmodule Mutare.Sandbox do
   # kept-mode syncs are stable and never stack a second prefix.
   defp config_files(root) do
     case File.read(Path.join(root, @config_rel)) do
-      {:ok, original} -> %{@config_rel => @config_bootstrap <> "\n" <> original}
-      {:error, _} -> %{@config_rel => "import Config\n\n" <> @config_bootstrap}
+      {:ok, original} -> %{@config_rel => {@config_bootstrap <> "\n" <> original, original}}
+      {:error, _} -> %{@config_rel => {"import Config\n\n" <> @config_bootstrap, :generated}}
     end
   end
 
@@ -568,13 +556,13 @@ defmodule Mutare.Sandbox do
     app = Path.basename(app_rel)
 
     %{
-      Path.join([app_rel, "mix.exs"]) => support_mix_exs(app),
-      Path.join([app_rel, "lib", "mutare_cov.ex"]) => @coverage_helper <> "\n"
+      Path.join([app_rel, "mix.exs"]) => {support_mix_exs(app), :generated},
+      Path.join([app_rel, "lib", "mutare_cov.ex"]) => {@coverage_helper <> "\n", :generated}
     }
   end
 
   defp coverage_helper_files(root, _project) do
-    %{coverage_helper_rel(root) => @coverage_helper <> "\n"}
+    %{coverage_helper_rel(root) => {@coverage_helper <> "\n", :generated}}
   end
 
   # The single-app coverage-helper rel-path, probed against the **project root** (like
@@ -595,13 +583,10 @@ defmodule Mutare.Sandbox do
 
   defp helper_files(root, project, test_paths, attribution) do
     Map.new(helper_rels(root, project, test_paths), fn rel ->
-      user_helper =
-        case File.read(Path.join(root, rel)) do
-          {:ok, source} -> source
-          _ -> @default_helper
-        end
-
-      {rel, helper_contents(user_helper, attribution)}
+      case File.read(Path.join(root, rel)) do
+        {:ok, source} -> {rel, {helper_contents(source, attribution), source}}
+        _ -> {rel, {helper_contents(@default_helper, attribution), :generated}}
+      end
     end)
   end
 end

@@ -101,6 +101,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--only` no longer makes a configured `skip_lifting:`, `call_routes:` or
   `argument_marks:` entry that matches only outside the `--only` paths warn as matching
   nothing.
+- The sandbox no longer copies other git worktrees nested in the project (an agent's under
+  `.claude/worktrees`, say) or directories tagged as caches with a `CACHEDIR.TAG` (a Rust
+  `target/`, say). Neither is part of the project, and a nested worktree can be many times
+  its size. A git submodule is still copied, including when the project is itself a linked
+  worktree. A kept sandbox also stops re-reading every project file on each run: a file whose
+  size, modification time and inode are as the last run left them, outside the second that
+  run began in, is skipped. On a
+  Phoenix app with a Rust CLI and `node_modules` beside it, a run that found nothing changed
+  spent 3.6 s copying into a 1.5 GB sandbox; it now spends about 1.3 s, and the sandbox is
+  521 MB.
 - A run stopped early by `--time-budget` or `--max-survivors` no longer spends minutes
   before it finishes. Each mutant's run used to receive a copy of every mutant's test
   selection, which on a large suite is over a hundred megabytes; after an early stop the

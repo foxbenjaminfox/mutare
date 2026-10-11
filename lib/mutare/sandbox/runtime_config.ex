@@ -24,13 +24,13 @@ defmodule Mutare.Sandbox.RuntimeConfig do
   def failure_marker, do: @failure_marker
 
   @doc false
-  @spec files(Path.t(), [String.t()]) :: %{Path.t() => String.t()}
+  @spec files(Path.t(), [String.t()]) :: %{Path.t() => Mirror.override()}
   def files(root, excluded) do
     for {rel, {:regular, _mode}} <- Mirror.source_entries(root, ["deps" | excluded]),
         Path.basename(rel) == "runtime.exs",
         {:ok, source} <- [File.read(Path.join(root, rel))],
         into: %{} do
-      {rel, wrap(source)}
+      {rel, {wrap(source), source}}
     end
   end
 

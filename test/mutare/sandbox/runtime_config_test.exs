@@ -17,7 +17,7 @@ defmodule Mutare.Sandbox.RuntimeConfigTest do
         "conf/extra.exs" => "import Config\nconfig :config_wrapper, extra: true\n"
       })
 
-    assert %{"conf/runtime.exs" => wrapped} = RuntimeConfig.files(root, [])
+    assert %{"conf/runtime.exs" => {wrapped, _origin}} = RuntimeConfig.files(root, [])
     path = Path.join(root, "conf/runtime.exs")
     File.write!(path, wrapped)
 
