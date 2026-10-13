@@ -9255,6 +9255,40 @@ degrade to unlabeled"): no test is running that the work belongs to. Following a
 lineage pid's own `$callers` and `$ancestors` was tried and moved none of the 56; it is not in.
 Whether post-test work should instead count for its test's file, or for no test, is open.
 
+### A test selection's names travel in a file `[done]` (2026-10-13)
+
+A `:tests` selection used to reach `mix test` as `--only test:<name>`, two arguments per
+name. In one run, a line that nearly every test runs through (an authorisation helper) had
+2,970 covering tests over 361 files, and its run took 87 s against 65 s for the same files
+without the names. ExUnit's filtering was not the cost (0.8 s for 2,970 filters over 3,470
+tests); 29 s passed before `test_helper.exs` began, and Mix's own CLI accounted for only 60
+of the 87 s. The `elixir` launcher, the shell script every `mix` starts through, walks its
+arguments in time quadratic in their number: 6,300 arguments take 18 s before the VM
+starts, 600 take 0.5 s.
+
+Narrowed selections here carry a median of 67 names (p90 105), where the launcher costs
+a fraction of a second; the cliff is for code nearly every test runs, which is common in an
+application (authorisation, a repo wrapper). `Command.TestNames` writes the names to a file
+only that run uses and arms it through an env var; the test bootstrap, appended after the
+user's helper, makes the `{:test, name}` filters ExUnit's includes and adds `:test` to its
+excludes, which is what `--only` does. (The first version added the names to the helper's
+includes; a helper's `include:` then ran more tests than named. Never fewer, but not what
+`--only` runs.) Appending matters: a helper's `ExUnit.start(exclude: …)` replaces the
+exclude list, and `mix test` merges into its own configuration only the excludes the helper
+left, adding none of its own when its command line has no filter. The names are a term, so
+nothing in one needs escaping.
+
+`--only` also fails a run in which no test was executed, which a `:tests` selection had
+relied on: a name the probe recorded that no longer matches (built from something that
+varies between runs) made the run a harness error, where a run of a names file that matched
+nothing exits 0 — a survivor. The failure witness now records a test that ran as well as one
+that failed, and a clean exit with no test run is `:no_test_ran`, a harness error, for every
+selection. After exit 0 the witness's evidence is complete: ExUnit stops each formatter
+synchronously, after it has handled every event, before `mix test` returns. The formatter
+creates its file when it starts, holding `none` (exclusively: an umbrella's later suite must
+not erase an earlier one's mark), so a missing file still means only that no witness ran — a
+`mix test` with no Mutare bootstrap — and is no evidence.
+
 ### Whole-suite runs are announced `[done]` (2026-09-22)
 Prompted by the observation that a run which falls back to the whole suite "looks stuck", or
 makes the speed claim look false. Three fallbacks were silent, unevenly: the run-level run-all

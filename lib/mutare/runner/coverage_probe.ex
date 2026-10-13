@@ -20,8 +20,8 @@ defmodule Mutare.Runner.CoverageProbe do
   fastest — `:full` ⊃ `:coverage` ⊃ `:tests`:
 
     * `:tests` (default) — per mutant, run only the individual **test cases** that
-      covered its line, via `mix test <file> --only test:<name>` (one `--only`
-      per covering test). Finer than `:coverage`: where `:coverage` runs a whole
+      covered its line: its covering files, filtered to the covering tests' names
+      (`Mutare.Sandbox.Command.TestNames`). Finer than `:coverage`: where `:coverage` runs a whole
       covering file, `:tests` runs just the tests in it that touched the line. It
       falls back to `:coverage`'s whole-file selection for any id whose coverage
       can't be pinned to runnable tests — an id in the `wholefile` set (covered
@@ -57,9 +57,9 @@ defmodule Mutare.Runner.CoverageProbe do
   (`--per-file`) and `:full` the fully conservative escape hatch.
 
   The narrowing never manufactures a false *kill*: every name emitted is a test that
-  actually ran in one of the included files during the probe, so at least one test
-  always matches and `mix test --only` never hits its "no test executed" error (which
-  would otherwise surface as a harness error, not a kill).
+  actually ran in one of the included files during the probe. Should none of them match
+  when the mutant runs (a name that varies between runs), no test runs, and the run reaches
+  no verdict (`:no_test_ran`) rather than a survival.
 
   Coverage is advisory, never authoritative. Anything uncertain — a non-zero
   probe exit, an unreadable dump, or missing capture tables — degrades to

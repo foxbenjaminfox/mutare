@@ -36,7 +36,7 @@ defmodule Mutare.Coverage do
 
     * `:by_test` — `%{mutant id => MapSet(runnable test names)}`: the individual
       ExUnit tests (`test `/`doctest `/`property ` names) that covered each id, so a
-      mutant can run `mix test <file> --only test:<name>` instead of the whole file.
+      mutant can run those tests of a file by name instead of the whole file.
     * `:wholefile` — the set of ids with a labeled but **non-narrowable**
       attribution (a `setup_all` or an `on_exit`, which cover through a module-scoped
       context, not a single runnable test). `:tests` must run the whole file for such

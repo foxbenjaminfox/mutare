@@ -191,7 +191,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
 - **`Mutare.Coverage` / `Mutare.Coverage.Recorder`** (+ `Transform.CoverageEmit`) — coverage is **self-recorded** by the
   metamutant at runtime (not `:cover`), keyed by mutant id and attributed per test process. Drives
   `:no_coverage` and test selection at three granularities (`:test_selection` — `:tests` (default,
-  per-test-case via `mix test --only test:<name>`) ⊃ `:coverage` (per-file) ⊃ `:full` (whole
+  per-test-case, by name) ⊃ `:coverage` (per-file) ⊃ `:full` (whole
   suite)). `CoverageEmit` owns scope-aware gate emission; `Recorder` owns the payload and
   lifecycle ASTs. Run mode initializes in project prefixes, recording starts in test helpers;
   `HelperTemplate.runtime/1` isolates fixture capture from the outer probe. The `{module, name}` label is kept at both file (module→file) and test-case (the
@@ -258,8 +258,9 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   coverage contract (`MUTARE_COVERAGE`, immutable probe mode, recording readiness, the ETS tables, `:mutare_cov`, the dump
   file) in `Mutare.Coverage.Recorder`. The failure witness (`MUTARE_FAILURE_WITNESS`, the formatter the
   test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/3` reads
-  it only to refine a harness error into a kill — NOTES "A test that failed before the run
-  crashed is a kill". `Mutare.Transform` emits the selectors/coverage into the
+  it to refine a harness error into a kill — NOTES "A test that failed before the run
+  crashed is a kill" — and a clean exit in which no test ran into `:no_test_ran`. A `:tests` selection's names reach the run the same way, as a file
+  (`MUTARE_TEST_NAMES`) the appended filter reads, in `Mutare.Sandbox.Command.TestNames`. `Mutare.Transform` emits the selectors/coverage into the
   metamutant; `Mutare.Sandbox` emits the reader/watchers/helper into the bootstrap (and the
   owner-death watcher into `config/config.exs`, so it guards the one compile too — NOTES
   "Owner-death reaping"). Change one half in isolation and the metamutant stops responding. (The selection key is

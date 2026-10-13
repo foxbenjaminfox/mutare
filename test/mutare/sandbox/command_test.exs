@@ -100,6 +100,15 @@ defmodule Mutare.Sandbox.CommandTest do
     end
   end
 
+  describe "a clean exit" do
+    test "is a pass unless a witness that started saw no test run" do
+      assert Command.outcome(0, "", :test_ran) == :passed
+      assert Command.outcome(0, "", :no_test) == :no_test_ran
+      # No witness file: the formatter never started, which is no evidence either way.
+      assert Command.outcome(0, "", :none) == :passed
+    end
+  end
+
   describe "FailureWitness.take/1" do
     alias Mutare.Sandbox.Command.FailureWitness
 
@@ -107,8 +116,16 @@ defmodule Mutare.Sandbox.CommandTest do
       path = FailureWitness.fresh_path()
       assert FailureWitness.take(path) == :none
 
-      File.write!(path, "")
+      File.write!(path, "failed")
       assert FailureWitness.take(path) == :test_failed
+      refute File.exists?(path)
+
+      File.write!(path, "ran")
+      assert FailureWitness.take(path) == :test_ran
+      refute File.exists?(path)
+
+      File.write!(path, "none")
+      assert FailureWitness.take(path) == :no_test
       refute File.exists?(path)
     end
 
@@ -149,7 +166,7 @@ defmodule Mutare.Sandbox.CommandTest do
 
     test "output never overrides a real verdict (pass/fail/timeout win)" do
       # The refinement only applies to the otherwise-`:harness_error` case.
-      assert Command.outcome(0, @test_compile_error, :none) == :passed
+      assert Command.outcome(0, @test_compile_error, :test_ran) == :passed
       assert Command.outcome(Exit.failure(), @test_compile_error, :none) == :failed
       assert Command.outcome(Exit.timeout(), @test_compile_error, :none) == :timeout
     end
@@ -170,7 +187,7 @@ defmodule Mutare.Sandbox.CommandTest do
     end
 
     test "the atom banner never overrides a real verdict (pass/fail/timeout win)" do
-      assert Command.outcome(0, @atom_crash, :none) == :passed
+      assert Command.outcome(0, @atom_crash, :test_ran) == :passed
       assert Command.outcome(Exit.failure(), @atom_crash, :none) == :failed
       assert Command.outcome(Exit.timeout(), @atom_crash, :none) == :timeout
     end
@@ -235,7 +252,7 @@ defmodule Mutare.Sandbox.CommandTest do
                  :app_start_failure
 
         assert Command.outcome(1, output <> @boot_crash, :none) == :boot_failure
-        assert Command.outcome(0, output, :none) == :passed
+        assert Command.outcome(0, output, :test_ran) == :passed
         assert Command.outcome(Exit.failure(), output, :none) == :failed
         assert Command.outcome(Exit.timeout(), output, :none) == :timeout
         assert Command.outcome(Exit.sigkill(), output, :none) == :sigkilled
@@ -259,7 +276,7 @@ defmodule Mutare.Sandbox.CommandTest do
       for output <- [@config_crash, marked_crash] do
         assert Command.outcome(1, output, :none) == :app_start_failure
         assert Command.outcome(1, output <> @boot_crash, :none) == :boot_failure
-        assert Command.outcome(0, output, :none) == :passed
+        assert Command.outcome(0, output, :test_ran) == :passed
         assert Command.outcome(Exit.failure(), output, :none) == :failed
         assert Command.outcome(Exit.timeout(), output, :none) == :timeout
         assert Command.outcome(Exit.sigkill(), output, :none) == :sigkilled
@@ -300,13 +317,13 @@ defmodule Mutare.Sandbox.CommandTest do
     end
 
     test "the could-not-start banner never overrides a real verdict" do
-      assert Command.outcome(0, @app_start_crash, :none) == :passed
+      assert Command.outcome(0, @app_start_crash, :test_ran) == :passed
       assert Command.outcome(Exit.failure(), @app_start_crash, :none) == :failed
       assert Command.outcome(Exit.timeout(), @app_start_crash, :none) == :timeout
     end
 
     test "the boot banner never overrides a real verdict (pass/fail/timeout win)" do
-      assert Command.outcome(0, @boot_crash, :none) == :passed
+      assert Command.outcome(0, @boot_crash, :test_ran) == :passed
       assert Command.outcome(Exit.failure(), @boot_crash, :none) == :failed
       assert Command.outcome(Exit.timeout(), @boot_crash, :none) == :timeout
     end
@@ -377,7 +394,9 @@ defmodule Mutare.Sandbox.CommandTest do
                Command.test_argv(:suite) ++ ["apps/core/test", "apps/web/test"]
     end
 
-    test "serializes each test name as one filter token, preserving spaces and colons" do
+    test "puts a named selection's files on the command line, and none of its names" do
+      # The names travel in a file (`Mutare.Sandbox.Command.TestNames`): two arguments per
+      # name would cost the `elixir` launcher time quadratic in their number.
       selection =
         Mutare.TestSelection.tests(
           ["test/b_test.exs", "test/a_test.exs"],
@@ -385,15 +404,7 @@ defmodule Mutare.Sandbox.CommandTest do
         )
 
       assert Command.test_argv(selection) ==
-               Command.test_argv(:suite) ++
-                 [
-                   "test/a_test.exs",
-                   "test/b_test.exs",
-                   "--only",
-                   "test:test alpha --only",
-                   "--only",
-                   "test:test beta: with spaces"
-                 ]
+               Command.test_argv(:suite) ++ ["test/a_test.exs", "test/b_test.exs"]
     end
 
     test "no coverage and empty selections cannot become whole-suite commands" do

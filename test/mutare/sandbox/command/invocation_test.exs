@@ -100,6 +100,7 @@ defmodule Mutare.Sandbox.Command.InvocationTest do
         [max_heap_mb: 1],
         [coverage: {"d", "r"}, cap: 1, max_heap_mb: 1],
         [cap: 1, max_heap_mb: 1],
+        [failure_witness: "w", test_names: "n"],
         []
       ]
 
@@ -120,6 +121,7 @@ defmodule Mutare.Sandbox.Command.InvocationTest do
       assert "ERL_COMPILER_OPTIONS" in names
       assert Invocation.project_root_env() in names
       assert Mutare.Sandbox.Command.FailureWitness.env() in names
+      assert Mutare.Sandbox.Command.TestNames.env() in names
       assert names == Enum.uniq(names)
       refute "MIX_TEST_PARTITION" in names
     end

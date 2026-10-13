@@ -194,6 +194,17 @@ defmodule Mutare.Runner.MutantRun do
     )
   end
 
+  # The selection named tests, and none of them ran: the coverage probe saw them run, so they
+  # are excluded now, or no longer carry the names it recorded (a name built from something
+  # that differs from run to run).
+  defp warn_no_verdict(%Site{} = site, %{outcome: :no_test_ran}) do
+    Logger.warning(
+      "#{site_ref(site)} — no test ran: the tests the coverage probe saw cover this mutant " <>
+        "were all excluded, or matched none of the names it recorded (a test whose name " <>
+        "changes from run to run, say). Not counted as killed or survived."
+    )
+  end
+
   defp warn_no_verdict(%Site{} = site, result) do
     Logger.warning(
       "#{site_ref(site)} failed at the harness level " <>

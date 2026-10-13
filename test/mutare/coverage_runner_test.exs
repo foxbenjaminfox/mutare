@@ -271,6 +271,32 @@ defmodule Mutare.CoverageRunnerTest do
       assert result.selection == :tests
     end
 
+    test "the covering tests' names reach the run whatever they contain" do
+      # Names travel in a file, not on the command line (`Command.TestNames`), so a colon,
+      # quotes, a flag-like word or a newline in one is nothing to escape; and the filters
+      # are added to the helper's own excludes, as `--only` adds them.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:tests_names_file, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/test_helper.exs" => "ExUnit.start(exclude: [:helper_excluded])\n",
+          "test/calc_test.exs" => ~S"""
+          defmodule CalcTest do
+            use ExUnit.Case
+            test "covers: add, \"quoted\" --only", do: assert(is_integer(Calc.add(2, 3)))
+            test "covers\nacross lines", do: assert(is_integer(Calc.add(4, 5)))
+            test "unrelated", do: assert(1 == 1)
+            @tag :helper_excluded
+            test "excluded by the helper", do: assert(Calc.add(1, 1) > 100)
+          end
+          """
+        })
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: @probe)
+
+      assert [%Result{status: :survived, selection: :tests} = result] = run.results
+      assert tests_run(result.output) == 2
+    end
+
     test "--per-file (:coverage) opts out, running the whole covering file" do
       %{project: project, sandbox: sandbox} = two_test_project(:tests_optout)
 

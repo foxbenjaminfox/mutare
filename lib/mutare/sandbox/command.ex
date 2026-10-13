@@ -29,8 +29,10 @@ defmodule Mutare.Sandbox.Command do
   (`Mutare.Sandbox.Command.FailureWitness`) records that a test failed, so a run that
   crashed afterwards — a formatter raising while it printed the failure takes `mix test`
   down at ExUnit's teardown, exit `1`, before Mix can exit with the failure code — is
-  `:failed_then_crashed`, a kill. The witness is evidence in one direction only: its
-  absence decides nothing.
+  `:failed_then_crashed`, a kill. After an abnormal end the witness is evidence in one
+  direction only: its absence decides nothing. A clean exit is another matter — the witness
+  has seen the whole suite by then — so it also refines exit `0`: a run in which it saw no
+  test run is `:no_test_ran`, not a pass.
 
   The rest read the run's output (via the `Mutare.Sandbox.Command.Output`
   discriminators). Three recover *detected*-mutant cases from the
@@ -84,7 +86,7 @@ defmodule Mutare.Sandbox.Command do
   """
 
   alias Mutare.TestSelection
-  alias Mutare.Sandbox.Command.{Exit, FailureWitness, Invocation, Output, Result}
+  alias Mutare.Sandbox.Command.{Exit, FailureWitness, Invocation, Output, Result, TestNames}
 
   # Startup work a per-mutant `mix test` can safely skip. The metamutant lib is compiled
   # **once** before any mutant runs and its sources never change between runs (the
@@ -109,7 +111,12 @@ defmodule Mutare.Sandbox.Command do
   What a `mix test` mutant run did, decoded from its exit status (and, for the
   last case, its output):
 
-    * `:passed` — exit `0`: every test passed despite the mutation.
+    * `:passed` — exit `0`, and the failure witness saw a test pass: every test passed
+      despite the mutation.
+    * `:no_test_ran` — exit `0`, and the failure witness started but saw no test run: every selected
+      test was excluded, or none matched. A survivor is a mutant tests ran against and
+      did not fail, so this reached no verdict. What `mix test --only` reports as "no test
+      was executed".
     * `:failed` — exit `Exit.failure/0`: a test failed (a clean ExUnit failure).
     * `:timeout` — exit `Exit.timeout/0`: the watcher self-halted an overrun.
     * `:harness_error` — any other exit: the suite never ran to a verdict (a
@@ -162,6 +169,7 @@ defmodule Mutare.Sandbox.Command do
           | :boot_failure
           | :sigkilled
           | :failed_then_crashed
+          | :no_test_ran
 
   @doc """
   Decode an exit status *refined by the run's failure witness and output* — the only
@@ -169,9 +177,13 @@ defmodule Mutare.Sandbox.Command do
 
   The witness comes first. When it records a failed test (`:test_failed`), a run that
   exited off the contract is `:failed_then_crashed`: a test failed, so the mutation was
-  detected, whatever ended the run afterwards. Its absence (`:none`) is no evidence —
+  detected, whatever ended the run afterwards. Its absence (`:none`) is no evidence there —
   the witness is a formatter, fed by casts, and can lose the race with a halting VM — so
-  every other reading below is unchanged by it.
+  every other reading below is unchanged by it. After exit `0` it can lose no race (ExUnit
+  stops its formatters, each having handled every event, before `mix test` returns), so a
+  clean run whose witness started and saw no test finish (`:no_test`) is `:no_test_ran`. A
+  missing witness is no evidence there either — the run had no test bootstrap — and leaves
+  the pass a pass.
 
   Exit `1` covers both a real harness failure (a missing dep, an infra compile
   error) *and* a mutation that broke the test suite's own compilation. They are
@@ -246,6 +258,9 @@ defmodule Mutare.Sandbox.Command do
             :harness_error
         end
 
+      :passed ->
+        if witness == :no_test, do: :no_test_ran, else: :passed
+
       decoded ->
         decoded
     end
@@ -265,10 +280,11 @@ defmodule Mutare.Sandbox.Command do
       overhead under the one-compile invariant (the lib is built once, sources never
       change between runs) — see `@boot_skip_flags`.
 
-  The selection stays typed until this boundary. Its file paths, test names, or
-  app directories become arguments here, after the common flags. `:no_coverage`
-  has no command: it must be handled before execution. Pure, so the contract is
-  unit-testable without spawning `mix`.
+  The selection stays typed until this boundary. Its file paths or app directories
+  become arguments here, after the common flags; a `:tests` selection's names do not,
+  since `timed_test/4` hands them over in a file (`Mutare.Sandbox.Command.TestNames`).
+  `:no_coverage` has no command: it must be handled before execution. Pure, so the
+  contract is unit-testable without spawning `mix`.
   """
   @spec test_argv(TestSelection.runnable()) :: [String.t()]
   def test_argv(selection) do
@@ -286,7 +302,8 @@ defmodule Mutare.Sandbox.Command do
   overrun via the watcher, `:max_heap_mb` caps the heap, `:schedulers` trims the
   run's scheduler threads, `:partition` carries the per-worker partition entry; `[]`
   sets none. `:failure_witness` is always set here, to a path this run alone uses, and
-  read back (and removed) once the run ends.
+  read back (and removed) once the run ends; so is `:test_names`, for a `:tests`
+  selection, whose file is removed with it.
   """
   @spec timed_test(
           Path.t(),
@@ -298,7 +315,12 @@ defmodule Mutare.Sandbox.Command do
   def timed_test(sandbox, selection, mutant_id, opts \\ []) do
     witness_path = FailureWitness.fresh_path()
     opts = Keyword.put(opts, :failure_witness, witness_path)
-    {ms, output, status} = Invocation.timed_mix(sandbox, test_argv(selection), mutant_id, opts)
+
+    {ms, output, status} =
+      with_test_names(selection, fn names_path ->
+        opts = Keyword.put(opts, :test_names, names_path)
+        Invocation.timed_mix(sandbox, test_argv(selection), mutant_id, opts)
+      end)
 
     %Result{
       outcome: outcome(status, output, FailureWitness.take(witness_path)),
@@ -308,13 +330,25 @@ defmodule Mutare.Sandbox.Command do
     }
   end
 
+  # A `:tests` selection's names, written to a file only this run reads and removed after it;
+  # any other selection names no tests.
+  defp with_test_names({:tests, _files, names}, run) do
+    path = TestNames.fresh_path()
+    TestNames.write!(path, names)
+
+    try do
+      run.(path)
+    after
+      File.rm(path)
+    end
+  end
+
+  defp with_test_names(_selection, run), do: run.(nil)
+
   defp selection_args(:suite), do: []
   defp selection_args({:files, [_ | _] = files}), do: files
   defp selection_args({:app, [_ | _] = dirs}), do: dirs
 
-  defp selection_args({:tests, [_ | _] = files, [_ | _] = names}) do
-    # Each name is one argv token, including spaces and colons. Mix splits the
-    # filter on its first colon; no shell quoting or reparsing is involved.
-    files ++ Enum.flat_map(names, &["--only", "test:" <> &1])
-  end
+  # The names travel in a file (`TestNames`), which `timed_test/4` writes and arms.
+  defp selection_args({:tests, [_ | _] = files, [_ | _]}), do: files
 end

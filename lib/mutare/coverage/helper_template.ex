@@ -25,7 +25,8 @@ defmodule Mutare.Coverage.HelperTemplate do
   # half always maps to a test *file* (`@attr_table`) — the granularity file-level selection
   # (`:coverage`) needs. The name half is *also* kept (`@test_table`) whenever it is a **runnable
   # ExUnit test name** (`filterable_name?/1`: a `test `/`doctest `/`property ` prefix), so
-  # per-test-case selection (`:tests`) can run `mix test <file> --only test:<name>`. A labeled hit
+  # per-test-case selection (`:tests`) can run a file's covering tests alone, by name (the
+  # `{:test, name}` filter `mix test --only test:<name>` sets). A labeled hit
   # whose name is NOT a runnable test — `setup_all` (`:setup_all`), an `on_exit` closure
   # (`-test …`) — is recorded to `@wholefile_table` instead: it covers the id but pins to no single
   # test, so `:tests` must run its whole file (never narrowing away the covering context).
@@ -230,8 +231,8 @@ defmodule Mutare.Coverage.HelperTemplate do
   end
 
   # A runnable ExUnit test name: module → file is the granularity `:coverage` (and the
-  # `:tests` fallback) needs, and the name is the finer key `:tests` narrows with
-  # (`mix test <file> --only test:<name>`).
+  # `:tests` fallback) needs, and the name is the finer key `:tests` narrows with (the
+  # `{:test, name}` filter, `Mutare.Sandbox.Command.TestNames`).
   defp attribute({:test, mod, name}, id) do
     :ets.insert(@attr_table, {{mod, id}})
     :ets.insert(@test_table, {{mod, name, id}})
@@ -305,7 +306,7 @@ defmodule Mutare.Coverage.HelperTemplate do
         |> Map.new(fn {file, ids} -> {file, group(ids)} end)
 
       # Per-test-case attribution: namespace → local id → the runnable test names that covered it.
-      # Names are strings (the `mix test --only test:<name>` value); `:tests` unions them with the
+      # Names are strings (the `{:test, name}` filter's value); `:tests` unions them with the
       # covering files from `by_file`. An id in a shared lib carries every covering test name.
       by_test =
         Enum.reduce(tests, %{}, fn {{_mod, name, id}}, acc ->

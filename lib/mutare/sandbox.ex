@@ -11,7 +11,8 @@ defmodule Mutare.Sandbox do
   (`test/test_helper.exs`, or one per `:test_paths` entry) carries an idempotent
   fallback, and after the user's helper Mutare appends a formatter that records a
   failed test (`Mutare.Sandbox.Command.FailureWitness`), so a run that crashes
-  after a failure still counts as a kill. A second injection prefixes
+  after a failure still counts as a kill, and the filters that narrow a run to
+  the tests a file names (`Mutare.Sandbox.Command.TestNames`). A second injection prefixes
   `config/config.exs` with the owner-death watcher
   (`Mutare.Sandbox.Command.Invocation.owner_watch_ast/0`),
   so every sandbox `mix` — including the one-time compile, which runs before any
@@ -60,7 +61,7 @@ defmodule Mutare.Sandbox do
   alias Mutare.Run.Context
   alias Mutare.Sandbox.{CompilerOptions, Lock, Mirror, Ownership, Paths, RuntimeConfig, Seed}
   alias Mutare.Sandbox.ProjectEvaluation
-  alias Mutare.Sandbox.Command.{FailureWitness, Invocation}
+  alias Mutare.Sandbox.Command.{FailureWitness, Invocation, TestNames}
 
   # The top-level entries a sandbox never takes from the target: build output, VCS and editor
   # state, and the lock. One list for both modes — the fresh copy skips them and the kept-mode
@@ -152,6 +153,14 @@ defmodule Mutare.Sandbox do
   @failure_witness """
   # ---- injected by Mutare: record a failed test (inert unless armed) --------
   #{Macro.to_string(FailureWitness.install_ast())}
+  # ---------------------------------------------------------------------------
+  """
+
+  # After the user's `ExUnit.start/1` and any `ExUnit.configure/1` of its own, so the filters
+  # are added to the helper's rather than replaced by them.
+  @test_names """
+  # ---- injected by Mutare: run only the named tests (inert unless armed) ----
+  #{Macro.to_string(TestNames.filter_ast())}
   # ---------------------------------------------------------------------------
   """
 
@@ -429,7 +438,13 @@ defmodule Mutare.Sandbox do
     @bootstrap <>
       "\n" <>
       @coverage_setup <>
-      "\n" <> user_source <> "\n" <> attribution <> @coverage_after_suite <> @failure_witness
+      "\n" <>
+      user_source <>
+      "\n" <>
+      attribution <>
+      @coverage_after_suite <>
+      @failure_witness <>
+      @test_names
   end
 
   # The probe-gated calls to each coverage-attribution extension

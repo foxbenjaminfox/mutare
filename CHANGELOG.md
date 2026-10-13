@@ -78,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `{:macro_poison, …}` phase event counts, for each macro, only the mutants that round
   newly drops; it used to include mutants an earlier round had already dropped.
 
+- A mutant's run in which no test ran is no longer a survivor: it reached no verdict, and
+  is a harness error with its own warning. This is what `mix test --only` calls "no test was
+  executed" — every selected test excluded, or a test name recorded by the coverage probe
+  that no longer matches.
+
 ### Fixed
 
 - A mutator's renamed sibling of a bare imported call is written `Elixir.Mod.fun(…)`
@@ -101,6 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--only` no longer makes a configured `skip_lifting:`, `call_routes:` or
   `argument_marks:` entry that matches only outside the `--only` paths warn as matching
   nothing.
+- A mutant covered by thousands of tests no longer spends up to half a minute before its
+  tests start. Their names reached `mix test` on its command line, which Elixir's `elixir`
+  launcher script walks in time quadratic in its length; they now reach it in a file.
 - A mutant covered from a `setup` inside a `describe` ran the whole suite whenever the test
   process carried no ExUnit label: on Elixir 1.18 always, and on 1.19 once an Oban job had
   run inline in the test (Oban's executor relabels the process that performs a job). It now

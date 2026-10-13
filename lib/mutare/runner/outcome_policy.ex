@@ -92,7 +92,12 @@ defmodule Mutare.Runner.OutcomePolicy do
     # multi-GB blowup on the host (observed live: two consecutive ~25GB RSS spikes before
     # the budget ran out). Not retrying the rare innocent SIGKILL costs one unscored
     # harness error; retrying a real one costs the host.
-    sigkilled: {:harness_error, :none}
+    sigkilled: {:harness_error, :none},
+
+    # The run exited clean, and no test ran in it: every selected test was excluded, or none
+    # matched (a test's name changed since the probe recorded it). Nothing was tested, so
+    # no verdict; the same selection runs the same tests again, so it is not retried.
+    no_test_ran: {:harness_error, :none}
   }
 
   @doc "Every outcome this policy covers."
