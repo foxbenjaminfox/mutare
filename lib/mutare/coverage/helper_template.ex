@@ -592,8 +592,11 @@ defmodule Mutare.Coverage.HelperTemplate do
   # A `setup_all` (or `setup`) is recognised by its `{module, :__ex_unit__, 2, _}` dispatch frame:
   # it runs synchronously inside the test module's generated `__ex_unit__/2`, so that frame is on
   # the stack and names the module (the `:setup_all` name half is ignored — only the module maps to
-  # a file). `:setup` needs no special case: on 1.19+ it runs in the labeled test process (tier 1);
-  # on 1.18 its `__ex_unit__/2` frame is recovered here, same as `setup_all`.
+  # a file). A `setup` inside a `describe` runs in the describe's `__ex_unit_describe_<n>/1`,
+  # which `__ex_unit__/2` tail-calls, so only that frame is left (`describe_label/2`). A `setup` runs in the test process, which 1.19+ labels (tier 1) — until
+  # code it runs relabels the process: Oban's executor labels the process that performs a job
+  # with the worker module, and `perform_job/2` and inline testing perform it in the test's.
+  # Every later hit of that test then reaches this recovery; on 1.18 every `setup` hit does.
   #
   # `Process.info/2` reads the stack cross-process too, so an awaiting `Task` caller is recovered
   # the same way. Absent — a bare spawn, or a `Task` whose caller has already exited (a dead pid
@@ -681,9 +684,25 @@ defmodule Mutare.Coverage.HelperTemplate do
   defp named_frame(stack) do
     Enum.find_value(stack, fn
       {mod, :__ex_unit__, 2, _} -> {mod, :setup_all}
-      {mod, fun, _arity, _} when is_atom(mod) and is_atom(fun) -> test_label(mod, fun)
+      {mod, fun, _arity, _} when is_atom(mod) and is_atom(fun) -> frame_owner(mod, fun)
       _ -> nil
     end)
+  end
+
+  defp frame_owner(mod, fun), do: test_label(mod, fun) || describe_label(mod, fun)
+
+  # A `setup` inside a `describe` runs in the describe's generated `__ex_unit_describe_<n>/1`,
+  # which ExUnit's `__ex_unit__(:setup, context)` reaches by a tail call: the `__ex_unit__/2`
+  # frame is gone by the time the setup runs. It covers its line for the tests of one module, as
+  # a module-level setup does, so it takes the same module-level label. The name is generated, and the module must be a test case, so a target's
+  # own function by that name is not mistaken for one.
+  defp describe_label(mod, fun) do
+    with "__ex_unit_describe_" <> _ <- Atom.to_string(fun),
+         true <- function_exported?(mod, :__ex_unit__, 0) do
+      {mod, :setup_all}
+    else
+      _ -> nil
+    end
   end
 
   # `{mod, fun}` when `fun` is an ExUnit-generated test name, else `nil`. ExUnit's three test

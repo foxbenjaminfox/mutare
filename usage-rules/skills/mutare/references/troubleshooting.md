@@ -135,8 +135,11 @@ suppressing the mutant.
   the usual source, and so are browser-driven tests (Wallaby, Playwright): their
   requests run in server processes. In a Phoenix project using the Ecto SQL sandbox,
   listing `Mutare.Phoenix.Ecto` (from `mutare_phoenix_ecto`) under `:extensions`
-  attributes each request to the test that sent it. Narrowing the scope with `--only`
-  helps; `--per-file` does not.
+  attributes each request to the test that sent it. So is work a test leaves running
+  when it ends, such as a LiveView's `start_async` task that the test never waits for:
+  a test that awaits it (`render_async/1`, or asserting on its result) lets its
+  mutants narrow to that test. Narrowing the scope with `--only` helps; `--per-file`
+  does not.
 - **Timeouts.** The per-mutant cap defaults to 3 × the baseline's duration, and each
   timeout is confirmed by an uncontended re-run before it counts as a kill. With many
   timeouts, that confirmation dominates. A tighter `--timeout` (in ms) shortens both,

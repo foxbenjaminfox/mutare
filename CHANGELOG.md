@@ -101,6 +101,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--only` no longer makes a configured `skip_lifting:`, `call_routes:` or
   `argument_marks:` entry that matches only outside the `--only` paths warn as matching
   nothing.
+- A mutant covered from a `setup` inside a `describe` ran the whole suite whenever the test
+  process carried no ExUnit label: on Elixir 1.18 always, and on 1.19 once an Oban job had
+  run inline in the test (Oban's executor relabels the process that performs a job). It now
+  runs its test file, as a mutant covered from a module-level `setup` does.
 - The sandbox no longer copies other git worktrees nested in the project (an agent's under
   `.claude/worktrees`, say) or directories tagged as caches with a `CACHEDIR.TAG` (a Rust
   `target/`, say). Neither is part of the project, and a nested worktree can be many times

@@ -163,8 +163,8 @@ defmodule Mutare.Report.Live.Lines do
   @doc """
   The persistent lines the coverage probe's `{:coverage_done, summary}` leaves, in order:
   the whole-suite news, if any, in every mode — a `⚠` when the probe degraded to run-all
-  (naming why), a `↺` when mutants nobody asked to run the whole suite will (covered only
-  from processes no test owns) — then, in verbose, the `✓` selection breakdown with the
+  (naming why), a `↺` when mutants nobody asked to run the whole suite will (covered, too,
+  from a process no test owns) — then, in verbose, the `✓` selection breakdown with the
   derived cap. A `:full` run asked for whole-suite runs, so it gets no news line. Whole-suite
   runs are the one cost that makes a run look stuck, so their line is not a verbose detail.
   """
@@ -188,8 +188,8 @@ defmodule Mutare.Report.Live.Lines do
     covered = suite + summary.tests + summary.files
 
     "  ↺ #{suite} of #{covered} covered mutant#{plural(covered)} run#{if(suite == 1, do: "s")} " <>
-      "#{broad_label(summary)}: their line ran only in processes no test owns (a spawned " <>
-      "process, a setup's on_exit), so no covering test can be picked"
+      "#{broad_label(summary)}: their line ran in a process no test owns (a spawned process, " <>
+      "a setup's on_exit, work still running after its test), where any test might see its effects"
   end
 
   defp coverage_news(_summary), do: nil

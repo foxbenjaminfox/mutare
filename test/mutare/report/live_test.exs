@@ -365,9 +365,9 @@ defmodule Mutare.Report.LiveTest do
       summary = coverage(suite: 14, broad_ids: MapSet.new([3, 9]))
 
       assert Lines.coverage_notes(summary, false) == [
-               "  ↺ 14 of 140 covered mutants run the whole suite: their line ran only in " <>
-                 "processes no test owns (a spawned process, a setup's on_exit), so no " <>
-                 "covering test can be picked"
+               "  ↺ 14 of 140 covered mutants run the whole suite: their line ran in a " <>
+                 "process no test owns (a spawned process, a setup's on_exit, work still " <>
+                 "running after its test), where any test might see its effects"
              ]
 
       # Verbose adds the breakdown after the news.

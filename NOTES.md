@@ -9223,6 +9223,38 @@ a `__ex_unit__/2` dispatch, a test body with a quoted and escaped Unicode name, 
 function, each below the cap — after asserting the reported stack really lost the entry frame, so
 a larger `backtrace_depth` cannot pass them vacuously.
 
+### Oban relabels the test process, and a `describe` setup has its own dispatch `[fixed]` (2026-10-13)
+
+In a real-world phoenix app `--only` on a certain module sent 68 of its 188 covered
+mutants to the whole suite, which took 89% of the per-mutant phase (a whole-suite run there is
+60 s for a kill and 145 s for a survivor, against ~6 s narrowed). The helper, instrumented to log
+each unlabeled hit's process, showed two causes.
+
+**The test's own process had lost its label.** Oban's executor calls `Process.set_label(worker)`
+in whatever process performs a job, and `testing: :inline` (or `perform_job/2`) performs it in
+the test's. ExUnit's `{module, name}` label is gone for the rest of that test, so its later hits
+fall to the stack recovery, built for Elixir 1.18 and `setup_all`. That recovery found test
+bodies (`:"test …"` frames) and module-level setups (`__ex_unit__/2`), but not a `setup` inside a
+`describe`: ExUnit's runner calls `__ex_unit__(:setup, context)`, whose last step tail-calls
+the describe's generated `__ex_unit_describe_<n>/1`, so the `__ex_unit__/2` frame is gone from
+the stack by the time the setup runs. (A module-level setup's dispatch keeps the frame: its
+call is followed by a no-op. Were ExUnit to add one here, the frame would come back, and the
+innermost recognised frame, the describe's, would still decide.) `describe_label/2` now recognises that frame, in a module
+that is a test case, and attributes to the module's file as a module-level setup is. On Elixir
+1.18, which labels no test process, every describe-setup hit was unlabeled. 12 of the 68 now run
+their file. A setup hit in a relabelled process stays per-file where the label would have
+narrowed it to one test; recording the label before a relabel would cost a read on every hit.
+
+**Work that outlives its test.** The other 56 come from one upload test: its LiveView's
+`start_async` imports a batch, Oban performing the import inline in the task. The task is a
+child of the test's supervisor (`ExUnit.OnExitHandler.Supervisor`), which ExUnit stops only
+after the test process has exited, and every one of those hits came in that window: the test
+pid in the task's `$callers` and its supervisor's `$ancestors` is dead. That is the case the
+helper sends to the whole suite on purpose ("a long-lived Task outliving its spawning test must
+degrade to unlabeled"): no test is running that the work belongs to. Following an unlabeled
+lineage pid's own `$callers` and `$ancestors` was tried and moved none of the 56; it is not in.
+Whether post-test work should instead count for its test's file, or for no test, is open.
+
 ### Whole-suite runs are announced `[done]` (2026-09-22)
 Prompted by the observation that a run which falls back to the whole suite "looks stuck", or
 makes the speed claim look false. Three fallbacks were silent, unevenly: the run-level run-all

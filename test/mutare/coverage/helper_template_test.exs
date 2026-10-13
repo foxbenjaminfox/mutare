@@ -64,6 +64,28 @@ defmodule Mutare.Coverage.HelperTemplateTest.DeepFixture do
   end
 end
 
+# Stand-ins for the dispatch ExUnit generates for a `setup` inside a `describe`
+# (`__ex_unit_describe_<n>/1`, which the runner calls instead of `__ex_unit__/2`): one in a test
+# case (it exports `__ex_unit__/0`), one in a module that merely has a function by that name.
+defmodule Mutare.Coverage.HelperTemplateTest.DescribeCase do
+  @moduledoc false
+  def __ex_unit__, do: nil
+
+  # The trailing `:ok` keeps `hit/1` off tail position, as in the metamutant.
+  def __ex_unit_describe_0(ids) do
+    Mutare.Coverage.HelperTemplate.hit(ids)
+    :ok
+  end
+end
+
+defmodule Mutare.Coverage.HelperTemplateTest.DescribeLookalike do
+  @moduledoc false
+  def __ex_unit_describe_0(ids) do
+    Mutare.Coverage.HelperTemplate.hit(ids)
+    :ok
+  end
+end
+
 defmodule Mutare.Coverage.HelperTemplateTest do
   # The coverage helper is a real, compiled module (`Mutare.Coverage.HelperTemplate`) whose
   # *source* is copied verbatim into each sandbox as `:mutare_cov` — so in a normal run its
@@ -77,7 +99,13 @@ defmodule Mutare.Coverage.HelperTemplateTest do
   use ExUnit.Case, async: false
 
   alias Mutare.Coverage.HelperTemplate, as: H
-  alias Mutare.Coverage.HelperTemplateTest.{DeepFixture, OnExitFixture}
+
+  alias Mutare.Coverage.HelperTemplateTest.{
+    DeepFixture,
+    DescribeCase,
+    DescribeLookalike,
+    OnExitFixture
+  }
 
   alias Mutare.Coverage.HelperTemplateTest.Cases.{
     AnchorMod,
@@ -402,6 +430,22 @@ defmodule Mutare.Coverage.HelperTemplateTest do
 
       assert :ets.lookup(H.test_table(), {DeepFixture, name, 872}) == [{{DeepFixture, name, 872}}]
       assert :ets.lookup(H.unlabeled_table(), 872) == []
+    end
+
+    test "a describe's setup is attributed to its module's file, in a relabelled process" do
+      # Oban labels the process that performs a job with the worker module, and an inline job
+      # runs in the test's: what the test runs afterwards finds no test label of its own.
+      run_in(fn -> DescribeCase.__ex_unit_describe_0([874]) end, label: Some.Worker)
+
+      assert :ets.lookup(H.attr_table(), {DescribeCase, 874}) == [{{DescribeCase, 874}}]
+      assert :ets.lookup(H.wholefile_table(), 874) == [{874}]
+      assert :ets.lookup(H.unlabeled_table(), 874) == []
+    end
+
+    test "a describe dispatch's name outside a test case attributes nothing" do
+      run_in(fn -> DescribeLookalike.__ex_unit_describe_0([875]) end, label: nil)
+
+      assert :ets.lookup(H.unlabeled_table(), 875) == [{875}]
     end
 
     test "a deep stack with no ExUnit frame anywhere stays unlabeled" do
