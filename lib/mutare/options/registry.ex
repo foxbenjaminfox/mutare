@@ -361,6 +361,17 @@ defmodule Mutare.Options.Registry do
         ":probe_timeout must be a positive integer (milliseconds) or nil"
       )
 
+  # The floor under a derived per-mutant cap (`Mutare.Runner`): a tiny suite's baseline
+  # would otherwise give a cap that ordinary scheduling noise overruns. An explicit
+  # `:timeout` is not floored — it is already the user's own number.
+  defp validate_min_timeout!(ms),
+    do:
+      validate!(
+        ms,
+        &(is_integer(&1) and &1 > 0),
+        ":min_timeout must be a positive integer (milliseconds)"
+      )
+
   defp validate_multiplier!(multiplier),
     do:
       validate!(
@@ -834,6 +845,12 @@ defmodule Mutare.Options.Registry do
         default: 3.0,
         cli: :float,
         validate: &validate_multiplier!/1
+      ),
+      spec(
+        key: :min_timeout,
+        default: 10_000,
+        cli: :integer,
+        validate: &validate_min_timeout!/1
       ),
       spec(
         key: :compile_timeout,

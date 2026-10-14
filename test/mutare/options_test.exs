@@ -461,6 +461,21 @@ defmodule Mutare.OptionsTest do
     end
   end
 
+  describe ":min_timeout" do
+    test "defaults to 10 s and accepts a positive integer" do
+      assert Options.new([]).min_timeout == 10_000
+      assert Options.new(min_timeout: 1).min_timeout == 1
+    end
+
+    test "rejects zero, negatives, and non-integers" do
+      for bad <- [0, -1, 1.5, nil, "1000"] do
+        assert_raise ArgumentError, ~r/:min_timeout must be a positive integer/, fn ->
+          Options.new(min_timeout: bad)
+        end
+      end
+    end
+  end
+
   describe ":harness_retries" do
     test "accepts a non-negative integer" do
       assert Options.new(harness_retries: 0).harness_retries == 0

@@ -4660,6 +4660,8 @@ uncontended but mutants run under parallel-worker contention, so a tight cap was
 false-timing-out slow-but-finite mutants (a non-deterministic false kill, seen in
 testing). A true infinite loop overruns any floor, so the generous floor keeps
 correctness without missing real hangs.
+The floor is `:min_timeout` (default 10 s): a fast suite whose hangs should be called
+sooner can lower it.
 
 Round two — the floor wasn't enough at scale: on phoenix_live_view (16 workers,
 16.5 s baseline → 49.5 s cap) mutants in `phoenix_component.ex` recorded

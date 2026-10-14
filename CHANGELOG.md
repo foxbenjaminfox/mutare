@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The matched-no-call warning treats such an entry as one, as it treats `:*`: it warns only
   when none of the calls it names matched. A `--skip-call` for one of those calls takes it
   out of the entry and leaves the rest.
+- `--min-timeout MS` (`min_timeout:` in `.mutare.exs`) sets the least per-mutant time cap
+  that `baseline × --timeout-multiplier` can give. It was fixed at 10 seconds, which stays
+  the default; a fast suite can lower it so a hanging mutant is called sooner. The coverage
+  probe's default cap, ten times the per-mutant one, follows it down. An explicit
+  `--timeout` is not affected.
 
 ### Changed
 

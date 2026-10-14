@@ -38,6 +38,7 @@ defmodule Mutare.Options do
           partition_env: String.t() | nil,
           timeout: pos_integer() | nil,
           timeout_multiplier: number(),
+          min_timeout: pos_integer(),
           compile_timeout: pos_integer() | nil,
           probe_timeout: pos_integer() | nil,
           baseline_runs: pos_integer(),

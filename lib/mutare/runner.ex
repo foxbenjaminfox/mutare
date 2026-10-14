@@ -20,7 +20,7 @@ defmodule Mutare.Runner do
 
   The per-mutant phase runs `:workers` mutants concurrently, each its own OS process — a full `mix test` BEAM — in the shared sandbox. Left alone, every such BEAM would start a scheduler thread per core, and the phase would oversubscribe the CPU by the worker count; so each is trimmed to `:schedulers` threads (`+S`, see `Mutare.Sandbox.Command.Invocation.emulator_flags_env/1`), and the two options divide `System.schedulers_online/0` between them. Whichever is omitted is derived from the other so that `workers × schedulers` fits the machine, derived workers never above the default's clamp; with neither, workers are half the schedulers, capped at 4 — more of them buy little (what a worker fills is the serial stretch of another's run: boot, app start, `async: false` tests, IO waits) and each costs a BEAM's memory. `schedulers: :all` trims nothing. Whatever the suite derives from the scheduler count follows the trim — ExUnit's default `max_cases` above all.
 
-  The baseline runs under the same trim, so it checks the suite is green at the concurrency a mutant run gets and measures what such a run takes. Each run then has a wall-clock cap: an explicit `:timeout` in ms, or `baseline × :timeout_multiplier` (default 3.0), with a floor. (A configuration that does oversubscribe — `schedulers: :all`, or explicit counts whose product exceeds the machine — scales the cap by half the oversubscription, since wall time then legitimately inflates past the baseline.) A mutation can turn a terminating loop infinite, so the run is capped; a capped run counts as `:timeout` — a kill, since the hang is observable misbehavior. The coverage probe runs under the same trim, so what it records is what a mutant run executes; only the one compile runs alone and keeps every scheduler.
+  The baseline runs under the same trim, so it checks the suite is green at the concurrency a mutant run gets and measures what such a run takes. Each run then has a wall-clock cap: an explicit `:timeout` in ms, or `baseline × :timeout_multiplier` (default 3.0), floored at `:min_timeout` (default 10 s). (A configuration that does oversubscribe — `schedulers: :all`, or explicit counts whose product exceeds the machine — scales the cap by half the oversubscription, since wall time then legitimately inflates past the baseline.) A mutation can turn a terminating loop infinite, so the run is capped; a capped run counts as `:timeout` — a kill, since the hang is observable misbehavior. The coverage probe runs under the same trim, so what it records is what a mutant run executes; only the one compile runs alone and keeps every scheduler.
 
   The cap can still be overrun by a slow-but-finite run — concurrent runs share memory bandwidth, disk and any database even when they do not share cores — and survivors are the most exposed (a kill exits at its first failing test; a survivor must run its entire selected set). A false `:timeout` is a false kill hiding a true survivor, so by default (`:confirm_timeouts`) a streamed `:timeout` is *provisional*: after the stream drains, each timed-out mutant is re-run sequentially — no contention — with the same cap, and that verdict is recorded instead. Only a repeat overrun records `:timeout`; a genuine hang pays one extra cap. `confirm_timeouts: false` (`--no-confirm-timeouts`) records the first overrun as-is. A wall-clock `:time_budget` covers this confirmation pass too: confirmations already launched are allowed to finish, but no new confirmation run starts after the deadline.
 
@@ -172,7 +172,7 @@ defmodule Mutare.Runner do
   Custom hooks should ignore phase or detail events they do not recognise.
 
   The run uses the resolved `:test_selection`, `:workers`, `:schedulers`, `:timeout`,
-  `:timeout_multiplier`, `:max_heap_mb`, `:baseline_runs`, `:baseline_retries`,
+  `:timeout_multiplier`, `:min_timeout`, `:max_heap_mb`, `:baseline_runs`, `:baseline_retries`,
   `:kill_runs`, `:confirm_timeouts`, `:harness_retries`, `:max_harness_error_rate`,
   and `:max_survivors` options. When
   `:max_survivors` stops the run early, the returned run has
@@ -496,15 +496,15 @@ defmodule Mutare.Runner do
 
   # Per-mutant wall-clock cap. An explicit `:timeout` (ms) wins; otherwise
   # baseline × `:timeout_multiplier` (default 3.0), scaled by how far the concurrent
-  # runs oversubscribe the CPU (below), with a floor so tiny suites don't get an
-  # absurdly small cap. A mutation can turn a terminating loop infinite, so without a
+  # runs oversubscribe the CPU (below), floored at `:min_timeout` so tiny suites don't
+  # get an absurdly small cap. A mutation can turn a terminating loop infinite, so without a
   # cap a single mutant could hang the whole run.
   defp timeout_cap(_baseline_ms, _schema, %Options{timeout: ms}) when is_integer(ms) and ms > 0,
     do: ms
 
   defp timeout_cap(baseline_ms, schema, %Options{} = options) do
     contention = contention(options, length(schema.sites), System.schedulers_online())
-    max(round(baseline_ms * options.timeout_multiplier * contention), 10_000)
+    max(round(baseline_ms * options.timeout_multiplier * contention), options.min_timeout)
   end
 
   # The baseline ran alone, under the mutants' own `:schedulers` trim, so with the default
