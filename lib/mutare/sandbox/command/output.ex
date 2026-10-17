@@ -7,9 +7,9 @@ defmodule Mutare.Sandbox.Command.Output do
 
     * **Refining a verdict.** Exit `1` is ambiguous — a genuine harness failure or
       a mutation that broke the test suite's own compilation — and a BEAM abort can
-      land on any code. `suite_compile_error?/1`, `atom_exhausted?/1`,
+      land on any code. `suite_compile_error?/2`, `atom_exhausted?/1`,
       `app_start_failure?/1`, `config_failure?/1`, `project_failure?/1`, and `boot_failure?/1` are the pure
-      discriminators `Mutare.Sandbox.Command.outcome/3` uses to split those cases (see that
+      discriminators `Mutare.Sandbox.Command.outcome/5` uses to split those cases (see that
       module's moduledoc for *why* each is the verdict it is).
     * **Locating a failure.** `Mutare.Poison` maps a failed metamutant compile back
       to mutant ids (`source_location_regex/0` + `diagnostic_severity/1`, and the
@@ -56,7 +56,7 @@ defmodule Mutare.Sandbox.Command.Output do
   # stderr and halts the whole node the instant the global atom table fills; a
   # mutation that mints unbounded atoms (an unterminated search building a fresh
   # `:"#{x}_#{i}"` per step) is what gets it there. `stderr` is merged into the
-  # captured output (`stderr_to_stdout: true`), so the banner reaches `outcome/3`.
+  # captured output (`stderr_to_stdout: true`), so the banner reaches `outcome/5`.
   # The wording (`no more index entries in atom_tab`) is stable across OTP releases.
   @atom_table_exhausted ~r/no more index entries in atom_tab/
 
@@ -103,7 +103,7 @@ defmodule Mutare.Sandbox.Command.Output do
   #
   # Distinct again from `@boot_during_startup` above, which is the node dying so
   # early that no Mix error survives at all — that one stays infra too, and outranks
-  # this marker in `Mutare.Sandbox.Command.outcome/3`.
+  # this marker in `Mutare.Sandbox.Command.outcome/5`.
   @app_start_failure ~r/^\*\* \(Mix\) Could not start application [^\s:]+: .*\.start\(/m
 
   # Config evaluates user code before Application.start/2, including runtime.exs.
@@ -182,7 +182,7 @@ defmodule Mutare.Sandbox.Command.Output do
   @doc """
   Regex for Mix's `== Compilation error in file <path> ==` banner.
 
-  The regex captures `<path>` and is used by `suite_compile_error?/1`.
+  The regex captures `<path>` and is used by `suite_compile_error?/2`.
   """
   @spec compile_error_banner() :: Regex.t()
   def compile_error_banner, do: @compile_error_banner
@@ -332,22 +332,27 @@ defmodule Mutare.Sandbox.Command.Output do
   Returns whether `output` reports a Mix compilation error in a test script.
 
   This identifies a mutation that broke test-suite compilation. It matches the
-  `compile_error_banner/0` only when the captured path is a `.exs` file under a
-  `test/` directory. Lib-file errors and output without the banner return `false`.
+  `compile_error_banner/0` only when the captured path is a `.exs` file under one of
+  `test_paths`, the project-relative test directories (`Mutare.Options`' `:test_paths`).
+  Mix names the file relative to the app whose suite runs — an umbrella app's own
+  directory too — which is how `test_paths` is written. Lib-file errors, a `.exs` outside
+  the test paths, and output without the banner return `false`.
   """
-  @spec suite_compile_error?(String.t()) :: boolean()
-  def suite_compile_error?(output) when is_binary(output) do
+  @spec suite_compile_error?(String.t(), [Path.t()]) :: boolean()
+  def suite_compile_error?(output, test_paths) when is_binary(output) do
     case Regex.run(compile_error_banner(), output) do
-      [_, file] -> test_script?(file)
+      [_, file] -> test_script?(file, test_paths)
       nil -> false
     end
   end
 
-  # A re-evaluated test script: a `.exs` under a `test/` directory (covers an
-  # umbrella's `apps/<app>/test/…` too). Lib sources are `.ex` and compiled once
-  # at baseline, so they never produce a per-mutant compile error here.
-  defp test_script?(file) do
-    String.ends_with?(file, ".exs") and "test" in Path.split(file)
+  # A re-evaluated test script: a `.exs` under a test path. Lib sources are `.ex` and
+  # compiled once at baseline, so they never produce a per-mutant compile error here.
+  defp test_script?(file, test_paths) do
+    parts = Path.split(file)
+
+    String.ends_with?(file, ".exs") and
+      Enum.any?(test_paths, &List.starts_with?(parts, Path.split(&1) -- ["."]))
   end
 
   @doc """
@@ -358,7 +363,7 @@ defmodule Mutare.Sandbox.Command.Output do
   the mutation active.
 
   This predicate only refines an otherwise-`:harness_error` exit in
-  `Mutare.Sandbox.Command.outcome/3`; normal pass, fail, and timeout verdicts
+  `Mutare.Sandbox.Command.outcome/5`; normal pass, fail, and timeout verdicts
   take precedence.
   """
   @spec atom_exhausted?(String.t()) :: boolean()
@@ -373,7 +378,7 @@ defmodule Mutare.Sandbox.Command.Output do
   starts the app before it loads `test_helper.exs`, and the sandbox has already
   selected the mutant by then, so such a mutation aborts the boot instead of failing
   a test. The baseline boots the same sandbox green, so the runner treats a
-  *persistent* one as a kill — see `Mutare.Sandbox.Command.outcome/3` and
+  *persistent* one as a kill — see `Mutare.Sandbox.Command.outcome/5` and
   `Mutare.Runner.MutantRun`, which first spends the boot-contention retry budget so a
   transient startup collision is never charged as a detection.
 
@@ -400,7 +405,7 @@ defmodule Mutare.Sandbox.Command.Output do
   Config's evaluator frame or a `runtime.exs` script frame also identifies that
   boundary when present. Arbitrary exceptions and
   missing config files remain infrastructure failures. The baseline configured
-  the same sandbox successfully; `Mutare.Sandbox.Command.outcome/3` treats this
+  the same sandbox successfully; `Mutare.Sandbox.Command.outcome/5` treats this
   as `:app_start_failure`, subject to the same boot-contention retries and
   `boot_failure?/1` precedence as a failing application callback.
   """
@@ -417,7 +422,7 @@ defmodule Mutare.Sandbox.Command.Output do
   The sandbox's `mix.exs` wrapper emits explicit evidence before re-raising,
   retaining attribution when a deep library call loses every project stack frame.
   An exception alone, or a message merely mentioning `mix.exs`, is insufficient.
-  `Mutare.Sandbox.Command.outcome/3` applies the same startup-kill policy as for
+  `Mutare.Sandbox.Command.outcome/5` applies the same startup-kill policy as for
   configuration, including boot-contention retries and `boot_failure?/1` precedence.
   """
   @spec project_failure?(String.t()) :: boolean()

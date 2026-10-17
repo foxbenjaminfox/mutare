@@ -440,8 +440,9 @@ defmodule Mix.Tasks.Mutare do
 
         # --- how the suite runs ---
         # a single app's test directories, matching `test_paths:` in its mix.exs; each
-        # one's test_helper.exs gets the selector and coverage bootstrap. Umbrella apps
-        # always use their own `test/`
+        # one's test_helper.exs gets the selector and coverage bootstrap. Each must stay
+        # inside the project. An umbrella refuses any other value: its apps always use
+        # their own `test/`
         test_paths: ["test"],
         # :tests runs only the individual test cases covering each mutant; :coverage
         # runs whole covering files (opt-out for stateful async:false suites); :full

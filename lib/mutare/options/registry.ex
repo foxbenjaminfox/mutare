@@ -81,13 +81,47 @@ defmodule Mutare.Options.Registry do
     end
   end
 
-  defp validate_test_paths!(test_paths),
-    do:
-      validate!(
-        test_paths,
-        fn p -> is_list(p) and p != [] and Enum.all?(p, &is_binary/1) end,
-        ":test_paths must be a non-empty list of path strings"
-      )
+  # Parsed into project-relative form (`./test/` → `test`, duplicates collapsed). An absolute
+  # entry, or one whose `..` climbs above the project, is refused: the sandbox reads each
+  # entry's helper from the project and writes it back into its own tree, so either would
+  # reach outside both. The reading is lexical — symlinks are `Mutare.Sandbox`'s to resolve,
+  # since only it has the root (`Path.safe_relative/1` would follow them from Mutare's cwd).
+  defp validate_test_paths!(test_paths) do
+    validate!(
+      test_paths,
+      fn p -> is_list(p) and p != [] and Enum.all?(p, &is_binary/1) end,
+      ":test_paths must be a non-empty list of path strings"
+    )
+
+    test_paths
+    |> Enum.map(fn path ->
+      lexically_relative(path) ||
+        raise ArgumentError,
+              ":test_paths entries must be relative paths inside the project, got: " <>
+                inspect(path)
+    end)
+    |> Enum.uniq()
+  end
+
+  # `path` with its `.` and `..` components folded away, or `nil` when it is empty, not
+  # relative, or a `..` climbs above where it starts. A path that folds to nothing is `"."`.
+  defp lexically_relative(path) do
+    if path != "" and Path.type(path) == :relative do
+      path
+      |> Path.split()
+      |> Enum.reduce_while([], fn
+        ".", kept -> {:cont, kept}
+        "..", [] -> {:halt, nil}
+        "..", [_ | kept] -> {:cont, kept}
+        part, kept -> {:cont, [part | kept]}
+      end)
+      |> case do
+        nil -> nil
+        [] -> "."
+        kept -> kept |> Enum.reverse() |> Path.join()
+      end
+    end
+  end
 
   defp validate_exclude!(value),
     do:

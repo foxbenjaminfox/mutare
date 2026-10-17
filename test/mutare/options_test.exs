@@ -135,6 +135,34 @@ defmodule Mutare.OptionsTest do
     end
   end
 
+  describe ":test_paths" do
+    test "parses each entry into its project-relative form, collapsing duplicates" do
+      assert Options.new([]).test_paths == ["test"]
+
+      assert Options.new(test_paths: ["./test/", "test", "spec//unit", "a/../b"]).test_paths ==
+               ["test", "spec/unit", "b"]
+
+      assert Options.new(test_paths: ["."]).test_paths == ["."]
+    end
+
+    test "refuses an entry that leaves the project as written" do
+      for path <- ["/abs/test", "../sibling/test", "test/../../x", ""] do
+        assert_raise ArgumentError, ~r/:test_paths entries must be relative paths/, fn ->
+          Options.new(test_paths: [path])
+        end
+      end
+    end
+
+    test "refuses an empty list and non-string entries" do
+      assert_raise ArgumentError, ~r/:test_paths must be a non-empty list/, fn ->
+        Options.new(test_paths: [])
+      end
+
+      assert_raise ArgumentError, fn -> Options.new(test_paths: "test") end
+      assert_raise ArgumentError, fn -> Options.new(test_paths: [:test]) end
+    end
+  end
+
   describe ":exclude" do
     test "accepts a list of strings" do
       assert Options.new(exclude: ["lib/gen/**"]).exclude == ["lib/gen/**"]
@@ -1196,5 +1224,51 @@ defmodule Mutare.OptionsTest do
         Options.new(extensions: Mutare.Test.GettextLikeExtension)
       end
     end
+  end
+end
+
+defmodule Mutare.OptionsTest.TestPaths do
+  # The lexical parse of `:test_paths` against `Path.expand/2` as the oracle: a non-empty
+  # relative entry is accepted exactly when it expands, from the project root, to the root or
+  # beneath it; its parsed form expands to the same place and keeps no `.`/`..` but a lone
+  # `"."`. Pure and fast, so it is not a soak.
+  use ExUnit.Case, async: true
+  use PropCheck
+
+  alias Mutare.Options
+
+  # Deep enough that no generated `..` run can reach `/`, where `Path.expand/2` would clamp.
+  @root "/r/o/o/t/a/b/c/d/e/f/g/h"
+
+  defp component, do: oneof([".", "..", "", "a", "b", "test"])
+
+  defp raw_path do
+    let {lead, parts} <- {oneof(["", "/"]), non_empty(list(component()))} do
+      lead <> Enum.join(parts, "/")
+    end
+  end
+
+  property "accepts exactly the entries that stay in the project, and keeps where they lead" do
+    forall path <- raw_path() do
+      expanded = Path.expand(path, @root)
+      inside? = expanded == @root or String.starts_with?(expanded, @root <> "/")
+
+      if path != "" and Path.type(path) == :relative and inside? do
+        %Options{test_paths: [parsed]} = Options.new(test_paths: [path])
+        parts = Path.split(parsed)
+
+        Path.expand(parsed, @root) == expanded and Path.join(parts) == parsed and
+          (parsed == "." or Enum.all?(parts, &(&1 not in [".", ".."])))
+      else
+        raises?(path)
+      end
+    end
+  end
+
+  defp raises?(path) do
+    Options.new(test_paths: [path])
+    false
+  rescue
+    ArgumentError -> true
   end
 end

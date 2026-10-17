@@ -124,10 +124,10 @@ suppressing the mutant.
 
 ## Slow runs
 
-- **Every mutant runs the whole suite, and the probe reports `coverage dump unreadable
-  (:enoent)`.** The project sets `test_paths:` in its `mix.exs`, so `mix test` never loads
-  the `test/test_helper.exs` Mutare wrapped and the probe records nothing. Set the same
-  directories as `test_paths:` in `.mutare.exs`.
+- **Every mutant runs the whole suite, and the probe reports `coverage probe left no
+  dump`.** Most often the project sets `test_paths:` in its `mix.exs`, so `mix test` never
+  loads the `test/test_helper.exs` Mutare wrapped and the probe records nothing. Set the
+  same directories as `test_paths:` in `.mutare.exs`.
 - **Whole-suite fallbacks.** A mutant whose code runs in a process no test can be
   traced to runs the whole suite, after the tests that do cover it when they are few
   (a quarter of the suite's files at most): a kill there settles it. After the

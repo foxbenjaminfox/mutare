@@ -573,6 +573,49 @@ defmodule Mutare.Sandbox.Mirror do
     end
   end
 
+  @doc """
+  Whether the mirror leaves out `rel`, a path relative to `root`, or a directory on the way
+  to it: an `exclude`d top-level entry, or one `source_entries/2` would not walk into
+  (another checkout of the project's repository, a tagged cache).
+
+  Each component is read as the OS reaches it. A link is followed to its target, since the
+  mirror copies a link as a link and the target's tree only where it lies under `root` in
+  its own right, so a path linked through a directory the mirror skips names nothing in
+  the sandbox. The caller has established with `Path.safe_relative/2` that no link leaves
+  `root`, loops, or is absolute.
+  """
+  @spec excluded_path?(Path.t(), Path.t(), [String.t()]) :: boolean()
+  def excluded_path?(root, rel, exclude) do
+    excluded_components?(Path.split(rel), root, root, exclude, repository(root))
+  end
+
+  defp excluded_components?([], _, _, _, _), do: false
+
+  defp excluded_components?([part | rest], parent, root, exclude, repository) do
+    path = Path.join(parent, part)
+
+    cond do
+      part == "." ->
+        excluded_components?(rest, parent, root, exclude, repository)
+
+      part == ".." ->
+        excluded_components?(rest, Path.dirname(parent), root, exclude, repository)
+
+      parent == root and part in exclude ->
+        true
+
+      true ->
+        case File.read_link(path) do
+          {:ok, link} ->
+            excluded_components?(Path.split(link) ++ rest, parent, root, exclude, repository)
+
+          {:error, _} ->
+            (File.dir?(path) and foreign?(root, path, File.ls!(path), repository)) or
+              excluded_components?(rest, path, root, exclude, repository)
+        end
+    end
+  end
+
   defp walk(root, path, repository) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :directory}} ->

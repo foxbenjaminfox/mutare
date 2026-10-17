@@ -448,9 +448,16 @@ defmodule Mutare.Report.LiveTest do
       assert line =~ "⚠ coverage probe overran its 93.0s cap (raise --probe-timeout"
       assert line =~ "every covered mutant runs the whole suite"
 
-      unreadable = coverage(run_all?: true, degrade: %{cause: :dump_unreadable, error: :enoent})
+      unreadable =
+        coverage(run_all?: true, degrade: %{cause: :dump_unreadable, error: :bad_shape})
+
       assert [line] = Lines.coverage_notes(unreadable, false)
-      assert line =~ "⚠ coverage dump unreadable (:enoent)"
+      assert line =~ "⚠ coverage dump unreadable (:bad_shape)"
+
+      missing = coverage(run_all?: true, degrade: %{cause: :dump_unreadable, error: :enoent})
+      assert [line] = Lines.coverage_notes(missing, false)
+      assert line =~ "⚠ coverage probe left no dump"
+      assert line =~ "set the same in .mutare.exs"
 
       scoped = coverage(run_all?: true, app_scoped?: true, degrade: failed.degrade)
       assert [line] = Lines.coverage_notes(scoped, false)

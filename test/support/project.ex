@@ -61,7 +61,7 @@ defmodule Mutare.Test.Project do
   Mirrors production's one-compile step: `Mutare.Runner` always compiles the sandbox
   once before any per-mutant `mix test`, which then runs with `--no-compile` (the
   sources never change between runs). A unit test that drives the per-mutant path
-  (`Mutare.Sandbox.Command.timed_test/4`) directly must therefore compile first, or
+  (`Mutare.Sandbox.Command.timed_test/5`) directly must therefore compile first, or
   the `--no-compile` run finds no `.app`/beams. Tolerant of a failing compile (returns
   the non-zero status) so a deliberately-broken-lib fixture can assert on it.
   """

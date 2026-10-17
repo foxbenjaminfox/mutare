@@ -179,7 +179,7 @@ defmodule Mutare.Runner.MutantRun do
 
   defp run_attempt(%RunCtx{} = ctx, id, selection, partition, attempts) do
     result =
-      Command.timed_test(ctx.sandbox, selection, id,
+      Command.timed_test(ctx.sandbox, selection, id, ctx.options.test_paths,
         cap: ctx.cap,
         max_heap_mb: ctx.options.max_heap_mb,
         schedulers: ctx.options.schedulers,

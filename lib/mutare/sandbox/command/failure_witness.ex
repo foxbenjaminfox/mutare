@@ -22,7 +22,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   earlier suite of the same run (an umbrella's other app) already did — then it starts from
   what that suite wrote, so a failure there stays final across the run. Beside it, the
   formatter keeps a census (`census/1`): each test module the run started, and each test
-  whose body ran. `Mutare.Sandbox.Command.timed_test/4` arms it with the
+  whose body ran. `Mutare.Sandbox.Command.timed_test/5` arms it with the
   run's private directory (`Mutare.Sandbox.Command.RunDir`) through the `:failure_witness` run
   option of `Mutare.Sandbox.Command.Invocation`, and reads it back with `take/1` and
   `census/1`.
@@ -46,7 +46,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   the VM can halt before the file is written. A `failed` file proves a test failed; a
   missing or incomplete one proves nothing about a run that crashed. A halt during a
   write can leave an empty or partial marker, which `take/1` treats as absent evidence.
-  `Mutare.Sandbox.Command.outcome/3` therefore reads a failure only to refine the
+  `Mutare.Sandbox.Command.outcome/5` therefore reads a failure only to refine the
   harness-error bucket into a kill.
 
   A run that exits `0` did not end abnormally: ExUnit stops each formatter, synchronously,

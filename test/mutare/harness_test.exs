@@ -2,7 +2,7 @@ defmodule Mutare.HarnessTest do
   @moduledoc """
   Infrastructure failures must not count as killed mutants.
 
-  `Mutare.Sandbox.Command.timed_test/4` runs a real `mix test` and decodes its
+  `Mutare.Sandbox.Command.timed_test/5` runs a real `mix test` and decodes its
   exit code against the contract `Mutare.Sandbox.Command` owns. The first tests
   pin the three outcomes that share the "non-zero exit" space against actual
   `mix` subprocesses: a passing suite (survived), a *failing* suite (a clean
@@ -11,9 +11,9 @@ defmodule Mutare.HarnessTest do
   rule got wrong).
 
   Each first-block test compiles its project up front (`Project.compile/1`) before
-  calling `timed_test/4`, mirroring production: `Mutare.Runner` compiles the sandbox
+  calling `timed_test/5`, mirroring production: `Mutare.Runner` compiles the sandbox
   **once**, and every per-mutant `mix test` then runs with `--no-compile` (the sources
-  never change between runs). Driving `timed_test/4` against an *uncompiled* project
+  never change between runs). Driving `timed_test/5` against an *uncompiled* project
   would just measure a missing-`.app` boot failure, not the exit-code contract.
 
   The `through the runner` tests then drive a harness error through the *whole*
@@ -54,7 +54,7 @@ defmodule Mutare.HarnessTest do
     assert {_out, 0} = Project.compile(project)
 
     assert %Result{outcome: :passed, exit_status: 0, duration_ms: ms} =
-             Command.timed_test(project, :suite, 0)
+             Command.timed_test(project, :suite, 0, ["test"])
 
     assert is_integer(ms) and ms >= 0
   end
@@ -75,7 +75,9 @@ defmodule Mutare.HarnessTest do
 
     # The forced `--exit-status` is what makes this a `:failed` (kill) rather than
     # an ambiguous non-zero exit indistinguishable from infrastructure failure.
-    assert %Result{outcome: :failed, exit_status: status} = Command.timed_test(project, :suite, 0)
+    assert %Result{outcome: :failed, exit_status: status} =
+             Command.timed_test(project, :suite, 0, ["test"])
+
     assert status == Exit.failure()
   end
 
@@ -101,7 +103,7 @@ defmodule Mutare.HarnessTest do
     # run can't start the app, exits non-zero, and is read as a harness error — never a
     # clean test failure, so never charged as a kill.
     assert %Result{outcome: :harness_error, exit_status: status} =
-             Command.timed_test(project, :suite, 0)
+             Command.timed_test(project, :suite, 0, ["test"])
 
     refute status in [0, Exit.failure()]
   end
@@ -125,11 +127,37 @@ defmodule Mutare.HarnessTest do
     assert {_out, 0} = Project.compile(project)
 
     assert %Result{outcome: :suite_compile_error, exit_status: status} =
-             Command.timed_test(project, :suite, 0)
+             Command.timed_test(project, :suite, 0, ["test"])
 
     # Still exit 1 (a compile error), but the output refinement makes it a kill,
     # not the infra `:harness_error` a bare exit-code read would give.
     refute status in [0, Exit.failure()]
+  end
+
+  test "a broken test script under a configured test path is a kill too" do
+    # Mix names the script by the path it found it under, so the decoder needs the
+    # project's test paths: under `spec/`, a `test/`-only reading would call it infra.
+    %{project: project} =
+      Project.build(:harness_test_paths_compile, %{
+        "mix.exs" => """
+        defmodule HarnessTestPathsCompile.MixProject do
+          use Mix.Project
+
+          def project,
+            do: [app: :harness_test_paths_compile, version: "0.1.0", test_paths: ["spec"]]
+        end
+        """,
+        "lib/m.ex" => "defmodule M do\n  def add(a, b), do: a + b\nend\n",
+        "spec/test_helper.exs" => "ExUnit.start()\n",
+        "spec/m_test.exs" => "defmodule MTest do\n  use ExUnit.Case\n  def broken(, do: :x\nend\n"
+      })
+
+    assert {_out, 0} = Project.compile(project)
+
+    assert %Result{outcome: :suite_compile_error} =
+             Command.timed_test(project, :suite, 0, ["spec"])
+
+    assert %Result{outcome: :harness_error} = Command.timed_test(project, :suite, 0, ["test"])
   end
 
   describe "through the runner" do

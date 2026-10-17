@@ -1212,9 +1212,9 @@ Two correctness anchors:
 - **`:suite_compile_error` detection survives.** `--no-compile` skips the *lib* recompile (which
   can't fail per-mutant anyway — it's built once), but `.exs` **test scripts** are still evaluated
   at `mix test` time, so a mutation that breaks a test file at load time still trips the test-file
-  compile banner `outcome/3` reads as a kill.
+  compile banner `outcome/4` reads as a kill.
 
-Implication for tests: `--no-compile` makes `Command.timed_test/4` strictly a *post-compile* tool
+Implication for tests: `--no-compile` makes `Command.timed_test/5` strictly a *post-compile* tool
 (exactly its production contract). The `Mutare.HarnessTest` first-block tests that drove it directly
 were relying on `mix test`'s on-the-fly compile; they now compile up front via `Mutare.Test.Project.compile/1`,
 mirroring production. A non-compiling-lib fixture therefore exercises the compile step's failure
@@ -5025,7 +5025,7 @@ Without a gate the run still exits 0, as it does for any score.
 
 ### Kill detection stops at the first failure (`--max-failures 1`) `[done]`
 A mutant is killed the moment *any* test fails — the verdict is killed-vs-survived,
-not *which* test — so `Mutare.Sandbox.Command.timed_test/4` forces `--max-failures 1`
+not *which* test — so `Mutare.Sandbox.Command.timed_test/5` forces `--max-failures 1`
 onto every per-mutant `mix test` (alongside the `--exit-status` kill code). ExUnit
 then stops scheduling tests at the first failure: a strict speedup on the **kill
 path**, the common case for a healthy suite, where the old behaviour ran the whole
@@ -5044,7 +5044,7 @@ spawning `mix`.
 Scoped to the kill path *only*. The baseline (`Runner.Baseline`, a whole-suite green
 check and the `baseline_ms` timing source) and the coverage probe
 (`Runner.CoverageProbe`, which must run every test to record coverage) bypass
-`timed_test/4` (they call `timed_mix`/`mix` directly), so neither is truncated — both
+`timed_test/5` (they call `timed_mix`/`mix` directly), so neither is truncated — both
 run the suite to the end as before. The per-mutant timeout cap is still scaled from a
 *full*-suite baseline, which stays conservative (a killed mutant now finishes earlier,
 not later).
@@ -5126,9 +5126,9 @@ runs (poison handled at baseline), so a *fresh* compile error during a per-mutan
 test` cannot come from the lib — only from a re-evaluated `.exs` test script the
 mutation broke at load time.
 
-So `Command.outcome/3` refines `outcome/1`'s exit-`1`→`:harness_error` case with the
+So `Command.outcome/4` refines `outcome/1`'s exit-`1`→`:harness_error` case with the
 run's output: a `== Compilation error in file <path> ==` banner whose `<path>` is a
-`.exs` under a `test/` dir (`suite_compile_error?/1`) → `:suite_compile_error`, which
+`.exs` under one of the test paths (`suite_compile_error?/2`) → `:suite_compile_error`, which
 `Runner.OutcomePolicy.status/1` maps to `:killed`. Anything else — a lib-file compile error, a
 missing dep, no banner — **stays `:harness_error`** (fail safe: an ambiguous failure
 is never charged as a kill). This is the **only** place the contract reads output
@@ -5172,7 +5172,7 @@ warning's "see the mutant's output to diagnose the sandbox" led nowhere.
 Two engine-side fixes, both confined to the modules that already own these contracts:
 
 - **Recognise + name it** (`Output.boot_failure?/1` → the `:boot_failure` outcome). A
-  third `outcome/3` output-refinement of the otherwise-`:harness_error` bucket, but —
+  third `outcome/4` output-refinement of the otherwise-`:harness_error` bucket, but —
   unlike `:suite_compile_error`/`:atom_exhausted`, which flip to *kills* — this one
   keeps the **harness-error verdict** (`Runner.OutcomePolicy.status(:boot_failure)` →
   `:harness_error`, out of the score). It is purely an internal label that never
@@ -5228,7 +5228,7 @@ died; the only trace is the crash report's `Last message: {:"$gen_cast", {:test_
 truncation — not something to decode a verdict from.
 
 So the test bootstrap now adds a formatter of its own (`Mutare.Sandbox.Command.FailureWitness`),
-which creates a per-run file on the first failure it sees, and `Command.outcome/3` reads it
+which creates a per-run file on the first failure it sees, and `Command.outcome/4` reads it
 **only to refine the harness-error bucket** into `:failed_then_crashed` (a kill, with a
 warning naming the crash: it usually lives in the user's suite and hides that failure's report).
 It does not replace the exit-code contract, which is what the report originally asked for:
@@ -8178,7 +8178,7 @@ a metamutant with **zero** poisons.
   the exit-code contract `Mutare.Sandbox.Command` owns becomes total —
   `0 → :passed`, `101 → :failed`, `124 → :timeout`, *anything else* →
   `:harness_error` (decoded by `outcome/1`, returned in the typed
-  `Mutare.Sandbox.Command.Result` from `timed_test/4`). The runner maps
+  `Mutare.Sandbox.Command.Result` from `timed_test/5`). The runner maps
   `:harness_error → :harness_error`, a new `Mutare.Result` status excluded from
   the score's denominator (like `:no_coverage`/`:ignored`/`:poisoned`) and
   surfaced in the summary (`E` in the progress stream). **The gotcha that pins
@@ -8199,7 +8199,7 @@ a metamutant with **zero** poisons.
     `run_mutant/4` path (via `run_mutant_attempt/6`), *not* in `Command` —
     `Command` does one clean run and reports its outcome; whether to re-run is
     an orchestration decision. (So
-    `Command.timed_test/4` and `harness_test.exs` see exactly one run.)
+    `Command.timed_test/5` and `harness_test.exs` see exactly one run.)
   - **Abort threshold** (`:max_harness_error_rate`, default `0.5`, `nil`/`1.0`
     disables). After the per-mutant phase, if *persistent* harness errors exceed
     this fraction of the mutants that **ran** (`:killed`/`:survived`/`:timeout`/
@@ -8647,7 +8647,7 @@ buys less than the duplication costs:
 The other two items from that pass are documented where they live: the `Uses` env-mirror **seqlock
 invariant** in `Mutare.Transform.Uses.EnvMirror`'s module comment (the home the extraction gave it),
 and the **harness-retry contract** — only `:harness_error` is retried, because the kill outcomes
-`Command.outcome/3` recovers (`:suite_compile_error`, `:atom_exhausted`) are already distinct by the
+`Command.outcome/4` recovers (`:suite_compile_error`, `:atom_exhausted`) are already distinct by the
 time `Runner.run_mutant/6` reads `result.outcome` — at that guard.
 
 ### Mutator capability behaviours — split the `Mutare.Mutator` bag `[done]`
@@ -11107,7 +11107,7 @@ harness-retry budget, warned the user to "fix the sandbox", and tripped
 `--max-harness-error-rate`, aborting the whole run. Without the project prefix the same
 mutant is `:killed`.
 
-So `Output.app_start_failure?/1` recognises that failure and `Command.outcome/3` returns a new
+So `Output.app_start_failure?/1` recognises that failure and `Command.outcome/4` returns a new
 `:app_start_failure`, which `MutantRun` records as a kill — the same reasoning as
 `:suite_compile_error`, resting on the same evidence: the baseline and the probe boot *this*
 sandbox green, so the mutation is the only thing that changed. Two guards keep it fail-safe.
@@ -16789,3 +16789,46 @@ record in place.
 
 No attempt is made to track arbitrary code called by a custom mutator. Losing
 the file costs work, as does interrupting a run before it completes.
+
+### A test path stays inside the project (2026-10-17)
+
+`:test_paths` names the directories whose `test_helper.exs` the sandbox wraps. Mutare reads
+each helper from the project and writes the wrapped copy at the same relative path in the
+sandbox, so an entry that leaves the project would do both outside it. The check is split
+in two because the two halves need different things. `Mutare.Options` parses each entry
+lexically, folding `.` and `..` and refusing an absolute path or a climb above the start.
+It has no root, and `Path.safe_relative/1` would follow symlinks from Mutare's own cwd.
+`Mutare.Sandbox` then resolves the parsed entry against the root with
+`Path.safe_relative/2`, before it claims the sandbox. A symlink that leads outside is
+refused like a `..`. One that stays inside resolves to its target, and the helper is
+written there. The mirror copies a link as a link, so a helper written at the link's own
+path would replace the link with a directory holding only the helper, and every test
+behind the link would vanish from the sandbox. An entry under a directory the sandbox
+never copies (`_build`, `.git`, …), or one naming a file, is refused for the same kind of
+reason: the helper would sit beside no tests, or overwrite the file. The first version
+compared the resolved entry's first component with the excluded top-level names. The
+mirror also skips directories at any depth (a tagged cache, another worktree of the
+project's repository: "The mirror skips other checkouts and caches"), and a test path in
+one, or linked into one, got a helper beside tests the sandbox never held.
+`Mirror.excluded_path?/3` now asks the mirror's own reading of every directory on the
+way, following each link as the OS does.
+
+A directory the sandbox may create is one `File.stat/1` reports missing (`:enoent`).
+`File.exists?/1` also answers false for `spec/unit` when `spec` is a file (`:enotdir`).
+Installing a helper there replaced the mirrored file with a directory.
+
+An umbrella refuses any value but `["test"]`. Each app's suite runs from its own `test/`,
+and an app's own `test_paths:` is not read, so honouring the option there would need a
+per-app form. Ignoring it silently would leave the user believing it applied.
+
+`Command.outcome/4` takes the test paths because a test script that fails to compile is a
+kill only when the `== Compilation error in file … ==` banner names a script under one.
+Mix names it relative to the app whose suite runs, an umbrella app included (checked with
+`mix test` at an umbrella root, with and without file arguments), which is how the option
+is written. The old reading, any `.exs` with a `test` path component, would have charged a
+broken `spec/` script as a harness error.
+
+A configured directory that does not exist still gets a created helper, as `test/` always
+did. A mistyped entry therefore wraps nothing `mix test` loads. The probe then leaves no
+dump, and its `:enoent` line names `test_paths:` as the likely cause rather than refusing
+up front, which would break every project that runs with no `test/` at all.

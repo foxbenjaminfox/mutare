@@ -21,7 +21,7 @@ defmodule Mutare.Sandbox.Command.Invocation do
   and test-bootstrap fallback.
   The matching half — *decoding* what a run did from its exit code — is
   `Mutare.Sandbox.Command`; the codes both halves share are the leaf
-  `Mutare.Sandbox.Command.Exit`, and `Mutare.Sandbox.Command.timed_test/4`
+  `Mutare.Sandbox.Command.Exit`, and `Mutare.Sandbox.Command.timed_test/5`
   composes the two (run here, decode there).
 
   ## The reserved variable set is the builder's key set

@@ -10,7 +10,7 @@ defmodule Mutare.Sandbox.Command.TestNames do
   whole Phoenix suite runs through are about that many (NOTES "A test selection's names
   travel in a file").
 
-  So `Mutare.Sandbox.Command.timed_test/4` writes the names to a file in that run's private
+  So `Mutare.Sandbox.Command.timed_test/5` writes the names to a file in that run's private
   directory (`path/1`, `write!/2`, `Mutare.Sandbox.Command.RunDir`) and arms it through the
   `:test_names` run option of `Mutare.Sandbox.Command.Invocation`. For that invocation,
   `launcher/0` replaces the `mix` script's call to `Mix.CLI.main/0`: it reads the names

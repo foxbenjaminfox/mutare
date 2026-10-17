@@ -302,31 +302,110 @@ defmodule Mutare.SandboxTest do
   end
 
   test "wraps the helper of every configured test path in a single app", context do
-    for dir <- ["apps/a/test", "apps/b/test"] do
+    for {dir, call} <- [{"spec", "UserHelper.spec()"}, {"integration/test", "UserHelper.it()"}] do
       File.mkdir_p!(Path.join(context.project, dir))
-
-      File.write!(
-        Path.join([context.project, dir, "test_helper.exs"]),
-        "UserHelper.#{Path.basename(Path.dirname(dir))}()\n"
-      )
+      File.write!(Path.join([context.project, dir, "test_helper.exs"]), call <> "\n")
     end
 
     sandbox = Path.join(context.base, "sandbox")
 
     Sandbox.prepare(context.project, context.schema,
       sandbox: sandbox,
-      test_paths: ["apps/a/test", "apps/b/test"]
+      test_paths: ["spec", "integration/test"]
     )
 
-    for {dir, call} <- [{"apps/a/test", "UserHelper.a()"}, {"apps/b/test", "UserHelper.b()"}] do
+    for {dir, call} <- [{"spec", "UserHelper.spec()"}, {"integration/test", "UserHelper.it()"}] do
       helper = File.read!(Path.join([sandbox, dir, "test_helper.exs"]))
-      assert helper =~ "injected by Mutare: coverage dump"
       [{user, _}] = :binary.matches(helper, call)
       [{dump, _}] = :binary.matches(helper, "injected by Mutare: coverage dump")
       assert user < dump
     end
 
     refute File.exists?(Path.join(sandbox, "test/test_helper.exs"))
+  end
+
+  test "wraps a symlinked test path's helper where the link leads, keeping the link", context do
+    File.mkdir_p!(Path.join(context.project, "spec"))
+    File.write!(Path.join(context.project, "spec/test_helper.exs"), "UserHelper.spec()\n")
+    File.write!(Path.join(context.project, "spec/a_test.exs"), "")
+    :ok = File.ln_s("spec", Path.join(context.project, "test"))
+    sandbox = Path.join(context.base, "sandbox")
+
+    Sandbox.prepare(context.project, context.schema, sandbox: sandbox, test_paths: ["test"])
+
+    assert File.read_link!(Path.join(sandbox, "test")) == "spec"
+    helper = File.read!(Path.join(sandbox, "spec/test_helper.exs"))
+    assert helper =~ "UserHelper.spec()"
+    assert helper =~ "injected by Mutare: coverage dump"
+    assert File.exists?(Path.join(sandbox, "test/a_test.exs"))
+  end
+
+  test "refuses a test path that leads out of the project, before claiming the sandbox",
+       context do
+    outside = Path.join(context.base, "outside")
+    File.mkdir_p!(outside)
+    sandbox = Path.join(context.base, "sandbox")
+
+    assert_raise ArgumentError, ~r/relative paths inside the project/, fn ->
+      Sandbox.prepare(context.project, context.schema,
+        sandbox: sandbox,
+        test_paths: ["../outside"]
+      )
+    end
+
+    :ok = File.ln_s(outside, Path.join(context.project, "test"))
+
+    for test_paths <- [["test"], ["test/unit"]] do
+      assert_raise ArgumentError, ~r/leads outside the project through a symlink/, fn ->
+        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, test_paths: test_paths)
+      end
+    end
+
+    refute File.exists?(sandbox)
+    assert File.ls!(outside) == []
+  end
+
+  test "refuses a test path the sandbox does not copy, or one that names a file", context do
+    sandbox = Path.join(context.base, "sandbox")
+
+    cache = Path.join(context.project, "cache")
+    File.mkdir_p!(Path.join(cache, "spec"))
+    File.write!(Path.join(cache, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+    File.ln_s!("cache/spec", Path.join(context.project, "linked_spec"))
+
+    for {test_paths, why} <- [
+          {["cache/spec"], "is not copied into the sandbox"},
+          {["linked_spec"], "is not copied into the sandbox"},
+          {["_build/test"], "is not copied into the sandbox"},
+          {["keep.txt"], "is not a directory"},
+          {["keep.txt/unit"], "is not a directory"}
+        ] do
+      assert_raise ArgumentError, ~r/#{why}/, fn ->
+        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, test_paths: test_paths)
+      end
+    end
+
+    refute File.exists?(sandbox)
+    assert File.read!(context.marker) == "keep"
+  end
+
+  test "an umbrella refuses :test_paths, which names a single app's directories" do
+    %{umbrella: umbrella, sandbox: sandbox} =
+      Umbrella.build(:umbrella_test_paths, %{
+        core: %{files: %{"lib/core.ex" => "defmodule Core do\n  def f, do: 1\nend\n"}}
+      })
+
+    project = Project.resolve(umbrella)
+
+    assert_raise ArgumentError, ~r/:test_paths applies to a single app/, fn ->
+      Sandbox.prepare(umbrella, %Schema{},
+        sandbox: sandbox,
+        project: project,
+        test_paths: ["spec"]
+      )
+    end
+
+    refute File.exists?(sandbox)
   end
 
   test "steps the generated support app aside from a real app at its name" do

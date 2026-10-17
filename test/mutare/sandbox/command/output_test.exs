@@ -143,16 +143,22 @@ defmodule Mutare.Sandbox.Command.OutputTest do
                 (stdlib) io.erl:98: :io.put_chars(:standard_error, [...])">>]]}]})
     """
 
-    test "suite_compile_error?/1 matches only a .exs under a test/ dir" do
-      assert Output.suite_compile_error?(@test_compile_error)
-      # umbrella app test path
-      assert Output.suite_compile_error?("== Compilation error in file apps/x/test/x_test.exs ==")
+    test "suite_compile_error?/2 matches only a .exs under one of the test paths" do
+      assert Output.suite_compile_error?(@test_compile_error, ["test"])
+      refute Output.suite_compile_error?(@test_compile_error, ["spec"])
+      assert Output.suite_compile_error?(banner("spec/unit/x_test.exs"), ["test", "spec"])
+      assert Output.suite_compile_error?(banner("spec/unit/x_test.exs"), ["spec/unit"])
+      refute Output.suite_compile_error?(banner("specs/x_test.exs"), ["spec"])
+      assert Output.suite_compile_error?(banner("x_test.exs"), ["."])
 
-      # no banner, a lib .ex, or a non-test .exs script: not a suite compile error
-      refute Output.suite_compile_error?("1) test foo (MyTest)\n   Assertion failed")
-      refute Output.suite_compile_error?("== Compilation error in file lib/foo.ex ==")
-      refute Output.suite_compile_error?("== Compilation error in file priv/seeds.exs ==")
+      # no banner, a lib .ex, or a .exs outside the test paths: not a suite compile error
+      refute Output.suite_compile_error?("1) test foo (MyTest)\n   Assertion failed", ["test"])
+      refute Output.suite_compile_error?(banner("lib/foo.ex"), ["test"])
+      refute Output.suite_compile_error?(banner("priv/seeds.exs"), ["test"])
+      refute Output.suite_compile_error?(banner("priv/test/seeds.exs"), ["test"])
     end
+
+    defp banner(file), do: "== Compilation error in file #{file} =="
 
     test "atom_exhausted?/1 matches only the VM atom-table abort banner" do
       assert Output.atom_exhausted?(@atom_crash)

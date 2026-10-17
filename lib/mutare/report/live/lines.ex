@@ -243,6 +243,13 @@ defmodule Mutare.Report.Live.Lines do
       "coverage probe overran its #{humanize_ms(cap)} cap (raise --probe-timeout if the " <>
         "instrumented suite is legitimately slow)"
 
+  # No dump at all: the suite never reached the after-suite hook Mutare appends to each test
+  # helper it wraps, which is what happens when `mix.exs` loads helpers from other directories.
+  defp degrade_reason(%{cause: :dump_unreadable, error: :enoent}),
+    do:
+      "coverage probe left no dump: the suite never reached the end of a test helper " <>
+        "Mutare wrapped (if mix.exs sets test_paths:, set the same in .mutare.exs)"
+
   defp degrade_reason(%{cause: :dump_unreadable, error: error}),
     do: "coverage dump unreadable (#{inspect(error)})"
 

@@ -15,7 +15,7 @@ defmodule Mutare.Sandbox.Command do
       gets (one builder per run option, from which the reserved variable set derives),
       and the watcher ASTs (the *producing* side of the timeout and owner-death codes).
     * `Mutare.Sandbox.Command.Output` — every pattern that reads `mix`'s human-readable
-      output, including the discriminators used by `outcome/4` below.
+      output, including the discriminators used by `outcome/5` below.
     * `Mutare.Sandbox.CompilerOptions` — the env that speeds the one metamutant compile.
 
   ## The exit-code contract
@@ -24,7 +24,7 @@ defmodule Mutare.Sandbox.Command do
   leaf `Mutare.Sandbox.Command.Exit`, which both the watcher ASTs (the producing
   side, in `Invocation`) and this module (the decoding side) read from.
 
-  `outcome/4` refines `Exit.decode/1`'s ambiguous "anything else" case. The first
+  `outcome/5` refines `Exit.decode/1`'s ambiguous "anything else" case. The first
   refinement reads no output: the test bootstrap's failure witness
   (`Mutare.Sandbox.Command.FailureWitness`) records that a test failed, so a run that
   crashed afterwards — a formatter raising while it printed the failure takes `mix test`
@@ -34,7 +34,7 @@ defmodule Mutare.Sandbox.Command do
   has seen the whole suite by then — so it also refines exit `0`: a run in which it saw no
   test run is `:no_test_ran`, not a pass, and one that did not start every test module of
   the files its selection named, or run every test it named, is `:selection_unrun`
-  (`timed_test/4`, from the witness's census).
+  (`timed_test/5`, from the witness's census).
 
   The rest read the run's output (via the `Mutare.Sandbox.Command.Output`
   discriminators). Three recover *detected*-mutant cases from the
@@ -42,7 +42,7 @@ defmodule Mutare.Sandbox.Command do
 
     * a mutation that broke the **test suite's** own compilation (it ran at the
       test modules' compile time) exits `1` with a test-script compile-error
-      banner (`Output.suite_compile_error?/1`) — a kill, not infra.
+      banner (`Output.suite_compile_error?/2`) — a kill, not infra.
     * a mutation that minted **unbounded atoms** (an unterminated search building a
       fresh `:"\#{x}_\#{i}"` per step) crashes the BEAM when the global atom table
       fills (`Output.atom_exhausted?/1`) — a resource-divergence exactly like a CPU-bound
@@ -69,14 +69,14 @@ defmodule Mutare.Sandbox.Command do
   pointing at output that can't help (the real cause is unrecoverable) and retries
   it harder (see `Mutare.Runner`).
 
-  `timed_test/4` applies the `--exit-status` flag (`test_argv/1`), runs the mutant via
+  `timed_test/5` applies the `--exit-status` flag (`test_argv/1`), runs the mutant via
   `Mutare.Sandbox.Command.Invocation.timed_mix/4` with a fresh failure witness armed, and
-  returns a typed `Mutare.Sandbox.Command.Result` decoded via `outcome/4`.
+  returns a typed `Mutare.Sandbox.Command.Result` decoded via `outcome/5`.
 
   ## Kill detection stops at the first failure
 
   A mutant is killed the moment *any* test fails — the verdict is killed-vs-survived,
-  not *which* tests fail — so `timed_test/4` also forces `--max-failures 1`. ExUnit
+  not *which* tests fail — so `timed_test/5` also forces `--max-failures 1`. ExUnit
   then stops scheduling tests at the first failure, which is a strict speedup on the
   kill path (the common case for a healthy suite) and changes nothing else: the
   exit-status path is driven solely by `failures > 0` (so one failure still exits
@@ -84,7 +84,7 @@ defmodule Mutare.Sandbox.Command do
   so it still runs the whole (selected) suite to confirm survival. This is the kill
   path *only* — the baseline (`Mutare.Runner.Baseline`, a whole-suite green check and
   the timing source) and the coverage probe (`Mutare.Runner.CoverageProbe`, which
-  must run every test to capture coverage) bypass `timed_test/4` and are unaffected.
+  must run every test to capture coverage) bypass `timed_test/5` and are unaffected.
   """
 
   alias Mutare.TestSelection
@@ -143,18 +143,18 @@ defmodule Mutare.Sandbox.Command do
       `Plug.Router.Utils` helper, an `EEx`/`use`-time call, a compile-time
       `@attr` expression…). The mutation *was* detected — the suite can't even
       build with it — so the runner counts it as a kill, not an infra failure
-      (see `outcome/4`).
+      (see `outcome/5`).
     * `:atom_exhausted` — a refinement of `:harness_error`: the mutation made the
       program mint unbounded atoms and the BEAM aborted when the atom table filled.
       A resource-divergence like a timeout (the suite can never pass with it), so
-      the runner counts it as a kill — see `outcome/4` and `Output.atom_exhausted?/1`.
+      the runner counts it as a kill — see `outcome/5` and `Output.atom_exhausted?/1`.
     * `:app_start_failure` — a refinement of `:harness_error`: Mix refused to start
       the target's OTP application because the mutation broke project evaluation
       (`Output.project_failure?/1`), configuration
       (`Output.config_failure?/1`) or code reachable from `Application.start/2`
       (`Output.app_start_failure?/1`). The suite never ran, but
       the mutation *was* detected — the app can't even boot with it — so the runner
-      counts it as a kill once the boot-contention retries are spent (see `outcome/4`
+      counts it as a kill once the boot-contention retries are spent (see `outcome/5`
       and `Mutare.Runner.MutantRun`).
     * `:boot_failure` — a refinement of `:harness_error` that is **still not a
       kill**: the sandbox node died during boot and its own diagnostic was erased
@@ -171,7 +171,7 @@ defmodule Mutare.Sandbox.Command do
       saw a test fail, and the run then crashed before Mix could exit with the
       failure code (typically a formatter raising while printing the failure). The
       verdict was reached before the crash, so the runner counts it as a kill and
-      warns about the crash (see `outcome/4`).
+      warns about the crash (see `outcome/5`).
   """
   @type outcome ::
           :passed
@@ -215,7 +215,8 @@ defmodule Mutare.Sandbox.Command do
   during a per-mutant `mix test` can't come from the lib — it can only be a
   re-evaluated `.exs` **test** file the mutation broke at load time. So when an
   otherwise-`:harness_error` run's output reports a compilation error in a test
-  script (`Output.suite_compile_error?/1`), it is `:suite_compile_error`. A second
+  script under one of `test_paths` (`Output.suite_compile_error?/2`), it is
+  `:suite_compile_error`. A second
   refinement recovers `:atom_exhausted` — a VM abort from the mutation minting
   unbounded atoms (`Output.atom_exhausted?/1`), a detected resource-divergence. Both
   are kills. So is a third — `:app_start_failure` (`Output.app_start_failure?/1`) —
@@ -244,8 +245,10 @@ defmodule Mutare.Sandbox.Command do
   the VM aborting itself). It bypasses the witness too: read as a kill, it would be
   re-run under `:kill_runs`, re-detonating the memory blowup a SIGKILL most often means.
   """
-  @spec outcome(non_neg_integer(), String.t(), FailureWitness.t(), boolean()) :: outcome()
-  def outcome(status, output, witness, ran_selection? \\ true) when is_binary(output) do
+  @spec outcome(non_neg_integer(), String.t(), FailureWitness.t(), [Path.t()], boolean()) ::
+          outcome()
+  def outcome(status, output, witness, test_paths, ran_selection? \\ true)
+      when is_binary(output) do
     case Exit.decode(status) do
       :harness_error ->
         cond do
@@ -260,7 +263,7 @@ defmodule Mutare.Sandbox.Command do
           Output.atom_exhausted?(output) ->
             :atom_exhausted
 
-          Output.suite_compile_error?(output) ->
+          Output.suite_compile_error?(output, test_paths) ->
             :suite_compile_error
 
           # The one place an infra marker outranks a kill, and deliberately so: a node
@@ -305,7 +308,7 @@ defmodule Mutare.Sandbox.Command do
 
   The selection stays typed until this boundary. Its file paths or app directories
   become arguments here, after the common flags; a `:tests` selection's names do not,
-  since `timed_test/4` hands them over in a file (`Mutare.Sandbox.Command.TestNames`).
+  since `timed_test/5` hands them over in a file (`Mutare.Sandbox.Command.TestNames`).
   `:no_coverage` has no command: it must be handled before execution. Pure, so the
   contract is unit-testable without spawning `mix`.
   """
@@ -327,6 +330,7 @@ defmodule Mutare.Sandbox.Command do
   sets none. `:failure_witness` is always set here, to a path in a directory this run alone
   uses (`Mutare.Sandbox.Command.RunDir`), and read back once the run ends; so is
   `:test_names`, for a `:tests` selection. The directory is removed with both.
+  The decoder uses the project's `test_paths` to recognize a test-script compile error.
 
   `:test_modules` is no run option: it is the test modules the coverage probe saw run in
   each test file (`Mutare.Coverage`'s `test_modules`), which a clean run of a selection that
@@ -338,10 +342,11 @@ defmodule Mutare.Sandbox.Command do
           Path.t(),
           TestSelection.runnable(),
           Mutare.RuntimeId.t(),
+          [Path.t()],
           [Invocation.run_opt() | {:test_modules, test_modules()}]
         ) ::
           Result.t()
-  def timed_test(sandbox, selection, mutant_id, opts \\ []) do
+  def timed_test(sandbox, selection, mutant_id, test_paths, opts \\ []) do
     {test_modules, opts} = Keyword.pop(opts, :test_modules)
 
     RunDir.with_dir(fn run_dir ->
@@ -360,7 +365,7 @@ defmodule Mutare.Sandbox.Command do
           ran_selection?(selection, test_modules, FailureWitness.census(run_dir))
 
       %Result{
-        outcome: outcome(status, output, FailureWitness.take(run_dir), ran?),
+        outcome: outcome(status, output, FailureWitness.take(run_dir), test_paths, ran?),
         exit_status: status,
         output: output,
         duration_ms: ms
@@ -434,6 +439,6 @@ defmodule Mutare.Sandbox.Command do
   defp selection_args({:files, [_ | _] = files}), do: files
   defp selection_args({:app, [_ | _] = dirs}), do: dirs
 
-  # The names travel in a file (`TestNames`), which `timed_test/4` writes and arms.
+  # The names travel in a file (`TestNames`), which `timed_test/5` writes and arms.
   defp selection_args({:tests, [_ | _] = files, [_ | _]}), do: files
 end
