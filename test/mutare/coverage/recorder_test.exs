@@ -123,8 +123,10 @@ defmodule Mutare.Coverage.RecorderTest do
 
       assert rendered =~ ":persistent_term.get(:mutare_probe, false)"
       assert rendered =~ "after_suite"
+      # Registered as a remote capture, which the next helper can find and not add again.
+      assert rendered =~ "ExUnit.after_suite(&:mutare_cov.suite_finished/1)"
       # The helper is handed ExUnit's filter decision: it calls nothing of ExUnit's by name.
-      assert rendered =~ ":mutare_cov.suite_finished(stats, decide)"
+      assert rendered =~ ":mutare_cov.decide_with(fn ->"
 
       {_ast, called} =
         Recorder.helper_source()

@@ -208,11 +208,20 @@ defmodule Mutare.RuntimeIdTest do
       by_test: %{"lib/b.ex" => %{1 => ["test b"]}},
       wholefile: %{"lib/b.ex" => [1]},
       test_names: %{"test/b_test.exs" => %{"lib/b.ex" => %{1 => [{"Elixir.BTest", "test b"}]}}},
-      test_files: ["test/a_test.exs", "test/b_test.exs"],
+      loaded_files: ["test/a_test.exs", "test/b_test.exs"],
       test_modules: %{"test/b_test.exs" => ["Elixir.BTest"]}
     }
 
-    File.write!(path, :erlang.term_to_binary(payload))
+    # `unrecorded`, `test_files`, `suites` and `unnarrowable` name files and directories, not ids,
+    # so they are added to every dump written below.
+    files = %{
+      unrecorded: [],
+      test_files: %{"test/b_test.exs" => ["."]},
+      suites: %{"." => ["test"]},
+      unnarrowable: %{}
+    }
+
+    File.write!(path, :erlang.term_to_binary(Map.merge(payload, files)))
     assert {:ok, coverage} = Coverage.read_dump(path, %{a => 3, b => 17})
 
     assert coverage == %Coverage{
@@ -222,8 +231,11 @@ defmodule Mutare.RuntimeIdTest do
              by_test: %{17 => MapSet.new(["test b"])},
              wholefile: MapSet.new([17]),
              test_names: %{"test/b_test.exs" => %{17 => MapSet.new([{"Elixir.BTest", "test b"}])}},
-             test_files: MapSet.new(["test/a_test.exs", "test/b_test.exs"]),
-             test_modules: %{"test/b_test.exs" => MapSet.new(["Elixir.BTest"])}
+             loaded_files: MapSet.new(["test/a_test.exs", "test/b_test.exs"]),
+             test_modules: %{"test/b_test.exs" => MapSet.new(["Elixir.BTest"])},
+             test_files: %{"test/b_test.exs" => ["."]},
+             suites: %{"." => ["test"]},
+             unnarrowable: %{}
            }
 
     # Without an index, the same dump reads back as the runtime identities it recorded.
@@ -237,11 +249,11 @@ defmodule Mutare.RuntimeIdTest do
       payload
       |> Map.new(fn {field, _} -> {field, %{}} end)
       |> Map.merge(Map.take(payload, [:test_modules]))
-      |> Map.put(:test_files, [])
+      |> Map.put(:loaded_files, [])
 
-    for field <- Map.keys(payload) -- [:test_files, :test_modules] do
+    for field <- Map.keys(payload) -- [:loaded_files, :test_modules] do
       field_only = Map.merge(empty, Map.take(payload, [field]))
-      File.write!(path, :erlang.term_to_binary(field_only))
+      File.write!(path, :erlang.term_to_binary(Map.merge(field_only, files)))
 
       assert capture_log(fn ->
                assert {:error, {:unknown_runtime_id, _}} = Coverage.read_dump(path, %{})

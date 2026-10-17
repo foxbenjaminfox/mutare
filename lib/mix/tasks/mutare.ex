@@ -439,11 +439,16 @@ defmodule Mix.Tasks.Mutare do
         expand_uses: true,
 
         # --- how the suite runs ---
-        # a single app's test directories, matching `test_paths:` in its mix.exs; each
-        # one's test_helper.exs gets the selector and coverage bootstrap. Each must stay
-        # inside the project. An umbrella refuses any other value: its apps always use
-        # their own `test/`
-        test_paths: ["test"],
+        # where each app's tests live: omitted, as here, its `test_paths:` is read from its
+        # mix.exs with one `mix eval`, and each test directory's test_helper.exs gets the
+        # selector and coverage bootstrap. Named here, they are not asked of Mix: the way
+        # out for a mix.exs Mutare cannot evaluate, or misreads. A single app gives a list,
+        # each entry inside the project
+        # test_paths: ["test", "integration"],
+        # and an umbrella a list per app, keyed by the app's directory name under apps/,
+        # each entry relative to that directory (an app left out gets Mix's default,
+        # test/ when it has one)
+        # test_paths: [my_app: ["test", "integration"]],
         # :tests runs only the individual test cases covering each mutant; :coverage
         # runs whole covering files (opt-out for stateful async:false suites); :full
         # runs the whole suite for every covered mutant
@@ -625,11 +630,15 @@ defmodule Mix.Tasks.Mutare do
   #   * `Mutare.Schema.AliasedPathError` — a `--line` file the scan also reads under another
   #     spelling (letter case, on a case-insensitive filesystem); the message names both.
   #   * `Mutare.Rerun.StaleError` — another run changed the progress used for selection.
+  #   * `Mutare.Project.TestPathsError` — the runner could not read or use the project's test
+  #     paths: a `mix.exs` Mix cannot evaluate (the message carries Mix's output), or a test
+  #     path that leaves the project.
   @clean_aborts [
     Mutare.Ignore.SpecError,
     Mutare.InvariantError,
     Mutare.Schema.AliasedPathError,
-    Rerun.StaleError
+    Rerun.StaleError,
+    Mutare.Project.TestPathsError
   ]
   @event_log_aborts [Mix.Error | @clean_aborts]
 

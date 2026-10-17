@@ -136,9 +136,11 @@ defmodule Mutare.OptionsTest do
   end
 
   describe ":test_paths" do
-    test "parses each entry into its project-relative form, collapsing duplicates" do
-      assert Options.new([]).test_paths == ["test"]
+    test "defaults to nil, read from Mix" do
+      assert Options.new([]).test_paths == nil
+    end
 
+    test "parses each entry into its project-relative form, collapsing duplicates" do
       assert Options.new(test_paths: ["./test/", "test", "spec//unit", "a/../b"]).test_paths ==
                ["test", "spec/unit", "b"]
 
@@ -153,13 +155,40 @@ defmodule Mutare.OptionsTest do
       end
     end
 
-    test "refuses an empty list and non-string entries" do
-      assert_raise ArgumentError, ~r/:test_paths must be a non-empty list/, fn ->
+    test "refuses an empty list, non-string entries, and other atoms" do
+      assert_raise ArgumentError, ~r/:test_paths must be nil, a non-empty list/, fn ->
         Options.new(test_paths: [])
       end
 
       assert_raise ArgumentError, fn -> Options.new(test_paths: "test") end
       assert_raise ArgumentError, fn -> Options.new(test_paths: [:test]) end
+      assert_raise ArgumentError, fn -> Options.new(test_paths: :mix) end
+    end
+
+    test "an umbrella's override maps each app name to paths relative to that app" do
+      # Left as written: only `TestLayout.read/3` knows each app's directory, and a path
+      # that climbs out of its app may still lie in the project.
+      assert Options.new(test_paths: [web: ["./spec", "../shared"], core: []]).test_paths ==
+               %{web: ["./spec", "../shared"], core: []}
+
+      assert Options.new(test_paths: %{web: ["spec"]}).test_paths == %{web: ["spec"]}
+    end
+
+    test "refuses a per-app override that is not names to relative path lists" do
+      for bad <- [
+            [web: "spec"],
+            [web: [:spec]],
+            [web: ["/abs/spec"]],
+            [web: [""]],
+            [{"web", ["spec"]}],
+            %{}
+          ] do
+        assert_raise ArgumentError, ~r/:test_paths/, fn -> Options.new(test_paths: bad) end
+      end
+
+      assert_raise ArgumentError, ~r/names an app more than once/, fn ->
+        Options.new(test_paths: [web: ["spec"], web: ["test"]])
+      end
     end
   end
 

@@ -11,7 +11,7 @@ defmodule Mutare.Sandbox.Seed do
   #     metamutant file(s), not the whole app. In an umbrella it decides per app, so one
   #     app's partial miss cold-compiles only that app, not its cleanly-seeded siblings.
   #
-  # Extracted from `Mutare.Sandbox`; called from its `prepare/3` after materialisation.
+  # Extracted from `Mutare.Sandbox`; called from its `prepare/4` after materialisation.
 
   require Logger
 
@@ -265,7 +265,7 @@ defmodule Mutare.Sandbox.Seed do
   # `--no-seed-app-build` opts out wholesale (force a cold compile — a debugging escape
   # hatch for the no-op surface, or a paranoid CI).
   #
-  # Returns a `t:summary/0` describing what it did, which `Mutare.Sandbox.prepare/3` hands
+  # Returns a `t:summary/0` describing what it did, which `Mutare.Sandbox.prepare/4` hands
   # back and `Mutare.Runner.Compile` relays on the `:on_phase` hook, so `--verbose` can
   # surface both the speed-up and an otherwise-silent fallback. `project` (a `Mutare.Project` or `nil` for a single-app run) attributes each
   # metamutant to its owning app.

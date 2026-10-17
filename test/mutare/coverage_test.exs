@@ -55,8 +55,12 @@ defmodule Mutare.CoverageTest do
       by_test: %{},
       wholefile: %{},
       test_names: %{},
-      test_files: [],
-      test_modules: %{}
+      loaded_files: [],
+      test_modules: %{},
+      unrecorded: [],
+      test_files: %{},
+      suites: %{},
+      unnarrowable: %{}
     }
 
   describe "read_dump/1" do
@@ -77,12 +81,16 @@ defmodule Mutare.CoverageTest do
             nil => %{1 => [{"Elixir.ATest", "test alpha"}, {"Elixir.ATest", "test beta"}]}
           }
         },
-        test_files: ["test/a_test.exs", "test/b_test.exs"],
+        loaded_files: ["test/a_test.exs", "test/b_test.exs"],
         test_modules: %{
           "test/a_test.exs" => ["Elixir.ATest"],
           "test/b_test.exs" => ["Elixir.BTest"],
           "test/c_test.exs" => []
-        }
+        },
+        unrecorded: [],
+        test_files: %{"test/a_test.exs" => ["."], "test/b_test.exs" => ["."]},
+        suites: %{"." => ["test"]},
+        unnarrowable: %{"." => :partial}
       }
 
       File.write!(path, :erlang.term_to_binary(payload))
@@ -117,6 +125,15 @@ defmodule Mutare.CoverageTest do
       assert by_test[1] == MapSet.new(["test alpha", "test beta"])
       assert by_test[3] == MapSet.new(["test gamma"])
       assert wholefile == MapSet.new([3])
+
+      assert {:ok,
+              %{
+                test_files: %{"test/a_test.exs" => ["."], "test/b_test.exs" => ["."]},
+                suites: %{"." => ["test"]},
+                unnarrowable: unnarrowable
+              }} = Coverage.read_dump(path)
+
+      assert unnarrowable == %{"." => :partial}
     end
 
     @tag :tmp_dir
@@ -221,11 +238,34 @@ defmodule Mutare.CoverageTest do
     end
 
     @tag :tmp_dir
+    test "refuses coverage that names tests run before recording began", %{tmp_dir: dir} do
+      # Their suites recorded nothing: trusting the rest would file their mutants as
+      # :no_coverage and leave their tests out of every other mutant's selection.
+      path = Path.join(dir, "unrecorded.terms")
+      files = ["apps/alpha/test/alpha_test.exs"]
+      payload = %{empty_dump() | aggregate: %{nil => [1]}, unrecorded: files}
+      File.write!(path, :erlang.term_to_binary(payload))
+
+      assert capture_log(fn ->
+               assert {:error, {:unrecorded_tests, ^files}} = Coverage.read_dump(path)
+             end) =~ "apps/alpha/test/alpha_test.exs before any test helper Mutare wrapped"
+    end
+
+    @tag :tmp_dir
     test "errors (for run-all fallback) when :by_test/:wholefile are the wrong type",
          %{tmp_dir: dir} do
       for {label, extra} <- [
             {"by_test-not-a-map", %{by_test: [1, 2]}},
-            {"wholefile-ungrouped", %{wholefile: [1]}}
+            {"wholefile-ungrouped", %{wholefile: [1]}},
+            {"unrecorded-not-a-list", %{unrecorded: %{}}},
+            {"unrecorded-not-names", %{unrecorded: [:"test/a_test.exs"]}},
+            {"test_files-a-list", %{test_files: ["test/a_test.exs"]}},
+            {"test_files-dirs-not-names", %{test_files: %{"test/a_test.exs" => [:root]}}},
+            {"suites-a-list", %{suites: [{".", ["test"]}]}},
+            {"suites-dirs-not-names", %{suites: %{"." => [:test]}}},
+            {"unnarrowable-a-list", %{unnarrowable: ["."]}},
+            {"unnarrowable-not-a-reason", %{unnarrowable: %{"." => true}}},
+            {"unnarrowable-not-names", %{unnarrowable: %{:. => :partial}}}
           ] do
         path = Path.join(dir, "bad_new_key_#{label}.terms")
         payload = Map.merge(%{empty_dump() | aggregate: %{nil => [1]}}, extra)

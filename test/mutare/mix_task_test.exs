@@ -1221,6 +1221,35 @@ defmodule Mix.Tasks.MutareTest do
   describe "--check (compile-only preflight)" do
     @tag :runner
     @tag timeout: 180_000
+    test "a test path Mix reports outside the project aborts cleanly, before the sandbox" do
+      %{project: project, sandbox: sandbox} =
+        Project.build(:checkoutside, %{
+          "mix.exs" => """
+          defmodule CheckOutside.MixProject do
+            use Mix.Project
+            def project, do: [app: :checkoutside, version: "0.1.0", test_paths: ["../elsewhere"]]
+          end
+          """,
+          "lib/c.ex" => """
+          defmodule C do
+            def add(a, b), do: a + b
+          end
+          """
+        })
+
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert_raise Mix.Error,
+                     ~r/elsewhere" that Mix reports for "\." leaves the project/,
+                     fn ->
+                       Mix.Tasks.Mutare.run([project, "--check", "--sandbox", sandbox])
+                     end
+      end)
+
+      refute File.exists?(sandbox)
+    end
+
+    @tag :runner
+    @tag timeout: 180_000
     test "a clean project reports a first-attempt compile and runs no tests" do
       %{project: project, sandbox: sandbox} =
         Project.build(:checkclean, %{

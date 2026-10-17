@@ -61,14 +61,16 @@ defmodule Mutare.Runner do
     Run,
     Sandbox,
     Schema,
-    Score
+    Score,
+    Site,
+    TestSelection
   }
 
   alias Mutare.Options.Parallelism
+  alias Mutare.Project.{MixEval, TestLayout}
   alias Mutare.Run.Context
 
   alias Mutare.Runner.{
-    AppGraph,
     Baseline,
     Compile,
     CoverageProbe,
@@ -80,6 +82,8 @@ defmodule Mutare.Runner do
     StageCheck,
     Stream
   }
+
+  require Logger
 
   # `sandbox` is where the run *was* materialised. For a throwaway
   # (`--no-keep-sandbox`, no `--sandbox`) run it is removed once the run completes —
@@ -161,9 +165,15 @@ defmodule Mutare.Runner do
       scopes are known: `Mutare.Runner.CoverageProbe.summarize/1`'s counts (`tests`,
       `files`, `suite`, `staged` — the whole-suite runs that try covering tests first —,
       `no_coverage`, `run_all?`, `degrade`) plus `cap_ms` (the derived
-      per-mutant cap), `mode` (the `:test_selection`), `app_scoped?` (an umbrella narrows
-      each whole-suite run to the owning app and its dependents), `broad_ids` (the
-      mutant ids that run the whole suite, or `:all` under run-all) and
+      per-mutant cap), `mode` (the `:test_selection`), `umbrella?` (which shape of
+      `test_paths:` to suggest), `app_scoped?` (an umbrella narrows
+      whole-suite runs to the owning app and its dependents), `unscoped_ids` (the mutant
+      ids whose whole-suite run it could not narrow, and which run the whole umbrella:
+      `Mutare.Project.app_test_scopes/5` says for which apps; empty unless
+      `app_scoped?`), `unroutable` (how many of the `suite` count run the whole suite
+      only because Mix cannot run their covering test files by path —
+      `Mutare.Runner.CoverageProbe.route/2`), `broad_ids` (the mutant ids that run
+      the whole suite, or `:all` under run-all) and
       `unknown_exclusions` (`t:Mutare.Runner.CoverageProbe.unknown_exclusions/0`: the test
       files whose mutants `:tests` runs whole because what they exclude could not be
       established, which `--verbose` renders). A whole-suite run
@@ -200,11 +210,37 @@ defmodule Mutare.Runner do
   def run_with_schema(%Schema{} = schema, input_root, opts, on_success) do
     context = Context.ensure_project(Context.new(opts), input_root)
 
-    with_compiled_sandbox(schema, context, fn schema, sandbox, recovery ->
-      with {:ok, run} <- run_mutants(schema, sandbox, context, recovery) do
-        {:ok, on_success.(run)}
+    with_compiled_sandbox(
+      schema,
+      context,
+      &require_tests!(context.project, &1),
+      fn layout, schema, sandbox, recovery ->
+        with {:ok, run} <- run_mutants(schema, sandbox, context, layout, recovery) do
+          {:ok, on_success.(run)}
+        end
       end
-    end)
+    )
+  end
+
+  # A run needs a suite to run its mutants against. Where the layout names no test
+  # directory, no test helper is wrapped: the probe could record nothing, and every mutant
+  # would boot `mix test` to run no test. Mix computes its default (`test/`, if it exists)
+  # only as the test task runs, so a `test` alias that writes the suite first is a project
+  # this refuses, and the option it names is how such a project says where its tests will
+  # be. The compile-only preflight needs no suite and does not ask.
+  defp require_tests!(%Project{} = project, %TestLayout{} = layout) do
+    if TestLayout.dirs(layout) == [] do
+      where = if project.umbrella?, do: "any app of the umbrella at", else: "the project at"
+
+      raise Mutare.Project.TestPathsError,
+            "Mix finds no test directory in #{where} #{inspect(project.copy_root)}: no " <>
+              "test_paths: in mix.exs, and no test/. There is no suite to run the mutants " <>
+              "against. If the tests exist only once a `test` alias has written them, name " <>
+              "their directory in .mutare.exs: " <>
+              TestLayout.override_example(project.umbrella?)
+    end
+
+    :ok
   end
 
   @doc """
@@ -224,18 +260,22 @@ defmodule Mutare.Runner do
   def check_with_schema(%Schema{} = schema, input_root \\ ".", opts \\ []) do
     context = Context.ensure_project(Context.new(opts), input_root)
 
-    with_compiled_sandbox(schema, context, fn schema, _sandbox, recovery ->
-      {:ok, %{schema: schema, recovery: recovery}}
-    end)
+    with_compiled_sandbox(schema, context, fn _layout -> :ok end, &checked/4)
   end
 
-  # The shared compile prelude of `run_with_schema/3` and `check_with_schema/3`: lock,
-  # materialise, compile with poison recovery, then hand `fun.(schema, sandbox,
-  # recovery_summary)` the compiled sandbox. `schema` may differ from the input
-  # (poisoners flagged), which is what the run reports against. `Compile.run/2`
+  defp checked(_layout, schema, _sandbox, recovery),
+    do: {:ok, %{schema: schema, recovery: recovery}}
+
+  # The shared compile prelude of `run_with_schema/3` and `check_with_schema/3`: read the
+  # test layout and let `accept` refuse it (by raising) before anything is built, then
+  # lock, materialise, compile with poison recovery, and hand `fun.(layout, schema,
+  # sandbox, recovery_summary)` the compiled sandbox. An empty schema never needs
+  # the layout (`TestLayout.read/3`, which may run one `mix eval`), so it aborts before
+  # reading it. `schema` may differ from the input
+  # (poisoners flagged), which is what the run reports against. `Compile.run/3`
   # always hands the sandbox back, so cleanup is owned here on every exit path — the
   # terminal-failure path and the post-`fun` `after` alike.
-  defp with_compiled_sandbox(%Schema{} = schema, %Context{} = context, fun) do
+  defp with_compiled_sandbox(%Schema{} = schema, %Context{} = context, accept, fun) do
     options = context.options
     root = context.project.copy_root
     on_phase = Context.hook(context, :on_phase)
@@ -243,6 +283,16 @@ defmodule Mutare.Runner do
     if Schema.count(schema) == 0 do
       {:error, :nothing_to_mutate, nothing_to_mutate_detail(root, context)}
     else
+      # Discovery evaluates the target's `mix.exs` files, as the compile does, so the
+      # compile's wall-clock cap bounds it too.
+      layout =
+        TestLayout.read(context.project, options.test_paths,
+          schedulers: options.schedulers,
+          partition: Partitions.entry(options.partition_env, 1),
+          compile_cap: options.compile_timeout
+        )
+
+      :ok = accept.(layout)
       lock = Sandbox.acquire_lock(root, context)
 
       try do
@@ -250,7 +300,7 @@ defmodule Mutare.Runner do
         on_phase.(:compiling)
         compile_started = System.monotonic_time(:millisecond)
 
-        case Compile.run(schema, context) do
+        case Compile.run(schema, context, layout) do
           {:error, reason, detail, sandbox} ->
             cleanup_sandbox(sandbox, options)
             {:error, reason, detail}
@@ -261,7 +311,7 @@ defmodule Mutare.Runner do
             on_phase.({:compiled, System.monotonic_time(:millisecond) - compile_started})
 
             try do
-              fun.(schema, sandbox, Compile.Recovery.summary(recovery, schema.sites))
+              fun.(layout, schema, sandbox, Compile.Recovery.summary(recovery, schema.sites))
             after
               cleanup_sandbox(sandbox, options)
             end
@@ -309,7 +359,7 @@ defmodule Mutare.Runner do
   # sandbox. `recovery` is the compile's poison-recovery summary (or `nil`), recorded on
   # the returned run. Returns `{:ok, run}` or a `{:error, reason, detail}` (a red/flaky
   # baseline, or too many harness errors).
-  defp run_mutants(schema, sandbox, %Context{} = context, recovery) do
+  defp run_mutants(schema, sandbox, %Context{} = context, %TestLayout{} = layout, recovery) do
     options = context.options
     on_phase = Context.hook(context, :on_phase)
 
@@ -355,18 +405,33 @@ defmodule Mutare.Runner do
 
       with {:ok, prepared} <- prepare(schema, sandbox, context, fixed_opts) do
         # Per owning app, the test dirs a whole-suite run may be narrowed to (the app +
-        # its declared dependents). Empty for a single project, and when nothing broad
-        # will run — see `app_scopes/3` and `Mutare.TestSelection.narrow_to_app/3`.
-        scopes = app_scopes(context.project, sandbox, prepared.selection)
+        # its declared dependents). Empty for a single project, when nothing broad will
+        # run, and when the probe could not show that the layout holds every test Mix ran
+        # — see `app_scopes/6`, `layout_confirmed?/3` and
+        # `Mutare.TestSelection.narrow_to_app/3`. The graph read evaluates the target's
+        # `mix.exs` files, so the compile's cap bounds it.
+        scopes =
+          if layout_confirmed?(context.project, layout, prepared.tests_ran),
+            do:
+              app_scopes(
+                context.project,
+                layout,
+                prepared.tests_ran.unnarrowable,
+                sandbox,
+                prepared.selection,
+                [{:compile_cap, options.compile_timeout} | fixed_opts]
+              ),
+            else: %{}
 
         selection =
-          CoverageProbe.scoped(prepared.selection, schema, scopes, prepared.test_files)
+          CoverageProbe.scoped(prepared.selection, schema, scopes, prepared.loaded_files)
 
         cap = prepared.cap
 
         # The selection's breakdown, the derived cap, and — for the display to mark each
-        # in flight — which mutants run the whole suite (or, `app_scoped?`, their app's).
-        # Fired after the scopes are known, so the note can say which of the two it is.
+        # in flight — which mutants run the whole suite (or, `app_scoped?`, their app's,
+        # but for the `unscoped_ids`). Fired after the scopes are known, so the note can
+        # say which of the two it is.
         on_phase.(
           {:coverage_done,
            selection
@@ -375,7 +440,10 @@ defmodule Mutare.Runner do
              cap_ms: cap,
              mode: options.test_selection,
              unknown_exclusions: prepared.unknown_exclusions,
+             umbrella?: context.project.umbrella?,
              app_scoped?: map_size(scopes) > 0,
+             unscoped_ids: unscoped_ids(schema.sites, scopes),
+             unroutable: prepared.unroutable,
              broad_ids: CoverageProbe.broad_ids(selection)
            })}
         )
@@ -398,6 +466,7 @@ defmodule Mutare.Runner do
           options: options,
           sandbox: sandbox,
           project_root: context.project.copy_root,
+          test_paths: layout.paths,
           selection: selection,
           cap: cap,
           scopes: scopes,
@@ -466,7 +535,9 @@ defmodule Mutare.Runner do
       {:ok,
        %{
          selection: found.selection,
-         test_files: found.test_files,
+         tests_ran: found.tests_ran,
+         unroutable: found.unroutable,
+         loaded_files: found.loaded_files,
          test_modules: found.test_modules,
          unknown_exclusions: found.unknown_exclusions,
          cap: timeout_cap(baseline_ms, schema, options),
@@ -496,7 +567,7 @@ defmodule Mutare.Runner do
         if is_nil(plain_ms), do: on_phase.({:baseline_done, ms})
 
         selection = CoverageProbe.select(options.test_selection, schema, coverage)
-        {:ok, found(selection, coverage, ms, nil)}
+        {:ok, found(selection, coverage, ms, nil, context.project)}
 
       {:not_green, why} ->
         not_green(why, probe_cap, schema, sandbox, context, opts, plain_ms)
@@ -529,16 +600,22 @@ defmodule Mutare.Runner do
           ])
         end
 
-      {:ok, found(selection, coverage, nil, plain_ms)}
+      {:ok, found(selection, coverage, nil, plain_ms, context.project)}
     end
   end
 
-  # What a probe found, beside the times of the runs that found it. Under run-all there is
-  # no coverage: no test file is known, nor any file's test modules.
-  defp found(selection, coverage, probe_ms, plain_ms) do
+  # What a probe found, beside the times of the runs that found it: the selection, routed
+  # (`route/3`), and what the probe saw of the suite. Under run-all there is no coverage: no
+  # test file is known, nor any file's test modules.
+  defp found(selection, coverage, probe_ms, plain_ms, project) do
+    tests_ran = CoverageProbe.tests_ran(coverage)
+    {selection, unroutable} = route(selection, tests_ran, project)
+
     %{
       selection: selection,
-      test_files: if(coverage, do: coverage.test_files, else: MapSet.new()),
+      tests_ran: tests_ran,
+      unroutable: unroutable,
+      loaded_files: if(coverage, do: coverage.loaded_files, else: MapSet.new()),
       test_modules: if(coverage, do: coverage.test_modules, else: %{}),
       unknown_exclusions: CoverageProbe.unknown_exclusions(coverage),
       probe_ms: probe_ms,
@@ -563,20 +640,166 @@ defmodule Mutare.Runner do
       else: {:ok, nil}
   end
 
-  # The umbrella narrowing map. Reading the declared inter-app graph costs one Mix
-  # boot (`Mutare.Runner.AppGraph`), so it is paid only when the selection actually
-  # holds a broad run to narrow. An unreadable graph means no narrowing: every
-  # broad run covers the whole umbrella — never narrowed on doubt.
-  defp app_scopes(%Project{umbrella?: true} = project, sandbox, selection) do
-    with true <- CoverageProbe.broad_runs?(selection),
-         {:ok, forward} <- AppGraph.read(project, sandbox) do
-      Project.app_test_scopes(project, sandbox, forward)
+  # A file-level selection must run its test files the way the probe ran them.
+  defp route(probed, tests_ran, project) do
+    ran_by = if tests_ran == :unknown, do: %{}, else: tests_ran.files
+    CoverageProbe.route(probed, &Project.test_file_routable?(project, ran_by, &1))
+  end
+
+  # Only broad umbrella runs need the graph. Read it where the suite's config is loaded.
+  defp app_scopes(
+         %Project{umbrella?: true} = project,
+         layout,
+         unnarrowable,
+         sandbox,
+         selection,
+         opts
+       ) do
+    if CoverageProbe.broad_runs?(selection) do
+      Enum.each(Enum.sort(unnarrowable), &warn_unnarrowable/1)
+      graph = MixEval.read_graph(project, sandbox, opts)
+      dirs = MapSet.new(Map.keys(unnarrowable))
+      Project.app_test_scopes(project, layout, dirs, graph, sandbox)
     else
-      _ -> %{}
+      %{}
     end
   end
 
-  defp app_scopes(_project, _sandbox, _selection), do: %{}
+  defp app_scopes(_project, _layout, _unnarrowable, _sandbox, _selection, _opts), do: %{}
+
+  # An app whose suite a narrowed run could not reproduce costs every set it is in the
+  # narrowing (`Project.app_test_scopes/5`). Each reason has something the user can
+  # change, so each is named with it (`t:Mutare.Coverage.unnarrowable/0`).
+  defp warn_unnarrowable({dir, why}) do
+    Logger.warning(
+      "Mutare: whole-suite runs that take in #{dir} run the whole umbrella, not only the " <>
+        "apps concerned, because " <> unnarrowable_text(why)
+    )
+  end
+
+  defp unnarrowable_text(:function_load_filter),
+    do:
+      "its test_load_filters: holds a function, and Mutare does not call one a second time " <>
+        "to learn which files `mix test` would load. Write the filter as a regex or a " <>
+        "file name to have those runs narrowed."
+
+  defp unnarrowable_text(:respelled),
+    do:
+      "it spells its test_paths: so that `mix test`, handed each directory by path, could " <>
+        "load other files than its suite did, or deal them to other partitions. Spell " <>
+        "each entry relative to the app (test_paths: [\"test\"]) to have those runs narrowed."
+
+  defp unnarrowable_text(:partial),
+    do:
+      "its suite left out a test file its test directories hold, which `mix test` would " <>
+        "load when handed a whole directory. A test alias that passes `mix test` a narrower " <>
+        "path, or --partitions, does that; without it those runs are narrowed."
+
+  # The mutants whose whole-suite run stays the whole umbrella's while other apps' are
+  # narrowed: `scopes` holds no set for their app (`Project.app_test_scopes/5`). Read with
+  # the reader each run uses (`MutantRun.selection/2`), so the display cannot say otherwise
+  # than the run does. Empty where nothing is narrowed: every whole-suite run is whole there.
+  defp unscoped_ids(_sites, scopes) when map_size(scopes) == 0, do: MapSet.new()
+
+  defp unscoped_ids(sites, scopes) do
+    for %Site{id: id, file: file} <- sites,
+        TestSelection.narrow_to_app(:suite, file, scopes) == :suite,
+        into: MapSet.new(),
+        do: id
+  end
+
+  # Whether the probe confirmed `layout`: every test file it saw Mix run, it saw run by an
+  # app whose test directories in the layout hold it (`TestLayout.misplaced/2`), and in an
+  # umbrella, every app's suite used the test directories the layout gives it
+  # (`TestLayout.unconfirmed_suites/2`). Only a confirmed layout may narrow an umbrella's
+  # whole-suite runs: one that misreads an app (a `test_paths:` chosen from config, or a
+  # fixed absolute path) would narrow to directories that leave out the tests that kill —
+  # including a file in one app's directory that another app's suite ran — or that hold
+  # tests the suite never runs, without the helper they need. A probe that left no dump
+  # (`:unknown`) confirms nothing; its degrade line already says why. A misplaced file is
+  # named in every project: one outside the layout because a test script there that a
+  # mutant breaks counts as a harness error, not a kill. A single app's suites are not
+  # checked: nothing narrows there, and an app with no test file leaves no dump to say.
+  defp layout_confirmed?(_project, _layout, :unknown), do: false
+
+  defp layout_confirmed?(%Project{} = project, layout, %{files: files, suites: suites}) do
+    unconfirmed =
+      if project.umbrella?, do: TestLayout.unconfirmed_suites(layout, suites), else: []
+
+    placed?(project, layout, files) and suites_confirmed?(unconfirmed)
+  end
+
+  defp suites_confirmed?([]), do: true
+
+  defp suites_confirmed?([first | rest]) do
+    Logger.warning(
+      "Mutare: the coverage probe " <>
+        unconfirmed_suite(first) <>
+        if(rest == [], do: "", else: " (and #{length(rest)} more such apps)") <>
+        ", so this umbrella's whole-suite runs are not narrowed. Does a test_paths: in " <>
+        "mix.exs depend on application config? If so, name that app's test directories " <>
+        "in .mutare.exs: #{TestLayout.override_example(true)}"
+    )
+
+    false
+  end
+
+  defp unconfirmed_suite({dir, test_dirs, nil}),
+    do:
+      "never saw the suite of #{dir} require a test helper Mutare wrapped, but Mutare read " <>
+        "its test directories as #{Enum.join(test_dirs, ", ")}"
+
+  defp unconfirmed_suite({dir, test_dirs, suite_dirs}),
+    do:
+      "saw the suite of #{dir} use the test directories #{dirs_text(suite_dirs)}, but " <>
+        "Mutare read them as #{dirs_text(test_dirs)}"
+
+  defp dirs_text([]), do: "(none)"
+  defp dirs_text(dirs), do: Enum.join(dirs, ", ")
+
+  defp placed?(project, layout, files) do
+    case TestLayout.misplaced(layout, files) do
+      [] ->
+        true
+
+      [first | rest] ->
+        Logger.warning(
+          "Mutare: the coverage probe ran " <>
+            misplaced_file(first) <>
+            if(rest == [], do: "", else: " (and #{length(rest)} more misplaced test files)") <>
+            misplaced_cost(project)
+        )
+
+        false
+    end
+  end
+
+  # What a misplaced file costs beyond its own line, and the likely causes. Only an umbrella
+  # narrows, and only an umbrella child's `project/0` sees application config; only a single
+  # app takes a `.mutare.exs` list.
+  defp misplaced_cost(%Project{umbrella?: true}),
+    do:
+      ", so this umbrella's whole-suite runs are not narrowed. Does a test_paths: in mix.exs " <>
+        "depend on application config or name a fixed absolute path? If so, name that " <>
+        "app's test directories in .mutare.exs: #{TestLayout.override_example(true)}"
+
+  defp misplaced_cost(%Project{umbrella?: false}),
+    do:
+      ". Does a test_paths: list in .mutare.exs miss a directory, or does a test_paths: in " <>
+        "mix.exs name a fixed absolute path?"
+
+  defp misplaced_file({file, _ran_by, []}),
+    do:
+      "#{file} outside the test directories Mutare uses, so a test script there that a " <>
+        "mutant breaks counts as a harness error"
+
+  defp misplaced_file({file, [], _owners}),
+    do: "#{file} without recording which app's suite ran it"
+
+  defp misplaced_file({file, ran_by, owners}),
+    do:
+      "#{file} in the suite of #{Enum.join(ran_by, ", ")}, but Mutare read it as a test of " <>
+        Enum.join(owners, ", ")
 
   # A complete run applies the harness-error abort guard; an early stop
   # (`--max-survivors`) skips it. Aborting on an early stop would discard the very

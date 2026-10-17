@@ -78,6 +78,7 @@ defmodule Mutare.Runner.StageCheckTest do
       options: Options.new([]),
       sandbox: "unused",
       project_root: "unused",
+      test_paths: %{"." => ["test"]},
       selection: {:selective, selections},
       cap: cap,
       scopes: %{},

@@ -2,6 +2,8 @@ defmodule Mutare.SandboxTest do
   use ExUnit.Case, async: true
 
   alias Mutare.{Project, Sandbox, Schema}
+  alias Mutare.Project.TestLayout
+  alias Mutare.Run.Context
   alias Mutare.Test.Umbrella
 
   setup do
@@ -62,7 +64,7 @@ defmodule Mutare.SandboxTest do
   test "allows a sibling sandbox", context do
     sandbox = Path.join(context.base, "sandbox")
 
-    assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+    assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
     assert File.read!(Path.join(sandbox, "keep.txt")) == "keep"
   end
 
@@ -73,7 +75,7 @@ defmodule Mutare.SandboxTest do
     sandbox = Path.join(context.base, "sandbox")
     refute File.exists?(sandbox)
 
-    assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+    assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
     assert File.read!(Path.join(sandbox, "keep.txt")) == "keep"
     assert File.regular?(Path.join(sandbox, @marker))
   end
@@ -137,7 +139,7 @@ defmodule Mutare.SandboxTest do
   test "preserves the active internal lock when resetting an owned explicit sandbox", context do
     sandbox = Path.join(context.base, "sandbox")
     fresh = [sandbox: sandbox, keep_sandbox: false]
-    assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, fresh)
+    assert {^sandbox, _} = prepare(context.project, context.schema, fresh)
     stale = Path.join(sandbox, "stale.txt")
     File.write!(stale, "stale")
 
@@ -145,7 +147,7 @@ defmodule Mutare.SandboxTest do
     lock_dir = Path.join(sandbox, @lock)
 
     try do
-      assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, fresh)
+      assert {^sandbox, _} = prepare(context.project, context.schema, fresh)
       assert File.dir?(lock_dir)
       refute File.exists?(stale)
       assert File.read!(Path.join(sandbox, "keep.txt")) == "keep"
@@ -158,7 +160,7 @@ defmodule Mutare.SandboxTest do
     # No explicit `:sandbox` in fresh mode → a throwaway temp dir. `System.unique_integer/1`
     # repeats across BEAM instances, so the OS pid is what keeps two concurrent
     # `mix mutare` runs from colliding on the same path (and wiping each other).
-    {sandbox, _} = Sandbox.prepare(context.project, context.schema, keep_sandbox: false)
+    {sandbox, _} = prepare(context.project, context.schema, keep_sandbox: false)
     on_exit(fn -> File.rm_rf!(sandbox) end)
 
     assert Path.basename(sandbox) =~ ~r/^mutare_sandbox_#{System.pid()}_\d+$/
@@ -169,7 +171,7 @@ defmodule Mutare.SandboxTest do
   test "rematerialize/2 rewrites only changed metamutants and reuses the path", context do
     schema = %Schema{metamutants: %{"lib/a.ex" => "defmodule A do\n  def x, do: 1\nend\n"}}
     sandbox = Path.join(context.base, "sandbox")
-    assert {^sandbox, _} = Sandbox.prepare(context.project, schema, sandbox: sandbox)
+    assert {^sandbox, _} = prepare(context.project, schema, sandbox: sandbox)
 
     path = Path.join(sandbox, "lib/a.ex")
     # Backdate the metamutant so a no-op rewrite is detectable: `put_if_changed`
@@ -192,7 +194,7 @@ defmodule Mutare.SandboxTest do
     sandbox = Path.join(context.base, "sandbox")
     File.mkdir_p!(sandbox)
 
-    assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+    assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
     assert File.read!(Path.join(sandbox, "keep.txt")) == "keep"
     assert File.regular?(Path.join(sandbox, @marker))
   end
@@ -202,12 +204,12 @@ defmodule Mutare.SandboxTest do
     fresh = [sandbox: sandbox, keep_sandbox: false]
 
     # First run marks and populates it.
-    assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, fresh)
+    assert {^sandbox, _} = prepare(context.project, context.schema, fresh)
     stale = Path.join(sandbox, "stale.txt")
     File.write!(stale, "stale")
 
     # Second fresh run on the same (now owned) path wipes the stale file and rebuilds.
-    assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, fresh)
+    assert {^sandbox, _} = prepare(context.project, context.schema, fresh)
     refute File.exists?(stale)
     assert File.read!(Path.join(sandbox, "keep.txt")) == "keep"
     assert File.regular?(Path.join(sandbox, @marker))
@@ -252,7 +254,7 @@ defmodule Mutare.SandboxTest do
     project = Project.resolve(umbrella)
     schema = Schema.build(umbrella, project: project)
 
-    assert {^sandbox, _} = Sandbox.prepare(umbrella, schema, sandbox: sandbox, project: project)
+    assert {^sandbox, _} = prepare(umbrella, schema, sandbox: sandbox, project: project)
 
     for app <- ["core", "web"] do
       helper = File.read!(Path.join(sandbox, "apps/#{app}/test/test_helper.exs"))
@@ -266,6 +268,31 @@ defmodule Mutare.SandboxTest do
     refute File.exists?(Path.join(sandbox, "test/test_helper.exs"))
   end
 
+  test "wraps each umbrella app's helper in the test paths read for it" do
+    %{umbrella: umbrella, sandbox: sandbox} =
+      Umbrella.build(:per_app_test_paths, %{
+        core: %{files: %{"spec/test_helper.exs" => "UserHelper.core()\n"}},
+        web: %{files: %{}}
+      })
+
+    layout = %TestLayout{
+      paths: %{"apps/core" => ["apps/core/spec"], "apps/web" => ["apps/web/test"]}
+    }
+
+    prepare(umbrella, %Schema{},
+      sandbox: sandbox,
+      project: Project.resolve(umbrella),
+      layout: layout
+    )
+
+    core = File.read!(Path.join(sandbox, "apps/core/spec/test_helper.exs"))
+    assert core =~ "UserHelper.core()"
+    assert core =~ "injected by Mutare: coverage dump"
+    assert File.read!(Path.join(sandbox, "apps/web/test/test_helper.exs")) =~ "coverage dump"
+    # core's `test/` is not a test path of it, so its helper is copied as written.
+    assert File.read!(Path.join(sandbox, "apps/core/test/test_helper.exs")) == "ExUnit.start()\n"
+  end
+
   test "calls a coverage-attribution extension after the user's helper, only when one is enabled",
        context do
     File.mkdir_p!(Path.join(context.project, "test"))
@@ -273,7 +300,7 @@ defmodule Mutare.SandboxTest do
     attributing = Path.join(context.base, "attributing")
     plain = Path.join(context.base, "plain")
 
-    Sandbox.prepare(context.project, context.schema,
+    prepare(context.project, context.schema,
       sandbox: attributing,
       extensions: [
         {Mutare.Test.AttributionExtension, [header: "x-test"]},
@@ -281,7 +308,7 @@ defmodule Mutare.SandboxTest do
       ]
     )
 
-    Sandbox.prepare(context.project, context.schema,
+    prepare(context.project, context.schema,
       sandbox: plain,
       extensions: [Mutare.Test.GettextLikeExtension]
     )
@@ -309,7 +336,7 @@ defmodule Mutare.SandboxTest do
 
     sandbox = Path.join(context.base, "sandbox")
 
-    Sandbox.prepare(context.project, context.schema,
+    prepare(context.project, context.schema,
       sandbox: sandbox,
       test_paths: ["spec", "integration/test"]
     )
@@ -331,7 +358,7 @@ defmodule Mutare.SandboxTest do
     :ok = File.ln_s("spec", Path.join(context.project, "test"))
     sandbox = Path.join(context.base, "sandbox")
 
-    Sandbox.prepare(context.project, context.schema, sandbox: sandbox, test_paths: ["test"])
+    prepare(context.project, context.schema, sandbox: sandbox, test_paths: ["test"])
 
     assert File.read_link!(Path.join(sandbox, "test")) == "spec"
     helper = File.read!(Path.join(sandbox, "spec/test_helper.exs"))
@@ -347,7 +374,7 @@ defmodule Mutare.SandboxTest do
     sandbox = Path.join(context.base, "sandbox")
 
     assert_raise ArgumentError, ~r/relative paths inside the project/, fn ->
-      Sandbox.prepare(context.project, context.schema,
+      prepare(context.project, context.schema,
         sandbox: sandbox,
         test_paths: ["../outside"]
       )
@@ -356,9 +383,14 @@ defmodule Mutare.SandboxTest do
     :ok = File.ln_s(outside, Path.join(context.project, "test"))
 
     for test_paths <- [["test"], ["test/unit"]] do
-      assert_raise ArgumentError, ~r/leads outside the project through a symlink/, fn ->
-        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, test_paths: test_paths)
-      end
+      assert_raise Mutare.Project.TestPathsError,
+                   ~r/leads outside the project through a symlink/,
+                   fn ->
+                     prepare(context.project, context.schema,
+                       sandbox: sandbox,
+                       test_paths: test_paths
+                     )
+                   end
     end
 
     refute File.exists?(sandbox)
@@ -380,32 +412,13 @@ defmodule Mutare.SandboxTest do
           {["keep.txt"], "is not a directory"},
           {["keep.txt/unit"], "is not a directory"}
         ] do
-      assert_raise ArgumentError, ~r/#{why}/, fn ->
-        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, test_paths: test_paths)
+      assert_raise Mutare.Project.TestPathsError, ~r/#{why}/, fn ->
+        prepare(context.project, context.schema, sandbox: sandbox, test_paths: test_paths)
       end
     end
 
     refute File.exists?(sandbox)
     assert File.read!(context.marker) == "keep"
-  end
-
-  test "an umbrella refuses :test_paths, which names a single app's directories" do
-    %{umbrella: umbrella, sandbox: sandbox} =
-      Umbrella.build(:umbrella_test_paths, %{
-        core: %{files: %{"lib/core.ex" => "defmodule Core do\n  def f, do: 1\nend\n"}}
-      })
-
-    project = Project.resolve(umbrella)
-
-    assert_raise ArgumentError, ~r/:test_paths applies to a single app/, fn ->
-      Sandbox.prepare(umbrella, %Schema{},
-        sandbox: sandbox,
-        project: project,
-        test_paths: ["spec"]
-      )
-    end
-
-    refute File.exists?(sandbox)
   end
 
   test "steps the generated support app aside from a real app at its name" do
@@ -420,7 +433,7 @@ defmodule Mutare.SandboxTest do
     project = Project.resolve(umbrella)
     schema = Schema.build(umbrella, project: project)
 
-    assert {^sandbox, _} = Sandbox.prepare(umbrella, schema, sandbox: sandbox, project: project)
+    assert {^sandbox, _} = prepare(umbrella, schema, sandbox: sandbox, project: project)
 
     # The real app is mutated and bootstrapped like any other…
     assert Map.has_key?(schema.metamutants, "apps/mutare_support/lib/support.ex")
@@ -449,7 +462,7 @@ defmodule Mutare.SandboxTest do
     :ok = File.ln_s("keep.txt", Path.join(context.project, "linked.txt"))
 
     sandbox = Path.join(context.base, "sandbox")
-    Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
+    prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
 
     assert mode(Path.join(sandbox, "bin/run.sh")) == 0o755
     assert File.read_link!(Path.join(sandbox, "linked.txt")) == "keep.txt"
@@ -462,7 +475,7 @@ defmodule Mutare.SandboxTest do
       File.write!(config, "import Config\n\nconfig :demo, key: :value\n")
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      prepare(context.project, context.schema, sandbox: sandbox)
 
       injected = File.read!(Path.join(sandbox, "config/config.exs"))
       # Watcher first — armed before any target config code that might raise.
@@ -485,7 +498,7 @@ defmodule Mutare.SandboxTest do
       :ok = File.ln_s(outside, config)
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
 
       sandbox_config = Path.join(sandbox, "config/config.exs")
       assert %File.Stat{type: :regular} = File.lstat!(sandbox_config)
@@ -505,7 +518,7 @@ defmodule Mutare.SandboxTest do
       :ok = File.ln_s(outside_dir, Path.join(context.project, "config"))
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
 
       sandbox_config_dir = Path.join(sandbox, "config")
       sandbox_config = Path.join(sandbox_config_dir, "config.exs")
@@ -523,7 +536,7 @@ defmodule Mutare.SandboxTest do
       refute File.exists?(Path.join(context.project, "config"))
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      prepare(context.project, context.schema, sandbox: sandbox)
 
       injected = File.read!(Path.join(sandbox, "config/config.exs"))
       # Mix loads the default `config_path` whenever the file exists, so the
@@ -538,8 +551,8 @@ defmodule Mutare.SandboxTest do
       File.write!(config, "import Config\n")
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       injected = File.read!(Path.join(sandbox, "config/config.exs"))
       occurrences = injected |> String.split(@owner_watch_comment) |> length()
@@ -565,7 +578,7 @@ defmodule Mutare.SandboxTest do
       File.write!(custom, "import Config\n\nconfig :demo, key: :value\n")
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      prepare(context.project, context.schema, sandbox: sandbox)
 
       assert File.read!(Path.join(sandbox, "config/config.exs")) =~ @owner_watch_comment
       # The real (custom-path) config is copied verbatim, never prefixed.
@@ -584,16 +597,16 @@ defmodule Mutare.SandboxTest do
       File.mkdir_p!(Path.join(context.project, heads))
       sandbox = Path.join(context.base, "sandbox")
 
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.dir?(Path.join(sandbox, heads))
 
       # A second sync prunes nothing it manages — the empty directory included.
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.dir?(Path.join(sandbox, heads))
 
       # Gone from the source, it is pruned like any other entry.
       File.rm_rf!(Path.join(context.project, "deps"))
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       refute File.exists?(Path.join(sandbox, "deps"))
     end
 
@@ -601,7 +614,7 @@ defmodule Mutare.SandboxTest do
       sandbox = Path.join(context.base, "sandbox")
 
       assert {^sandbox, _} =
-               Sandbox.prepare(context.project, context.schema,
+               prepare(context.project, context.schema,
                  sandbox: sandbox,
                  keep_sandbox: true
                )
@@ -612,17 +625,17 @@ defmodule Mutare.SandboxTest do
       File.write!(cached, "cached")
 
       # A second kept run reuses the directory in place — the build survives.
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.read!(cached) == "cached"
 
       # A fresh (`keep_sandbox: false`) run on the same owned path wipes everything.
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: false)
       refute File.exists?(cached)
     end
 
     test "leaves unchanged files untouched but rewrites changed ones", context do
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       kept = Path.join(sandbox, "keep.txt")
       past = 1_700_000_000
@@ -630,12 +643,12 @@ defmodule Mutare.SandboxTest do
 
       # Re-materialising with identical content must not rewrite the file (so its
       # mtime is unchanged and mix would skip recompiling it).
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.stat!(kept, time: :posix).mtime == past
 
       # Changing the source content does rewrite it.
       File.write!(context.marker, "changed")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.read!(kept) == "changed"
       assert File.stat!(kept, time: :posix).mtime != past
     end
@@ -645,18 +658,18 @@ defmodule Mutare.SandboxTest do
       gone = Path.join(context.project, "gone.txt")
       File.write!(gone, "x")
 
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.exists?(Path.join(sandbox, "gone.txt"))
 
       File.rm!(gone)
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       refute File.exists?(Path.join(sandbox, "gone.txt"))
     end
 
     test "injects the bootstrap exactly once across repeated runs", context do
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       helper = File.read!(Path.join(sandbox, "test/test_helper.exs"))
       occurrences = helper |> String.split(@selector_comment) |> length()
@@ -665,17 +678,17 @@ defmodule Mutare.SandboxTest do
 
     test "reuses the coverage helper at a stable path (no accumulation)", context do
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       assert File.regular?(Path.join(sandbox, "lib/__mutare__/coverage_helper.ex"))
       refute File.exists?(Path.join(sandbox, "lib/__mutare__/coverage_helper_1.ex"))
     end
 
     test "with no :sandbox, derives a stable per-project temp dir", context do
-      {first, _} = Sandbox.prepare(context.project, context.schema, keep_sandbox: true)
+      {first, _} = prepare(context.project, context.schema, keep_sandbox: true)
       on_exit(fn -> File.rm_rf!(first) end)
-      {second, _} = Sandbox.prepare(context.project, context.schema, keep_sandbox: true)
+      {second, _} = prepare(context.project, context.schema, keep_sandbox: true)
 
       assert first == second
       assert String.starts_with?(first, System.tmp_dir!())
@@ -688,7 +701,7 @@ defmodule Mutare.SandboxTest do
       File.chmod!(script, 0o755)
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       copied = Path.join(sandbox, "bin/run.sh")
       assert mode(copied) == 0o755
@@ -699,7 +712,7 @@ defmodule Mutare.SandboxTest do
       past = 1_700_000_000
       File.touch!(copied, past)
       File.chmod!(script, 0o644)
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       assert mode(copied) == 0o644
       assert File.stat!(copied, time: :posix).mtime == past
@@ -713,7 +726,7 @@ defmodule Mutare.SandboxTest do
       :ok = File.ln_s(outside, Path.join(context.project, "escape.txt"))
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       linked = Path.join(sandbox, "linked.txt")
       escape = Path.join(sandbox, "escape.txt")
@@ -727,12 +740,12 @@ defmodule Mutare.SandboxTest do
       assert File.read!(outside) == "outside"
 
       # Re-syncing is idempotent; a retargeted source link is re-pointed, not stacked.
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.read_link!(linked) == "plain.txt"
 
       File.rm!(Path.join(context.project, "linked.txt"))
       :ok = File.ln_s("keep.txt", Path.join(context.project, "linked.txt"))
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       assert File.read_link!(linked) == "keep.txt"
       assert File.read!(linked) == "keep"
@@ -742,11 +755,11 @@ defmodule Mutare.SandboxTest do
       :ok = File.ln_s("keep.txt", Path.join(context.project, "alias.txt"))
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.read_link!(Path.join(sandbox, "alias.txt")) == "keep.txt"
 
       File.rm!(Path.join(context.project, "alias.txt"))
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
       # `File.exists?/1` follows links, so check the link itself is gone.
       assert File.lstat(Path.join(sandbox, "alias.txt")) == {:error, :enoent}
@@ -767,7 +780,7 @@ defmodule Mutare.SandboxTest do
       # Twice: the generated overlay must win over the mirrored link on every sync,
       # never be written *through* it.
       for _ <- 1..2 do
-        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+        prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
         assert %File.Stat{type: :regular} = File.lstat!(sandbox_config)
         assert File.read!(outside) == original
@@ -789,7 +802,7 @@ defmodule Mutare.SandboxTest do
       sandbox_config_dir = Path.join(sandbox, "config")
 
       for _ <- 1..2 do
-        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+        prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
         assert %File.Stat{type: :directory} = File.lstat!(sandbox_config_dir)
         assert File.read!(Path.join(outside_dir, "config.exs")) =~ "config :shared, d: 1"
@@ -808,14 +821,14 @@ defmodule Mutare.SandboxTest do
       schema = Schema.build(umbrella, project: project)
 
       assert {^sandbox, _} =
-               Sandbox.prepare(umbrella, schema,
+               prepare(umbrella, schema,
                  sandbox: sandbox,
                  project: project,
                  keep_sandbox: true
                )
 
       assert {^sandbox, _} =
-               Sandbox.prepare(umbrella, schema,
+               prepare(umbrella, schema,
                  sandbox: sandbox,
                  project: project,
                  keep_sandbox: true
@@ -840,7 +853,7 @@ defmodule Mutare.SandboxTest do
       seed_dep(context.project, "dep_a")
       sandbox = Path.join(context.base, "sandbox")
 
-      assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
 
       assert File.read!(Path.join(sandbox, "_build/test/lib/dep_a/ebin/dep_a.app")) ==
                "{application, dep_a, []}."
@@ -855,7 +868,7 @@ defmodule Mutare.SandboxTest do
       File.write!(Path.join(app_ebin, "app_self.app"), "{application, app_self, []}.")
 
       sandbox = Path.join(context.base, "sandbox")
-      assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
 
       # The dep is seeded; the app's own build is left out so mix must (re)compile
       # the metamutant rather than risk serving a stale original beam.
@@ -868,14 +881,14 @@ defmodule Mutare.SandboxTest do
       File.mkdir_p!(Path.join([context.project, "deps", "dev_only"]))
       sandbox = Path.join(context.base, "sandbox")
 
-      assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
       refute File.exists?(Path.join(sandbox, "_build/test/lib/dev_only"))
     end
 
     test "a dependency-free project (no deps/) seeds nothing and still prepares", context do
       sandbox = Path.join(context.base, "sandbox")
 
-      assert {^sandbox, _} = Sandbox.prepare(context.project, context.schema, sandbox: sandbox)
+      assert {^sandbox, _} = prepare(context.project, context.schema, sandbox: sandbox)
       assert File.ls(Path.join(sandbox, "_build/test/lib")) in [{:ok, []}, {:error, :enoent}]
     end
 
@@ -884,7 +897,7 @@ defmodule Mutare.SandboxTest do
       sandbox = Path.join(context.base, "sandbox")
 
       # First kept run seeds the dep (the sandbox starts with no `_build`).
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       seeded = Path.join(sandbox, "_build/test/lib/dep_a/ebin/dep_a.app")
       assert File.exists?(seeded)
 
@@ -892,7 +905,7 @@ defmodule Mutare.SandboxTest do
       File.write!(seeded, "{application, dep_a, [recompiled]}.")
 
       # A second kept run must leave the preserved build alone (idempotent seed).
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert File.read!(seeded) == "{application, dep_a, [recompiled]}."
     end
 
@@ -960,7 +973,7 @@ defmodule Mutare.SandboxTest do
 
       write_app_file(context.project, "moved", "1.0.0")
       write_lock(context.project, moved: "1.1.0")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert sandbox_app(sandbox, "moved") == app_file("moved", "1.0.0")
 
       write_app_file(context.project, "moved", "1.1.0")
@@ -984,7 +997,7 @@ defmodule Mutare.SandboxTest do
       # it fails Mix's dependency check.
       seed_dep(context.project, "later")
       write_app_file(context.project, "later", "stale")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert sandbox_app(sandbox, "later") == app_file("later", "stale")
 
       write_app_file(context.project, "later", "fresh")
@@ -995,14 +1008,14 @@ defmodule Mutare.SandboxTest do
     test "keep_sandbox: replaces a lock-record symlink without changing its target", context do
       sandbox = Path.join(context.base, "sandbox")
       options = Mutare.Options.new(sandbox: sandbox, keep_sandbox: true)
-      Sandbox.prepare(context.project, context.schema, options)
+      prepare(context.project, context.schema, options)
       record = Path.join(sandbox, "_build/test/.mutare_mix.lock")
       external = Path.join(context.base, "external.lock")
       contents = "%{external: :untouched}"
       File.write!(external, contents)
 
       for write <- [
-            fn -> Sandbox.prepare(context.project, context.schema, options) end,
+            fn -> prepare(context.project, context.schema, options) end,
             fn -> Sandbox.compiled(sandbox, options) end
           ] do
         File.rm!(record)
@@ -1062,7 +1075,7 @@ defmodule Mutare.SandboxTest do
 
         record_before = if external_record, do: File.read(external_record)
 
-        Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+        prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
 
         assert File.read!(external_app) == app_file("dep_a", "external")
         if external_record, do: assert(File.read(external_record) == record_before)
@@ -1077,7 +1090,7 @@ defmodule Mutare.SandboxTest do
       sandbox = Path.join(context.base, "sandbox")
       options = Mutare.Options.new(sandbox: sandbox, keep_sandbox: false)
 
-      Sandbox.prepare(context.project, context.schema, options)
+      prepare(context.project, context.schema, options)
       Sandbox.compiled(sandbox, options)
 
       assert sandbox_app(sandbox, "dep_a") == "{application, dep_a, []}."
@@ -1107,7 +1120,7 @@ defmodule Mutare.SandboxTest do
 
       # The sandbox's compile cannot pass Mix's dependency check, so it records nothing.
       File.write!(Path.join(context.project, "mix.lock"), "<<<<<<< HEAD\n")
-      Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+      prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
       assert sandbox_app(sandbox, "dep_a") == "{application, dep_a, []}."
 
       # Nothing recorded, so the next run cannot vouch for the build either.
@@ -1152,7 +1165,7 @@ defmodule Mutare.SandboxTest do
 
       for keep? <- [false, true] do
         sandbox = Path.join(context.base, "sandbox_#{keep?}")
-        Sandbox.prepare(project, schema, sandbox: sandbox, keep_sandbox: keep?)
+        prepare(project, schema, sandbox: sandbox, keep_sandbox: keep?)
         assert File.read!(abs(sandbox, "lib/empty.ex")) == "defmodule Empty do\nend\n"
         assert File.read!(abs(sandbox, "lib/bad.ex")) == "defmodule Bad do\n"
       end
@@ -1213,7 +1226,7 @@ defmodule Mutare.SandboxTest do
       sandbox = Path.join(context.base, "sandbox")
 
       # No scoping flag: the gate is outcome-based (1 of 2 modules mutated → worth it).
-      Sandbox.prepare(project, schema, sandbox: sandbox)
+      prepare(project, schema, sandbox: sandbox)
 
       app_build = Path.join(sandbox, "_build/test/lib/myapp")
       # The app build is seeded, the metamutant's beam removed (so mix must recompile it
@@ -1252,7 +1265,7 @@ defmodule Mutare.SandboxTest do
       schema = %Schema{metamutants: %{"lib/foo.ex" => "defmodule Foo do\n  def x, do: 2\nend\n"}}
       sandbox = Path.join(context.base, "sandbox")
 
-      Sandbox.prepare(project, schema, sandbox: sandbox)
+      prepare(project, schema, sandbox: sandbox)
 
       app_build = Path.join(sandbox, "_build/test/lib/myapp")
       # The seed survived (not torn down to a cold compile): build present, metamutant beam
@@ -1284,7 +1297,7 @@ defmodule Mutare.SandboxTest do
       schema = %Schema{metamutants: %{"lib/foo.ex" => "defmodule Foo do\n  def x, do: 2\nend\n"}}
       sandbox = Path.join(context.base, "sandbox")
 
-      Sandbox.prepare(project, schema, sandbox: sandbox, paths: ["lib/foo.ex"])
+      prepare(project, schema, sandbox: sandbox, paths: ["lib/foo.ex"])
 
       app_build = Path.join(sandbox, "_build/test/lib/myapp")
       assert File.dir?(app_build)
@@ -1303,7 +1316,7 @@ defmodule Mutare.SandboxTest do
       schema = %Schema{metamutants: %{"lib/foo.ex" => "defmodule Foo do\n  def x, do: 2\nend\n"}}
       sandbox = Path.join(context.base, "sandbox")
 
-      Sandbox.prepare(project, schema, sandbox: sandbox, seed_app_build: false)
+      prepare(project, schema, sandbox: sandbox, seed_app_build: false)
 
       refute File.exists?(Path.join(sandbox, "_build/test/lib/myapp"))
     end
@@ -1324,7 +1337,7 @@ defmodule Mutare.SandboxTest do
       }
 
       sandbox = Path.join(context.base, "sandbox")
-      Sandbox.prepare(project, schema, sandbox: sandbox)
+      prepare(project, schema, sandbox: sandbox)
 
       refute File.exists?(Path.join(sandbox, "_build/test/lib/myapp"))
     end
@@ -1342,7 +1355,7 @@ defmodule Mutare.SandboxTest do
       schema = %Schema{metamutants: %{"lib/foo.ex" => "defmodule Foo do\n  def x, do: 2\nend\n"}}
       sandbox = Path.join(context.base, "sandbox")
 
-      Sandbox.prepare(project, schema, sandbox: sandbox)
+      prepare(project, schema, sandbox: sandbox)
 
       refute File.exists?(Path.join(sandbox, "_build/test/lib/myapp"))
     end
@@ -1358,7 +1371,7 @@ defmodule Mutare.SandboxTest do
       opts = [sandbox: sandbox, keep_sandbox: true]
 
       # First kept run seeds the app build (deleting the metamutant beam).
-      Sandbox.prepare(project, schema, opts)
+      prepare(project, schema, opts)
       app_build = Path.join(sandbox, "_build/test/lib/myapp")
       assert File.dir?(app_build)
 
@@ -1366,7 +1379,7 @@ defmodule Mutare.SandboxTest do
       # already-present app build is left untouched, like the dep seed.
       witness = Path.join(app_build, "ebin/recompiled.txt")
       File.write!(witness, "kept")
-      Sandbox.prepare(project, schema, opts)
+      prepare(project, schema, opts)
       assert File.read!(witness) == "kept"
     end
 
@@ -1490,7 +1503,7 @@ defmodule Mutare.SandboxTest do
       sandbox = Path.join(context.base, "sandbox")
 
       {_sandbox, %{declined: declined}} =
-        Sandbox.prepare(project, %Schema{metamutants: %{}}, sandbox: sandbox, project: umbrella)
+        prepare(project, %Schema{metamutants: %{}}, sandbox: sandbox, project: umbrella)
 
       assert [
                {"apps/late/mix.exs", "it defines no module of its own to hook"},
@@ -1648,12 +1661,27 @@ defmodule Mutare.SandboxTest do
     end
   end
 
-  # Run `Sandbox.prepare/3` and return the app-build seed's summary it reports (what the runner
+  # Run `Sandbox.prepare/4` and return the app-build seed's summary it reports (what the runner
   # relays as the `{:seed_app_build, summary}` detail event `--verbose` renders).
   defp capture_seed(project, schema, opts) do
-    {_sandbox, %{seed: summary}} = Sandbox.prepare(project, schema, opts)
+    {_sandbox, %{seed: summary}} = prepare(project, schema, opts)
     summary
   end
+
+  # `Sandbox.prepare/4` with the `:layout` a test gives, or else one read without Mix: these
+  # fixtures have no `mix.exs` for `Mutare.Project.MixEval` to read, and the read is tested
+  # on its own. A single app's tests are where `:test_paths` says, `test/` by default; an
+  # umbrella's are each app's `test/` (`Umbrella.layout/2`).
+  defp prepare(root, schema, opts) do
+    {layout, opts} = if is_list(opts), do: Keyword.pop(opts, :layout), else: {nil, opts}
+    Sandbox.prepare(root, schema, layout || default_layout(root, Context.new(opts)), opts)
+  end
+
+  defp default_layout(root, %Context{project: %Project{umbrella?: true} = project}),
+    do: Umbrella.layout(root, project)
+
+  defp default_layout(_root, %Context{options: options}),
+    do: TestLayout.read(%Project{}, options.test_paths || ["test"])
 
   defp uniq, do: System.unique_integer([:positive])
 
@@ -1728,10 +1756,10 @@ defmodule Mutare.SandboxTest do
     File.write!(Path.join(ebin, "#{name}.app"), "{application, #{name}, []}.")
   end
 
-  # A kept-sandbox run whose compile Mix accepted: `prepare/3`, then what the runner does
+  # A kept-sandbox run whose compile Mix accepted: `prepare/4`, then what the runner does
   # once `mix compile` succeeds.
   defp kept_run(context, sandbox) do
-    Sandbox.prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
+    prepare(context.project, context.schema, sandbox: sandbox, keep_sandbox: true)
     Sandbox.compiled(sandbox, Mutare.Options.new(sandbox: sandbox, keep_sandbox: true))
   end
 
@@ -1769,7 +1797,7 @@ defmodule Mutare.SandboxTest do
   defp assert_refused(root, sandbox, schema) do
     error =
       assert_raise ArgumentError, fn ->
-        Sandbox.prepare(root, schema, sandbox: sandbox)
+        prepare(root, schema, sandbox: sandbox)
       end
 
     assert Exception.message(error) =~ "refusing to use sandbox"
@@ -1787,7 +1815,7 @@ defmodule Mutare.SandboxTest do
   defp assert_unsafe(root, sandbox, schema, relation) do
     error =
       assert_raise ArgumentError, fn ->
-        Sandbox.prepare(root, schema, sandbox: sandbox)
+        prepare(root, schema, sandbox: sandbox)
       end
 
     assert Exception.message(error) =~ "unsafe sandbox path"

@@ -45,7 +45,7 @@ defmodule Mutare.Runner.CoverageProbeTest do
   defp schema(ids, file \\ "lib/a.ex"),
     do: %Schema{sites: Enum.map(ids, &%Site{id: &1, file: file})}
 
-  defp test_files(n), do: MapSet.new(for i <- 1..n, do: "test/t#{i}_test.exs")
+  defp loaded_files(n), do: MapSet.new(for i <- 1..n, do: "test/t#{i}_test.exs")
 
   describe "select/3 — :tests mode narrows to covering test cases" do
     test "a narrowable id selects covering files and test names" do
@@ -141,8 +141,11 @@ defmodule Mutare.Runner.CoverageProbeTest do
           by_test: %{},
           wholefile: MapSet.new(),
           test_names: %{},
-          test_files: MapSet.new(for name <- ~w(a b c d), do: "test/#{name}_test.exs"),
+          loaded_files: MapSet.new(for name <- ~w(a b c d), do: "test/#{name}_test.exs"),
           test_modules: %{},
+          test_files: %{},
+          suites: %{},
+          unnarrowable: %{},
           excluded: excluded
         }
       end
@@ -216,10 +219,10 @@ defmodule Mutare.Runner.CoverageProbeTest do
       # Two covering files of seven is more than a quarter; of eight, it is not. With no
       # test files known, nothing is staged.
       assert {:selective, %{3 => :suite}} =
-               CoverageProbe.scoped(selection, schema([3]), %{}, test_files(7))
+               CoverageProbe.scoped(selection, schema([3]), %{}, loaded_files(7))
 
       assert {:selective, %{3 => {:staged, _, :suite}}} =
-               CoverageProbe.scoped(selection, schema([3]), %{}, test_files(8))
+               CoverageProbe.scoped(selection, schema([3]), %{}, loaded_files(8))
 
       assert {:selective, %{3 => :suite}} =
                CoverageProbe.scoped(selection, schema([3]), %{}, MapSet.new())
@@ -358,6 +361,39 @@ defmodule Mutare.Runner.CoverageProbeTest do
       cov = coverage(aggregate: [1], by_test: %{1 => ["test alpha"]})
 
       assert {:selective, %{1 => :suite}} = CoverageProbe.select(:full, schema([1]), cov)
+    end
+  end
+
+  describe "route/2" do
+    test "widens to the whole suite each file-level outcome naming an unroutable file" do
+      routable? = &String.starts_with?(&1, "apps/")
+
+      selection =
+        {:selective,
+         %{
+           1 => {:files, ["apps/core/test/a_test.exs"]},
+           2 => {:files, ["apps/core/test/a_test.exs", "shared/b_test.exs"]},
+           3 => {:tests, ["shared/b_test.exs"], ["test b"]},
+           4 => {:tests, ["apps/core/test/a_test.exs"], ["test a"]},
+           5 => :suite,
+           6 => :no_coverage
+         }}
+
+      assert CoverageProbe.route(selection, routable?) ==
+               {{:selective,
+                 %{
+                   1 => {:files, ["apps/core/test/a_test.exs"]},
+                   2 => :suite,
+                   3 => :suite,
+                   4 => {:tests, ["apps/core/test/a_test.exs"], ["test a"]},
+                   5 => :suite,
+                   6 => :no_coverage
+                 }}, 2}
+    end
+
+    test "run-all passes through" do
+      run_all = {:run_all, %{cause: :probe_failed, exit_status: 2}}
+      assert CoverageProbe.route(run_all, fn _ -> false end) == {run_all, 0}
     end
   end
 

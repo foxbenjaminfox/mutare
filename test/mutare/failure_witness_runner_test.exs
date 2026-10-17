@@ -134,7 +134,7 @@ defmodule Mutare.FailureWitnessRunnerTest do
     helper = Path.join(project, "test/test_helper.exs")
     File.write!(helper, @helper <> Macro.to_string(Command.FailureWitness.install_ast()))
 
-    assert Command.timed_test(project, :suite, Mutare.Selector.baseline(), ["test"]).outcome ==
+    assert Command.timed_test(project, :suite, Mutare.Selector.baseline(), %{"." => ["test"]}).outcome ==
              :passed
 
     File.write!(Path.join(project, "lib/calc.ex"), """
@@ -145,7 +145,7 @@ defmodule Mutare.FailureWitnessRunnerTest do
 
     assert {_, 0} = Project.compile(project)
 
-    crashed = Command.timed_test(project, :suite, Mutare.Selector.baseline(), ["test"])
+    crashed = Command.timed_test(project, :suite, Mutare.Selector.baseline(), %{"." => ["test"]})
     assert crashed.exit_status == 1
     assert crashed.outcome == :failed_then_crashed
   end
@@ -296,7 +296,7 @@ defmodule Mutare.FailureWitnessRunnerTest do
     }
 
     run =
-      &Command.timed_test(project, {:files, &1}, Mutare.Selector.baseline(), ["test"],
+      &Command.timed_test(project, {:files, &1}, Mutare.Selector.baseline(), %{"." => ["test"]},
         partition: [{"MIX_TEST_PARTITION", "1"}],
         test_modules: test_modules
       )
@@ -336,7 +336,7 @@ defmodule Mutare.FailureWitnessRunnerTest do
         project,
         {:tests, ["test/a_test.exs"], &1},
         Mutare.Selector.baseline(),
-        ["test"]
+        %{"." => ["test"]}
       )
 
     assert %{outcome: :passed} = run.(["test plain"])
@@ -394,7 +394,12 @@ defmodule Mutare.FailureWitnessRunnerTest do
 
     assert {_, 0} = Project.compile(umbrella)
 
-    crashed = Command.timed_test(umbrella, :suite, Mutare.Selector.baseline(), ["test"])
+    crashed =
+      Command.timed_test(umbrella, :suite, Mutare.Selector.baseline(), %{
+        "apps/a" => ["test"],
+        "apps/b" => ["test"]
+      })
+
     assert crashed.outcome == :failed_then_crashed
   end
 
@@ -450,7 +455,12 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert {_, 0} = Project.compile(umbrella)
 
     files = ["apps/a/test/a_test.exs", "apps/b/test/b_test.exs"]
-    run = &Command.timed_test(umbrella, {:tests, files, [&1]}, Mutare.Selector.baseline(), ["test"])
+
+    run =
+      &Command.timed_test(umbrella, {:tests, files, [&1]}, Mutare.Selector.baseline(), %{
+        "apps/a" => ["test"],
+        "apps/b" => ["test"]
+      })
 
     Command.RunDir.with_dir(fn dir ->
       assert {_, 0} =
@@ -487,7 +497,8 @@ defmodule Mutare.FailureWitnessRunnerTest do
         Map.new(Enum.zip(files, [MapSet.new(["Elixir.ATest"]), MapSet.new(["Elixir.BTest"])]))
     ]
 
-    run = &Command.timed_test(umbrella, &1, Mutare.Selector.baseline(), ["test"], slice)
+    paths = %{"apps/a" => ["test"], "apps/b" => ["test"]}
+    run = &Command.timed_test(umbrella, &1, Mutare.Selector.baseline(), paths, slice)
 
     assert %{outcome: :selection_unrun, exit_status: 0} = run.({:files, files})
     assert %{outcome: :selection_unrun} = run.({:tests, files, ["test in a", "test in b"]})

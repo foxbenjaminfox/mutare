@@ -12,9 +12,12 @@ defmodule Mutare.Runner.RunCtx do
   #   * `sandbox` — the compiled sandbox every `mix test` runs in.
   #   * `project_root` — the directory the sandbox is a copy of, handed to every run
   #     (`Mutare.Sandbox.Command.Invocation.project_root_env/0`).
+  #   * `test_paths` — each app's test directories (`Mutare.Project.TestLayout`'s `paths`),
+  #     which tell a broken test script from a broken anything else
+  #     (`Mutare.Sandbox.Command.outcome/6`).
   #   * `selection` — the coverage probe's test selection (`Mutare.Runner.CoverageProbe.run/4`).
   #   * `cap` — the per-mutant wall-clock cap in ms.
-  #   * `scopes` — the umbrella narrowing map (`Mutare.Project.app_test_scopes/3`), `%{}` otherwise.
+  #   * `scopes` — the umbrella narrowing map (`Mutare.Project.app_test_scopes/5`), `%{}` otherwise.
   #   * `partitions` — the per-worker partition pool (`Mutare.Runner.Partitions`), `:disabled`
   #     when `:partition_env` is unset.
   #   * `deadline` — the monotonic instant the `:time_budget` expires, or `nil` (`Stream.deadline/1`).
@@ -33,6 +36,7 @@ defmodule Mutare.Runner.RunCtx do
           options: Options.t(),
           sandbox: Path.t(),
           project_root: Path.t(),
+          test_paths: %{String.t() => [String.t()]},
           selection: Mutare.Runner.CoverageProbe.selection(),
           cap: pos_integer(),
           scopes: %{optional(atom()) => [String.t()]},
@@ -50,6 +54,7 @@ defmodule Mutare.Runner.RunCtx do
     :options,
     :sandbox,
     :project_root,
+    :test_paths,
     :selection,
     :cap,
     :scopes,

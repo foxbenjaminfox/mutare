@@ -82,9 +82,13 @@ defmodule Mutare.Runner.CoverageProbe do
   tells whole files run for this reason from whole files run by design.
 
   Coverage is advisory, never authoritative. Anything uncertain — a non-zero
-  probe exit, an unreadable dump, or missing capture tables — degrades to
-  run-all (`{:run_all, degrade}`, the reason attached): we never skip a mutant on
-  doubt. A valid empty dump means none of
+  probe exit, an unreadable dump, missing capture tables, or tests that ran before
+  recording began — degrades to run-all (`{:run_all, degrade}`, the reason attached):
+  we never skip a mutant on doubt. If Mutare read `test_paths:` differently from
+  `mix test`, an earlier helper or even an entire umbrella app's suite can run
+  before any test helper Mutare wrapped. Its coverage
+  is missing, so its mutants would be filed `:no_coverage` and its tests left out of the
+  other mutants' selections. A valid empty dump means none of
   the emitted mutants ran; focused selection can legitimately leave the entire
   aggregate empty. But because run-all makes every covered mutant run the
   whole suite — prohibitive on a large project — a failed probe run is retried
@@ -129,14 +133,16 @@ defmodule Mutare.Runner.CoverageProbe do
   @typedoc """
   Why the probe degraded to run-all (`t:selection/0`): the probe run exited non-zero
   (`:probe_failed`, with its exit status), it overran its wall-clock cap
-  (`:probe_timed_out`, with the cap in ms), or it exited green but its dump was
-  unreadable (`:dump_unreadable`, with `Mutare.Coverage.read_dump/2`'s error). Data,
+  (`:probe_timed_out`, with the cap in ms), it exited green but its dump was
+  unreadable (`:dump_unreadable`, with `Mutare.Coverage.read_dump/2`'s error), or the
+  dump names test files that ran before recording began (`:unrecorded_tests`). Data,
   not text: `Mutare.Report.Live.Lines` renders it, and the API caller reads it.
   """
   @type degrade ::
           %{cause: :probe_failed, exit_status: non_neg_integer()}
           | %{cause: :probe_timed_out, cap_ms: pos_integer()}
           | %{cause: :dump_unreadable, error: term()}
+          | %{cause: :unrecorded_tests, files: nonempty_list(String.t())}
 
   @typedoc """
   What the probe decided for the whole run:
@@ -162,6 +168,21 @@ defmodule Mutare.Runner.CoverageProbe do
         }
 
   @all_known %{test_files: 0, miscounts: []}
+
+  @typedoc """
+  What the probe saw of the suite, or `:unknown` when it degraded to run-all and left no
+  dump to read it from: `files`, each test file it ran with the directories of the apps
+  that ran it, `suites`, each app's directory with the test directories its suite
+  used, and `unnarrowable`, the apps whose suite a narrowed run could not reproduce, each
+  with why (`Mutare.Coverage`'s `test_files`, `suites` and `unnarrowable`).
+  """
+  @type tests_ran ::
+          %{
+            files: %{Path.t() => [Path.t()]},
+            suites: %{Path.t() => [Path.t()]},
+            unnarrowable: %{Path.t() => Coverage.unnarrowable()}
+          }
+          | :unknown
 
   @doc """
   Build the per-mutant test selection (see `t:selection/0`), with the coverage it was
@@ -202,6 +223,9 @@ defmodule Mutare.Runner.CoverageProbe do
       {:error, %{cause: _} = degrade} ->
         {{:run_all, degrade}, nil}
 
+      {:error, {:unrecorded_tests, files}} ->
+        {{:run_all, %{cause: :unrecorded_tests, files: files}}, nil}
+
       {:error, error} ->
         {{:run_all, %{cause: :dump_unreadable, error: error}}, nil}
     end
@@ -211,7 +235,7 @@ defmodule Mutare.Runner.CoverageProbe do
   @spec unknown_exclusions(Coverage.t() | nil) :: unknown_exclusions()
   def unknown_exclusions(nil), do: @all_known
 
-  def unknown_exclusions(%Coverage{test_files: files, excluded: excluded}) do
+  def unknown_exclusions(%Coverage{loaded_files: files, excluded: excluded}) do
     unknown = for file <- files, not match?(%{^file => %MapSet{}}, excluded), do: file
 
     miscounts =
@@ -257,11 +281,25 @@ defmodule Mutare.Runner.CoverageProbe do
   end
 
   @doc """
+  What `coverage` says the probe saw of the suite (`t:tests_ran/0`): `:unknown` with no
+  coverage, as under run-all.
+  """
+  @spec tests_ran(Coverage.t() | nil) :: tests_ran()
+  def tests_ran(nil), do: :unknown
+
+  def tests_ran(%Coverage{} = coverage),
+    do: %{
+      files: coverage.test_files,
+      suites: coverage.suites,
+      unnarrowable: coverage.unnarrowable
+    }
+
+  @doc """
   `selection` as it will run, once the umbrella scopes are known: each whole-suite run
   narrowed to its mutant's app and that app's dependents (`Mutare.TestSelection.narrow_to_app/3`,
-  `scopes` from `Mutare.Project.app_test_scopes/3`), and each staged selection kept staged only
+  `scopes` from `Mutare.Project.app_test_scopes/5`), and each staged selection kept staged only
   where its first stage is small next to the run it stands before: its files at most a quarter
-  of the test files (`test_files`, the probe's census) the broad stage would run. A whole-suite
+  of the test files (`loaded_files`, the probe's census) the broad stage would run. A whole-suite
   kill stops at its first failure, so what it costs over a first-stage kill is loading, and
   running ahead of the killer, the files the first stage leaves out; a survivor pays for the
   first stage on top of the whole suite. Run-all passes through: it is narrowed per mutant as
@@ -269,9 +307,9 @@ defmodule Mutare.Runner.CoverageProbe do
   """
   @spec scoped(selection(), Schema.t(), %{optional(atom()) => [Path.t()]}, MapSet.t(Path.t())) ::
           selection()
-  def scoped({:run_all, _degrade} = selection, _schema, _scopes, _test_files), do: selection
+  def scoped({:run_all, _degrade} = selection, _schema, _scopes, _loaded_files), do: selection
 
-  def scoped({:selective, outcomes}, %Schema{sites: sites}, scopes, test_files) do
+  def scoped({:selective, outcomes}, %Schema{sites: sites}, scopes, loaded_files) do
     files = Map.new(sites, &{&1.id, &1.file})
 
     narrowed =
@@ -283,7 +321,7 @@ defmodule Mutare.Runner.CoverageProbe do
     # walks the census: once per distinct stage, not per mutant.
     broad_sizes =
       for({_id, {:staged, _first, broad}} <- narrowed, uniq: true, do: broad)
-      |> Map.new(&{&1, MapSet.size(broad_files(&1, test_files))})
+      |> Map.new(&{&1, MapSet.size(broad_files(&1, loaded_files))})
 
     {:selective,
      Map.new(narrowed, fn {id, outcome} -> {id, worth_staging(outcome, broad_sizes)} end)}
@@ -297,10 +335,10 @@ defmodule Mutare.Runner.CoverageProbe do
 
   defp worth_staging(outcome, _broad_sizes), do: outcome
 
-  defp broad_files(:suite, test_files), do: test_files
+  defp broad_files(:suite, loaded_files), do: loaded_files
 
-  defp broad_files({:app, dirs}, test_files) do
-    MapSet.filter(test_files, fn file ->
+  defp broad_files({:app, dirs}, loaded_files) do
+    MapSet.filter(loaded_files, fn file ->
       Enum.any?(dirs, &String.starts_with?(file, String.trim_trailing(&1, "/") <> "/"))
     end)
   end
@@ -385,6 +423,36 @@ defmodule Mutare.Runner.CoverageProbe do
   end
 
   defp shape(selection), do: TestSelection.shape(selection)
+
+  @doc """
+  Widen to the whole suite each file-level outcome naming a test file `routable?` rejects:
+  one `mix test` cannot run by its path (`Mutare.Project.test_file_routable?/3`). Returns
+  the selection and how many outcomes it widened, which the live display explains apart
+  from the whole-suite runs coverage itself asked for. Run-all passes through. Pure.
+  """
+  @spec route(selection(), (Path.t() -> boolean())) :: {selection(), non_neg_integer()}
+  def route({:run_all, _degrade} = selection, _routable?), do: {selection, 0}
+
+  def route({:selective, outcomes}, routable?) do
+    routed = Map.new(outcomes, fn {id, outcome} -> {id, route_outcome(outcome, routable?)} end)
+    widened = Enum.count(outcomes, fn {id, outcome} -> widened?(outcome, routed[id]) end)
+    {{:selective, routed}, widened}
+  end
+
+  # A staged selection runs the whole suite either way: losing its first stage widens nothing.
+  defp widened?({:staged, _first, _broad}, _routed), do: false
+  defp widened?(outcome, routed), do: routed != outcome
+
+  defp route_outcome({:files, files} = outcome, routable?),
+    do: if(Enum.all?(files, routable?), do: outcome, else: :suite)
+
+  defp route_outcome({:tests, files, _names} = outcome, routable?),
+    do: if(Enum.all?(files, routable?), do: outcome, else: :suite)
+
+  defp route_outcome({:staged, {:files, files}, broad} = outcome, routable?),
+    do: if(Enum.all?(files, routable?), do: outcome, else: broad)
+
+  defp route_outcome(outcome, _routable?), do: outcome
 
   # Run the probe, retrying a failed attempt while attempts remain; `:ok` on a green
   # run, else `{:error, degrade}` naming why (`t:degrade/0`). A cap overrun

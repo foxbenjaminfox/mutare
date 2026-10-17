@@ -46,6 +46,7 @@ defmodule Mutare.Report.Live do
             run_config: nil,
             broad_ids: MapSet.new(),
             app_scoped?: false,
+            unscoped_ids: MapSet.new(),
             current: nil,
             spinner: 0,
             drawn: 0,
@@ -232,12 +233,13 @@ defmodule Mutare.Report.Live do
   # to run the whole suite — leaves a line in **every** mode (`Lines.coverage_notes/2`): a
   # whole-suite run takes many times its neighbours', and unexplained it reads as a hang.
   # The `✓` breakdown stays verbose. The broad ids are kept so the activity line can mark
-  # each such mutant in flight.
+  # each such mutant in flight, and the umbrella's scoping so the mark says which suite.
   def handle_cast({:phase, {:coverage_done, summary}}, state) do
     state = %{
       state
       | broad_ids: Map.get(summary, :broad_ids, MapSet.new()),
-        app_scoped?: Map.get(summary, :app_scoped?, false)
+        app_scoped?: Map.get(summary, :app_scoped?, false),
+        unscoped_ids: Map.get(summary, :unscoped_ids, MapSet.new())
     }
 
     {:noreply, Enum.reduce(Lines.coverage_notes(summary, state.verbose), state, &note(&2, &1))}

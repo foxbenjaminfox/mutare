@@ -23,8 +23,11 @@ defmodule Mutare.Project do
 
   Detection is **static** — Mutare runs outside the target's Mix, so the layout is
   read from the filesystem (an `apps/` dir plus an `apps_path:` in the root
-  `mix.exs`) rather than from `Mix.Project`.
+  `mix.exs`) rather than from `Mix.Project`. Mix later supplies the test paths
+  (`Mutare.Project.TestLayout`) and the declared dependency graph used for umbrella narrowing.
   """
+
+  alias Mutare.Project.TestLayout
 
   @type app :: %{app: atom() | nil, dir: String.t()}
   @type t :: %__MODULE__{
@@ -64,52 +67,124 @@ defmodule Mutare.Project do
   end
 
   @doc """
-  Per mutate-scope app, the root-relative `test/` dirs a broad (whole-suite) run
+  Per mutate-scope app, the root-relative test dirs (`layout`'s paths) a broad (whole-suite) run
   may be narrowed to: the app itself plus every app that (transitively) depends on
   it. A mutant in app A can only be killed by a test that executes A's code, and a
   sibling executes A's code only through a declared dependency — so this set is a
   safe superset of A's possible killers; narrowing below it would risk a false
   survivor, so we never do.
 
-  `forward` is the **declared** inter-app graph, `%{app => [apps it depends on]}`,
-  as `Mutare.Runner.AppGraph.read/2` reads it from Mix (nodes and deps outside the
+  The graph is the **declared** inter-app graph, `%{app => [apps it depends on]}`,
+  as `Mutare.Project.MixEval` reads it from Mix (nodes and deps outside the
   umbrella are ignored). Declared, not runtime: a `runtime: false` sibling dep is
   absent from the compiled `.app`'s `applications` yet fully callable from the
   dependent's tests. Only dirs that actually exist under `sandbox` are returned.
-  Returns `%{}` (⇒ no narrowing, run the whole umbrella) for a single app, or when
-  `forward` lacks an umbrella app — a missing node would hide that app's
-  dependents, so degrade safe rather than narrow on doubt.
+  Returns `%{}` for a single app, an unavailable or incomplete graph, or an umbrella
+  with a test path that cannot be passed to Mix as an argument for the app that owns
+  it. In each case broad runs cover the whole suite.
+
+  An app whose set holds one in `unnarrowable` gets no entry, so its broad runs cover the
+  whole suite too. Those are the app directories whose suites, as the probe saw them, a
+  narrowed run, handing each directory relative to its app, could not reproduce
+  (`t:Mutare.Coverage.unnarrowable/0` lists why). Such an app
+  costs only the sets it is in: from the root, Mix runs nothing in an app it is handed no
+  path of, so a set without the app never asks it to reproduce its suite.
   """
-  @spec app_test_scopes(t(), Path.t(), %{atom() => [atom()]}) :: %{atom() => [String.t()]}
-  def app_test_scopes(project, sandbox, forward)
+  @spec app_test_scopes(
+          t(),
+          TestLayout.t(),
+          MapSet.t(String.t()),
+          {:ok, Mutare.Project.MixEval.forward()} | :error,
+          Path.t()
+        ) ::
+          %{atom() => [String.t()]}
+  def app_test_scopes(project, layout, unnarrowable, graph, sandbox)
 
   def app_test_scopes(
         %__MODULE__{umbrella?: true, apps: apps, mutate_scope: scope},
-        sandbox,
-        forward
+        %TestLayout{paths: test_paths},
+        unnarrowable,
+        {:ok, forward},
+        sandbox
       ) do
     names = MapSet.new(apps, & &1.app)
     dir_of = Map.new(apps, fn %{app: app, dir: dir} -> {app, dir} end)
 
-    if Enum.all?(names, &Map.has_key?(forward, &1)) do
+    if Enum.all?(names, &Map.has_key?(forward, &1)) and
+         Enum.all?(apps, &addressable_test_paths?(&1.dir, test_paths)) do
       reverse = invert(forward, names)
 
-      Map.new(scope, fn %{app: app} ->
-        dirs =
-          reverse
-          |> closure(app)
-          |> Enum.map(&Path.join(dir_of[&1], "test"))
-          |> Enum.filter(&File.dir?(Path.join(sandbox, &1)))
-          |> Enum.sort()
-
-        {app, dirs}
-      end)
+      for %{app: app} <- scope,
+          app_dirs = Enum.map(closure(reverse, app), &dir_of[&1]),
+          MapSet.disjoint?(MapSet.new(app_dirs), unnarrowable),
+          paths = Enum.flat_map(app_dirs, &Map.fetch!(test_paths, &1)),
+          dirs = Enum.filter(paths, &File.dir?(Path.join(sandbox, &1))),
+          dirs != [],
+          into: %{} do
+        {app, dirs |> Enum.uniq() |> Enum.sort()}
+      end
     else
       %{}
     end
   end
 
-  def app_test_scopes(_project, _sandbox, _forward), do: %{}
+  def app_test_scopes(_project, _layout, _unnarrowable, _graph, _sandbox), do: %{}
+
+  @doc """
+  Whether `mix test <file>` at the root runs `file`, a root-relative test file, as the
+  probe ran it. `ran_by` maps each test file the probe ran to the directories of the apps
+  whose suites ran it (`t:Mutare.Runner.CoverageProbe.tests_ran/0`).
+
+  Mix reads a positive line number after a `:` as a filter, even after `--`, so a path
+  it would read that way is unroutable (`spec:2:cases/a_test.exs` runs `spec`, line 2).
+  Otherwise any file is routable in a single app.
+
+  In an umbrella, Mix hands a file under `apps/<app>/` to that app alone, and every other
+  argument to each app verbatim, read from the app's own directory, where a root-relative
+  path names nothing. An app that finds nothing it was given prints a note and passes, so
+  a selection naming such a file would run no test and report a survivor. The probe must
+  also have run the file under that one app: its coverage keys a file by its path, not by
+  the app that ran it, so a file two apps ran may have covered the mutant under the other.
+  The probe's record decides rather than the test layout, which reads an app's
+  `test_paths:` without the config Mix gives it. `Mutare.Runner` widens the selections
+  naming any other file to the whole suite (`Mutare.Runner.CoverageProbe.route/2`).
+  """
+  @spec test_file_routable?(t(), %{Path.t() => [Path.t()]}, Path.t()) :: boolean()
+  def test_file_routable?(%__MODULE__{umbrella?: false}, _ran_by, file),
+    do: literal_test_path?(file)
+
+  def test_file_routable?(%__MODULE__{umbrella?: true}, ran_by, file) do
+    case Map.get(ran_by, file, []) do
+      [dir] -> routed_to?(file, dir)
+      _none_or_shared -> false
+    end
+  end
+
+  # Mix routes `apps/<app>/...` to a child and strips the prefix (`Mix.Tasks.Test.run/1`).
+  # Its String.trim_leading/2 strips *every* leading copy, so a path starting
+  # apps/core/apps/core/ would run a different file or directory.
+  defp addressable_test_paths?(dir, test_paths) do
+    case Map.fetch(test_paths, dir) do
+      {:ok, paths} -> Enum.all?(paths, &routed_to?(&1, dir))
+      :error -> false
+    end
+  end
+
+  defp routed_to?(path, dir) do
+    prefix = dir <> "/"
+
+    String.starts_with?(path, prefix) and
+      String.trim_leading(path, prefix) == Path.relative_to(path, dir) and
+      literal_test_path?(path)
+  end
+
+  # ExUnit.Filters.parse_paths/1 starts filtering at the first colon component
+  # that parses as a positive integer. Calling it on the rejected paths would
+  # also print warnings about any non-numeric components after that number.
+  defp literal_test_path?(path) do
+    [_filename | parts] = String.split(path, ":")
+    not Enum.any?(parts, &match?({n, ""} when n > 0, Integer.parse(&1)))
+  end
 
   # --- internals -----------------------------------------------------------
 
@@ -277,4 +352,16 @@ defmodule Mutare.Project do
       _ -> false
     end
   end
+end
+
+defmodule Mutare.Project.TestPathsError do
+  @moduledoc """
+  Raised when a project's test paths cannot be read or used
+  (`Mutare.Project.TestLayout`): the `mix eval` that reads them (`Mutare.Project.MixEval`)
+  failed or reported nothing, a path leaves the project, an umbrella was given a
+  `:test_paths` list, or the sandbox cannot place a helper in one (`Mutare.Sandbox`).
+  Without them no test helper can be wrapped, so the run stops. A failed eval's message
+  carries Mix's output.
+  """
+  defexception [:message]
 end

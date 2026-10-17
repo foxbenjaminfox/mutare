@@ -143,19 +143,71 @@ defmodule Mutare.Sandbox.Command.OutputTest do
                 (stdlib) io.erl:98: :io.put_chars(:standard_error, [...])">>]]}]})
     """
 
-    test "suite_compile_error?/2 matches only a .exs under one of the test paths" do
-      assert Output.suite_compile_error?(@test_compile_error, ["test"])
-      refute Output.suite_compile_error?(@test_compile_error, ["spec"])
-      assert Output.suite_compile_error?(banner("spec/unit/x_test.exs"), ["test", "spec"])
-      assert Output.suite_compile_error?(banner("spec/unit/x_test.exs"), ["spec/unit"])
-      refute Output.suite_compile_error?(banner("specs/x_test.exs"), ["spec"])
-      assert Output.suite_compile_error?(banner("x_test.exs"), ["."])
+    test "suite_compile_error?/3 matches only a .exs under one of the test paths" do
+      single = fn paths -> %{"." => paths} end
+
+      assert Output.suite_compile_error?(@test_compile_error, single.(["test"]))
+      refute Output.suite_compile_error?(@test_compile_error, single.(["spec"]))
+
+      assert Output.suite_compile_error?(
+               banner("spec/unit/x_test.exs"),
+               single.(["test", "spec"])
+             )
+
+      assert Output.suite_compile_error?(banner("spec/unit/x_test.exs"), single.(["spec/unit"]))
+      refute Output.suite_compile_error?(banner("specs/x_test.exs"), single.(["spec"]))
+      assert Output.suite_compile_error?(banner("x_test.exs"), single.(["."]))
 
       # no banner, a lib .ex, or a .exs outside the test paths: not a suite compile error
-      refute Output.suite_compile_error?("1) test foo (MyTest)\n   Assertion failed", ["test"])
-      refute Output.suite_compile_error?(banner("lib/foo.ex"), ["test"])
-      refute Output.suite_compile_error?(banner("priv/seeds.exs"), ["test"])
-      refute Output.suite_compile_error?(banner("priv/test/seeds.exs"), ["test"])
+      refute Output.suite_compile_error?(
+               "1) test foo (MyTest)\n   Assertion failed",
+               single.(["test"])
+             )
+
+      refute Output.suite_compile_error?(banner("lib/foo.ex"), single.(["test"]))
+      refute Output.suite_compile_error?(banner("priv/seeds.exs"), single.(["test"]))
+      refute Output.suite_compile_error?(banner("priv/test/seeds.exs"), single.(["test"]))
+    end
+
+    test "suite_compile_error?/3 reads a relative script from the app that emitted the banner" do
+      # Mix names the script relative to the app whose suite runs; the paths are the project's.
+      umbrella = %{
+        "apps/core" => ["apps/core/spec"],
+        "apps/web" => ["apps/web/test", "apps/shared/test"]
+      }
+
+      spec = banner("spec/x_test.exs")
+      assert Output.suite_compile_error?("==> web\n==> core\n" <> spec, umbrella)
+      refute Output.suite_compile_error?("==> core\n==> web\n" <> spec, umbrella)
+      refute Output.suite_compile_error?(spec <> "\n==> core", umbrella)
+      refute Output.suite_compile_error?("==> dependency\n" <> spec, umbrella)
+
+      assert Output.suite_compile_error?("==> web\r\n" <> banner("test/x_test.exs"), umbrella)
+
+      assert Output.suite_compile_error?(
+               "==> web\n" <> banner("../shared/test/x_test.exs"),
+               umbrella
+             )
+
+      shared_layout = Map.put(umbrella, "apps/web", ["apps/web/spec"])
+      assert Output.suite_compile_error?(spec, shared_layout)
+      refute Output.suite_compile_error?(banner("lib/x.exs"), umbrella)
+      refute Output.suite_compile_error?(banner("../../x_test.exs"), umbrella)
+    end
+
+    test "suite_compile_error?/3 accepts absolute paths only under the sandbox's test paths" do
+      sandbox = Path.expand("sandbox")
+      paths = %{"apps/core" => ["integration spec"]}
+
+      assert Output.suite_compile_error?(
+               banner(Path.join(sandbox, "integration spec/x_test.exs")),
+               paths,
+               sandbox
+             )
+
+      for file <- ["integration specs/x_test.exs", "../other/integration spec/x_test.exs"] do
+        refute Output.suite_compile_error?(banner(Path.join(sandbox, file)), paths, sandbox)
+      end
     end
 
     defp banner(file), do: "== Compilation error in file #{file} =="

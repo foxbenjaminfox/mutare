@@ -32,7 +32,7 @@ defmodule Mutare.Options do
           within_lines: MapSet.t({String.t(), pos_integer()}) | nil,
           selection_from_flags: boolean(),
           test_selection: :tests | :coverage | :full,
-          test_paths: [String.t()],
+          test_paths: nil | [String.t()] | %{atom() => [String.t()]},
           workers: pos_integer(),
           schedulers: pos_integer() | :all,
           partition_env: String.t() | nil,

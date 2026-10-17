@@ -364,6 +364,7 @@ defmodule Mutare.PartitionCheckRunnerTest do
       options: Options.new([partition_env: @slot_var, harness_retries: 0] ++ opts),
       sandbox: project,
       project_root: project,
+      test_paths: %{"." => ["test"]},
       selection: selection,
       cap: 60_000,
       scopes: %{},

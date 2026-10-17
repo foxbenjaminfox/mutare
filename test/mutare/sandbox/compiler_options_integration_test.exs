@@ -2,6 +2,7 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
   use ExUnit.Case, async: true
 
   alias Mutare.{Sandbox, Schema}
+  alias Mutare.Project.TestLayout
   alias Mutare.Sandbox.{CompilerOptions, Command.Invocation}
 
   @moduletag :runner
@@ -84,7 +85,7 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
         }
       }
 
-      Sandbox.prepare(fixture.project, schema, sandbox: fixture.sandbox)
+      Sandbox.prepare(fixture.project, schema, layout(fixture.project), sandbox: fixture.sandbox)
       compile_and_observe(fixture.sandbox)
       assert File.read!(Path.join(fixture.sandbox, "untouched-compiles")) == "compiled\n"
       assert File.read!(Path.join(fixture.project, manifest_rel)) == original_manifest
@@ -109,7 +110,7 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
       )
 
       changed_sandbox = Path.join(fixture.base, "changed-sandbox")
-      Sandbox.prepare(fixture.project, schema, sandbox: changed_sandbox)
+      Sandbox.prepare(fixture.project, schema, layout(fixture.project), sandbox: changed_sandbox)
       compile_and_observe(changed_sandbox)
 
       assert File.read!(Path.join(changed_sandbox, "untouched-compiles")) ==
@@ -183,7 +184,10 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
     project = Mutare.Project.resolve(fixture.umbrella)
     assert Enum.any?(project.apps, &(&1.dir == "apps/template"))
 
-    Sandbox.prepare(fixture.umbrella, %Schema{}, sandbox: fixture.sandbox, project: project)
+    Sandbox.prepare(fixture.umbrella, %Schema{}, TestLayout.read(project, nil),
+      sandbox: fixture.sandbox,
+      project: project
+    )
 
     rewritten = File.read!(Path.join(fixture.sandbox, "apps/template/mix.exs"))
 
@@ -262,7 +266,7 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
 
     project = Mutare.Project.resolve(fixture.umbrella)
 
-    Sandbox.prepare(fixture.umbrella, %Schema{},
+    Sandbox.prepare(fixture.umbrella, %Schema{}, TestLayout.read(project, nil),
       sandbox: fixture.sandbox,
       project: project
     )
@@ -306,9 +310,11 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
       }
     }
 
-    Sandbox.prepare(fixture.umbrella, schema,
+    project = Mutare.Project.resolve(fixture.umbrella)
+
+    Sandbox.prepare(fixture.umbrella, schema, TestLayout.read(project, nil),
       sandbox: fixture.sandbox,
-      project: Mutare.Project.resolve(fixture.umbrella)
+      project: project
     )
 
     compile_and_observe(fixture.sandbox, "apps/inference_seed_child/compiled-options")
@@ -382,8 +388,11 @@ defmodule Mutare.Sandbox.CompilerOptionsIntegrationTest do
     do: {Path.join(sandbox, Mutare.Coverage.Recorder.dump_file()), sandbox}
 
   defp prepare(fixture) do
-    Sandbox.prepare(fixture.project, %Schema{}, sandbox: fixture.sandbox)
+    Sandbox.prepare(fixture.project, %Schema{}, layout(fixture.project), sandbox: fixture.sandbox)
   end
+
+  # The fixture's test layout, read from Mix as a run reads it.
+  defp layout(root), do: TestLayout.read(Mutare.Project.resolve(root), nil)
 
   defp compile_and_observe(sandbox, observation \\ "compiled-options") do
     {output, status} =

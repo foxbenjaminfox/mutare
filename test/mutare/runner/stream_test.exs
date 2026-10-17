@@ -11,6 +11,7 @@ defmodule Mutare.Runner.StreamTest do
       options: Options.new(kill_runs: 2, confirm_timeouts: true),
       sandbox: "unused",
       project_root: "unused",
+      test_paths: %{"." => ["test"]},
       selection: {:selective, %{}},
       cap: 1000,
       scopes: %{},

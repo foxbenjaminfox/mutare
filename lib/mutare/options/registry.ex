@@ -81,21 +81,39 @@ defmodule Mutare.Options.Registry do
     end
   end
 
-  # Parsed into project-relative form (`./test/` → `test`, duplicates collapsed). An absolute
-  # entry, or one whose `..` climbs above the project, is refused: the sandbox reads each
-  # entry's helper from the project and writes it back into its own tree, so either would
-  # reach outside both. The reading is lexical — symlinks are `Mutare.Sandbox`'s to resolve,
-  # since only it has the root (`Path.safe_relative/1` would follow them from Mutare's cwd).
+  # `nil` (the default) reads every app's test paths from Mix
+  # (`Mutare.Project.TestLayout.read/3`). A list, a single app's override, is parsed into
+  # project-relative form (`./test/` → `test`, duplicates collapsed); an absolute entry, or
+  # one whose `..` climbs above the project, is refused: the sandbox reads each entry's
+  # helper from the project and writes it back into its own tree, so either would reach
+  # outside both. The reading is lexical — symlinks are `Mutare.Sandbox`'s to resolve, since
+  # only it has the root (`Path.safe_relative/1` would follow them from Mutare's cwd).
+  #
+  # A keyword list or map from app to such a list is an umbrella's override, the app named
+  # by its directory under `apps/` (`Mutare.Project`'s name for it, and `--app`'s). Its
+  # entries are relative to that directory, as in the app's `mix.exs`, so only
+  # `TestLayout.read/3`, which knows the directory, can fold them and say whether one
+  # leaves the project (`../shared` from an app need not). Here they are only checked to
+  # be relative path strings.
+  defp validate_test_paths!(nil), do: nil
+
+  defp validate_test_paths!(per_app) when is_map(per_app) and not is_struct(per_app),
+    do: validate_app_test_paths!(Map.to_list(per_app))
+
+  defp validate_test_paths!([{_app, _paths} | _] = per_app),
+    do: validate_app_test_paths!(per_app)
+
   defp validate_test_paths!(test_paths) do
     validate!(
       test_paths,
       fn p -> is_list(p) and p != [] and Enum.all?(p, &is_binary/1) end,
-      ":test_paths must be a non-empty list of path strings"
+      ":test_paths must be nil, a non-empty list of path strings (a single app), or a " <>
+        "keyword list from each app's directory name under apps/ to such a list (an umbrella)"
     )
 
     test_paths
     |> Enum.map(fn path ->
-      lexically_relative(path) ||
+      Mutare.RelativePath.fold(path) ||
         raise ArgumentError,
               ":test_paths entries must be relative paths inside the project, got: " <>
                 inspect(path)
@@ -103,24 +121,32 @@ defmodule Mutare.Options.Registry do
     |> Enum.uniq()
   end
 
-  # `path` with its `.` and `..` components folded away, or `nil` when it is empty, not
-  # relative, or a `..` climbs above where it starts. A path that folds to nothing is `"."`.
-  defp lexically_relative(path) do
-    if path != "" and Path.type(path) == :relative do
-      path
-      |> Path.split()
-      |> Enum.reduce_while([], fn
-        ".", kept -> {:cont, kept}
-        "..", [] -> {:halt, nil}
-        "..", [_ | kept] -> {:cont, kept}
-        part, kept -> {:cont, [part | kept]}
-      end)
-      |> case do
-        nil -> nil
-        [] -> "."
-        kept -> kept |> Enum.reverse() |> Path.join()
-      end
-    end
+  defp validate_app_test_paths!(per_app) do
+    validate!(
+      per_app,
+      fn entries ->
+        entries != [] and
+          Enum.all?(entries, fn
+            {app, paths} when is_atom(app) and is_list(paths) ->
+              Enum.all?(paths, &(is_binary(&1) and &1 != "" and Path.type(&1) == :relative))
+
+            _ ->
+              false
+          end)
+      end,
+      ":test_paths for an umbrella must map each app, named by its directory under " <>
+        "apps/ (an atom), to a list of path strings relative to that directory"
+    )
+
+    names = Keyword.keys(per_app)
+
+    validate!(
+      names,
+      &(&1 == Enum.uniq(&1)),
+      ":test_paths names an app more than once"
+    )
+
+    Map.new(per_app)
   end
 
   defp validate_exclude!(value),
@@ -765,6 +791,15 @@ defmodule Mutare.Options.Registry do
   defp show_sandbox(nil, _options), do: "(throwaway temp dir)"
   defp show_sandbox(path, _options), do: path
 
+  defp show_test_paths(nil), do: "read from Mix"
+  defp show_test_paths(paths) when is_list(paths), do: Enum.join(paths, ", ")
+
+  defp show_test_paths(per_app) when is_map(per_app) do
+    per_app
+    |> Enum.sort()
+    |> Enum.map_join("; ", fn {app, paths} -> "#{app}: #{Enum.join(paths, ", ")}" end)
+  end
+
   defp show_partition_env(nil), do: "(off)"
   defp show_partition_env(name), do: name
 
@@ -853,7 +888,12 @@ defmodule Mutare.Options.Registry do
         validate: &validate_selection_from_flags!/1
       ),
       spec(key: :test_selection, default: :tests, validate: &validate_test_selection!/1),
-      spec(key: :test_paths, default: ["test"], validate: &validate_test_paths!/1),
+      spec(
+        key: :test_paths,
+        default: nil,
+        show: &show_test_paths/1,
+        validate: &validate_test_paths!/1
+      ),
       spec(key: :workers, default: nil, cli: :integer, validate: &validate_workers!/1),
       spec(
         key: :schedulers,

@@ -125,9 +125,40 @@ suppressing the mutant.
 ## Slow runs
 
 - **Every mutant runs the whole suite, and the probe reports `coverage probe left no
-  dump`.** Most often the project sets `test_paths:` in its `mix.exs`, so `mix test` never
-  loads the `test/test_helper.exs` Mutare wrapped and the probe records nothing. Set the
-  same directories as `test_paths:` in `.mutare.exs`.
+  dump`.** No test helper Mutare wrapped ran to its end, so the probe recorded nothing.
+  Mutare reads the test directories from `mix.exs`, so the usual cause is a `test_paths:`
+  list in `.mutare.exs` that names none `mix test` loads: drop the list, or correct it. A
+  test helper that halts the VM before its last line does the same, and so does a
+  `mix.exs` whose `test_paths:` Mutare cannot follow into its copy of the project: one
+  chosen from application config in an umbrella, or a fixed absolute path (build it with
+  `Path.expand("…", __DIR__)` instead). A `test` alias that writes the suite, helper
+  included, before `mix test` runs does it too; keep that helper in the project.
+- **Every mutant runs the whole suite, and the probe reports that it `ran <file> before
+  any test helper Mutare wrapped`.** A helper or a whole suite ran before recording
+  began. Check that `test_paths:` includes every directory Mix uses in the sandbox,
+  where `.git` is absent. An umbrella app may also choose its paths from application
+  config, which Mutare does not load when it reads them. Choose the paths independently
+  of config or name them in `.mutare.exs` with `test_paths: ["test", "spec"]` for a
+  single app or `test_paths: [my_app: ["test", "spec"]]` for an umbrella.
+- **Whole-suite runs are not narrowed, and the probe reports that it ran a file `in the
+  suite of <app>, but Mutare read it as a test of <other app>`.** Mutare read one app's
+  `test_paths:` differently from `mix test`, again usually through application config, so
+  it cannot trust its own map of where each app's tests are. The mutants those tests cover
+  run the whole umbrella; the same two fixes apply.
+- **A warning says whole-suite runs that take in `<app>` run the whole umbrella.** A run
+  narrowed to that app's test directories could load other files than its suite did, so
+  the mutants of that app, and of the apps it depends on, keep the whole umbrella where
+  they need a whole-suite run. The warning names the cause and its fix: a function in
+  `test_load_filters:` (write it as a regex or a file name), `test_paths:` not spelled
+  relative to the app, or a `test` alias that runs only part of the app's suite.
+- **Mutants run the whole suite because `mix test` cannot run their covering test files
+  by path** (a `↺` line says so). Usually the tests sit outside their umbrella app:
+  `mix test` from the umbrella root cannot run a test file by path unless it is under
+  `apps/<app>/`, so a shared test directory such as `test_paths: ["../../integration"]`
+  costs per-mutant selection, and moving those tests under the app restores it. Avoid
+  repeating the app prefix as in `apps/core/apps/core/spec/`, since Mix strips both
+  copies. A path has the same cost anywhere if Mix parses a colon-separated part as a
+  positive line number.
 - **Whole-suite fallbacks.** A mutant whose code runs in a process no test can be
   traced to runs the whole suite, after the tests that do cover it when they are few
   (a quarter of the suite's files at most): a kill there settles it. After the

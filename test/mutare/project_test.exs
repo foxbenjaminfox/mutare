@@ -2,6 +2,7 @@ defmodule Mutare.ProjectTest do
   use ExUnit.Case, async: true
 
   alias Mutare.Project
+  alias Mutare.Project.TestLayout
   alias Mutare.Test.Umbrella
 
   defp demo_umbrella do
@@ -164,7 +165,7 @@ defmodule Mutare.ProjectTest do
     end
   end
 
-  describe "app_test_scopes/3 — narrowing by the declared dependency graph" do
+  describe "app_test_scopes/5 — narrowing by the declared dependency graph" do
     # core <- web (web depends on core); solo is independent.
     @graph %{core: [], web: [:core], solo: []}
 
@@ -175,16 +176,24 @@ defmodule Mutare.ProjectTest do
       sandbox
     end
 
+    @apps for a <- [:core, :web, :solo], do: %{app: a, dir: "apps/#{a}"}
+
     defp project(scope) do
-      apps = for a <- [:core, :web, :solo], do: %{app: a, dir: "apps/#{a}"}
       mutate = for a <- scope, do: %{app: a, dir: "apps/#{a}"}
-      %Project{umbrella?: true, copy_root: "u", apps: apps, mutate_scope: mutate}
+      %Project{umbrella?: true, copy_root: "u", apps: @apps, mutate_scope: mutate}
+    end
+
+    # Each app's tests in its `test/`, but where `paths` says otherwise.
+    defp layout(paths \\ %{}) do
+      default = Map.new(@apps, &{&1.dir, [Path.join(&1.dir, "test")]})
+      %TestLayout{paths: Map.merge(default, paths)}
     end
 
     test "scopes a mutant to its owning app plus its dependents" do
       sandbox = scoped_sandbox([:core, :web, :solo])
 
-      scopes = Project.app_test_scopes(project([:core]), sandbox, @graph)
+      scopes =
+        Project.app_test_scopes(project([:core]), layout(), MapSet.new(), {:ok, @graph}, sandbox)
 
       # web depends on core, so it can kill a core mutant; solo cannot and is excluded.
       assert scopes == %{core: ["apps/core/test", "apps/web/test"]}
@@ -195,14 +204,22 @@ defmodule Mutare.ProjectTest do
       # core <- web <- solo: solo reaches core's code through web.
       graph = %{core: [], web: [:core], solo: [:web]}
 
-      assert Project.app_test_scopes(project([:core]), sandbox, graph) ==
+      assert Project.app_test_scopes(
+               project([:core]),
+               layout(),
+               MapSet.new(),
+               {:ok, graph},
+               sandbox
+             ) ==
                %{core: ["apps/core/test", "apps/solo/test", "apps/web/test"]}
     end
 
     test "an independent app scopes to itself only" do
       sandbox = scoped_sandbox([:core, :web, :solo])
 
-      scopes = Project.app_test_scopes(project([:solo]), sandbox, @graph)
+      scopes =
+        Project.app_test_scopes(project([:solo]), layout(), MapSet.new(), {:ok, @graph}, sandbox)
+
       assert scopes == %{solo: ["apps/solo/test"]}
     end
 
@@ -210,26 +227,193 @@ defmodule Mutare.ProjectTest do
       sandbox = scoped_sandbox([:core, :web, :solo])
       graph = %{core: [:jason], web: [:core, :plug], solo: [], jason: [], mutare_support: []}
 
-      assert Project.app_test_scopes(project([:core]), sandbox, graph) ==
+      assert Project.app_test_scopes(
+               project([:core]),
+               layout(),
+               MapSet.new(),
+               {:ok, graph},
+               sandbox
+             ) ==
                %{core: ["apps/core/test", "apps/web/test"]}
     end
 
     test "an app without a test dir contributes no path" do
       sandbox = scoped_sandbox([:core, :solo])
 
-      assert Project.app_test_scopes(project([:core]), sandbox, @graph) ==
+      assert Project.app_test_scopes(
+               project([:core]),
+               layout(),
+               MapSet.new(),
+               {:ok, @graph},
+               sandbox
+             ) ==
                %{core: ["apps/core/test"]}
+    end
+
+    test "follows each app's custom test paths within the app" do
+      sandbox = scoped_sandbox([:core, :solo])
+      File.mkdir_p!(Path.join(sandbox, "apps/web/spec:unit"))
+      paths = %{"apps/web" => ["apps/web/spec:unit", "apps/web/absent"]}
+
+      assert Project.app_test_scopes(
+               project([:core]),
+               layout(paths),
+               MapSet.new(),
+               {:ok, @graph},
+               sandbox
+             ) ==
+               %{core: ["apps/core/test", "apps/web/spec:unit"]}
+    end
+
+    test "an unaddressable path disables narrowing for the umbrella" do
+      sandbox = scoped_sandbox([:core, :web, :solo])
+
+      for path <- [
+            "apps/web",
+            "integration/web",
+            "apps/core/test",
+            "apps/web/spec:42",
+            "apps/web/apps/web/spec"
+          ] do
+        paths = %{"apps/web" => ["apps/web/test", path]}
+
+        assert Project.app_test_scopes(
+                 project([:core, :web, :solo]),
+                 layout(paths),
+                 MapSet.new(),
+                 {:ok, @graph},
+                 sandbox
+               ) == %{}
+      end
+    end
+
+    test "an app the probe saw unnarrowable stops the narrowing of each set it is in" do
+      sandbox = scoped_sandbox([:core, :web, :solo])
+      all = project([:core, :web, :solo])
+      scopes = &Project.app_test_scopes(all, layout(), MapSet.new(&1), {:ok, @graph}, sandbox)
+
+      # Mix runs nothing in an app it is handed no path of, so solo's suite never has to be
+      # reproduced by a run narrowed to core or to web.
+      assert scopes.(["apps/solo"]) == %{
+               core: ["apps/core/test", "apps/web/test"],
+               web: ["apps/web/test"]
+             }
+
+      # web is among core's dependents, so a run narrowed to core would hand web its directory.
+      assert scopes.(["apps/web"]) == %{solo: ["apps/solo/test"]}
+      assert scopes.(["apps/core"]) == %{web: ["apps/web/test"], solo: ["apps/solo/test"]}
+      assert scopes.(["apps/core", "apps/web", "apps/solo"]) == %{}
     end
 
     test "degrades to no narrowing (%{}) when the graph lacks an umbrella app" do
       sandbox = scoped_sandbox([:core, :web, :solo])
 
       # web's node is missing: its dependents are unknown, so nothing may be narrowed.
-      assert Project.app_test_scopes(project([:core]), sandbox, %{core: [], solo: []}) == %{}
+      partial = {:ok, %{core: [], solo: []}}
+
+      assert Project.app_test_scopes(project([:core]), layout(), MapSet.new(), partial, sandbox) ==
+               %{}
+    end
+
+    test "degrades to no narrowing when Mix could not report the graph" do
+      sandbox = scoped_sandbox([:core, :web, :solo])
+
+      assert Project.app_test_scopes(project([:core]), layout(), MapSet.new(), :error, sandbox) ==
+               %{}
     end
 
     test "a single (non-umbrella) project has no scopes" do
-      assert Project.app_test_scopes(%Project{umbrella?: false}, "x", %{}) == %{}
+      single = %TestLayout{paths: %{"." => ["test"]}}
+
+      assert Project.app_test_scopes(
+               %Project{umbrella?: false},
+               single,
+               MapSet.new(),
+               :error,
+               "x"
+             ) == %{}
+    end
+  end
+
+  describe "test_file_routable?/3 — whether mix test at the root runs a file as the probe did" do
+    @apps for a <- [:core, :web], do: %{app: a, dir: "apps/#{a}"}
+    @umbrella %Project{umbrella?: true, copy_root: "u", apps: @apps, mutate_scope: @apps}
+
+    # `ran_by`: the app directories whose suites the probe saw run each file.
+    defp routable?(ran_by, file), do: Project.test_file_routable?(@umbrella, ran_by, file)
+
+    test "a file under the one app that ran it is routed to that app" do
+      assert routable?(
+               %{"apps/core/test/core_test.exs" => ["apps/core"]},
+               "apps/core/test/core_test.exs"
+             )
+
+      assert routable?(
+               %{"apps/web/spec/unit/web_test.exs" => ["apps/web"]},
+               "apps/web/spec/unit/web_test.exs"
+             )
+
+      # An app root that is its own test path: the file is under the app, unlike the directory.
+      assert routable?(%{"apps/core/core_test.exs" => ["apps/core"]}, "apps/core/core_test.exs")
+    end
+
+    test "a file outside the app that ran it, or under another app's directory, is not" do
+      refute routable?(
+               %{"integration spec/core_test.exs" => ["apps/core"]},
+               "integration spec/core_test.exs"
+             )
+
+      # web's test path inside core: Mix would hand it to core, which never ran it.
+      refute routable?(
+               %{"apps/core/web_spec/web_test.exs" => ["apps/web"]},
+               "apps/core/web_spec/web_test.exs"
+             )
+    end
+
+    test "a file two apps ran is not, since the probe may have seen it cover a mutant as the other" do
+      refute routable?(
+               %{"apps/web/spec/web_test.exs" => ["apps/core", "apps/web"]},
+               "apps/web/spec/web_test.exs"
+             )
+    end
+
+    test "a file the probe recorded no app running is not" do
+      refute routable?(%{"apps/core/test/a_test.exs" => []}, "apps/core/test/a_test.exs")
+      refute routable?(%{}, "apps/core/test/a_test.exs")
+    end
+
+    test "Mix must strip exactly one app prefix" do
+      for {relative, expected} <- [
+            {"apps/core/spec/c_test.exs", false},
+            {"apps/core/apps/core/spec/c_test.exs", false},
+            {"apps/core_extra/spec/c_test.exs", true},
+            {"spec/apps/core/c_test.exs", true}
+          ] do
+        file = Path.join("apps/core", relative)
+        assert routable?(%{file => ["apps/core"]}, file) == expected
+      end
+    end
+
+    test "only a colon component Mix parses as a line filter makes a path unroutable" do
+      single = %Project{umbrella?: false}
+
+      for {path, literal?} <- [
+            {"test/mail:delivery_test.exs", true},
+            {"test/a:1_test.exs", true},
+            {"spec:0:cases/a_test.exs", true},
+            {"spec:2:cases/a_test.exs", false},
+            {"test/a_test.exs:+2", false}
+          ] do
+        assert Project.test_file_routable?(single, %{}, path) == literal?
+        file = Path.join("apps/core", path)
+        assert routable?(%{file => ["apps/core"]}, file) == literal?
+      end
+    end
+
+    test "any other file is routable in a single app" do
+      single = %Project{umbrella?: false}
+      assert Project.test_file_routable?(single, %{}, "spec/x_test.exs")
+      assert Project.test_file_routable?(single, %{}, "/checkout/spec/x_test.exs")
     end
   end
 

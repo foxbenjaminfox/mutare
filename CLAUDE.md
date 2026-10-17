@@ -165,7 +165,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   wiped, or refused untouched (it never touches a non-directory or an unmarked non-empty dir).
   `Mirror` is the kept-mode in-place re-materialisation (byte-aware, symlink-safe,
   mtime-preserving) and the one writer every sandbox file goes through, the ownership marker
-  included. `prepare/3` fires no hooks: it returns what it found out (the app-build seed
+  included. `prepare/4` fires no hooks: it returns what it found out (the app-build seed
   outcome, declined inference wraps) and `Runner.Compile` narrates it. `Command` is the
   **decoding side of the exit-code contract**: it runs a mutant `mix test` and reads exit code +
   output into a typed outcome
@@ -176,15 +176,18 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   `Command.Exit`, which the watcher ASTs in `Command.Invocation` also read. `Invocation.environment/2`
   is the one env builder every sandbox `mix` goes through (named run options, no raw env passthrough),
   and `reserved_env_names/0` is *derived* from it.
-- **`Mutare.Runner`** (+ `Compile`, `Baseline`, `CoverageProbe`, `AppGraph`, `Stream`, `MutantRun`,
+- **`Mutare.Runner`** (+ `Compile`, `Baseline`, `CoverageProbe`, `Stream`, `MutantRun`,
   `StageCheck`, `OutcomePolicy`, `Partitions`, `PartitionCheck`, `RunCtx`) — the orchestrator, now thin: it sequences the phases and owns sandbox
   lifecycle + the run-level harness-error abort guard, delegating the heavy concerns to submodules.
   `Compile` is the one compile + poison-recovery loop, whose every round `Compile.Recovery` decides
   as a pure function (abort, or a plan of what to drop); `Baseline` checks the suite is green;
-  `CoverageProbe` builds test selection; `AppGraph` asks Mix (one `mix eval`) for an umbrella's
-  **declared** inter-app graph, which `Project.app_test_scopes/3` turns into the per-app narrowing of
-  broad runs — the compiled `.app` lists omit `runtime: false` siblings, NOTES "Umbrella narrowing must
-  follow the declared graph"; `Stream` streams `:workers` mutants concurrently with the
+  `CoverageProbe` builds test selection; `Project.app_test_scopes/5` turns an umbrella's
+  **declared** inter-app graph into the per-app narrowing of broad runs — the compiled `.app` lists
+  omit `runtime: false` siblings, NOTES "Umbrella narrowing must follow the declared graph". The
+  graph comes from `Project.MixEval` in the configured sandbox when the selection has broad
+  umbrella runs. The runner reads `Project.TestLayout` from the original project once there
+  are sites and passes the paths to the sandbox, the narrowing and the decoder —
+  NOTES "Test paths are read from Mix"; `Stream` streams `:workers` mutants concurrently with the
   early-stop caps (`:max_survivors`/`:time_budget`) and the `:confirm_timeouts` sequential re-run;
   `MutantRun` runs one mutant with the retry policy (`:harness_retries`, the dedicated
   `:boot_failure` budget, the never-retried `:sigkilled` OOM-kill case + `:max_heap_mb` containment,
@@ -265,7 +268,7 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   `Mutare.Sandbox.Command.Invocation` and their exit codes in `Mutare.Sandbox.Command.Exit`; the
   coverage contract (`MUTARE_COVERAGE`, immutable probe mode, recording readiness, the ETS tables, `:mutare_cov`, the dump
   file) in `Mutare.Coverage.Recorder`. The failure witness (`MUTARE_FAILURE_WITNESS`, the formatter and
-  after-suite callback the test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/5` reads
+  after-suite callback the test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/6` reads
   it to refine a harness error into a kill — NOTES "A test that failed before the run
   crashed is a kill" — a clean exit in which no test ran into `:no_test_ran`, and one that, by the witness's census of the
   test modules the run started and the tests whose bodies ran, left out a module of a selected file or a selected test into `:selection_unrun`. Probe and witness are joined on module and test name alone, never on a path (NOTES "What a run ran is its census, not its arguments"). A `:tests` selection's names reach the run the same way, as a file

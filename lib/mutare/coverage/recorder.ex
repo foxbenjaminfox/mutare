@@ -470,13 +470,29 @@ defmodule Mutare.Coverage.Recorder do
   The helper also checks table existence dynamically for direct calls. It also notes
   the modules loaded before the user's helper runs, so `after_suite_ast/0` can tell
   what the helper loaded.
+
+  The `:harness` bootstrap also notes which ExUnit test modules are already loaded and
+  which `test_helper.exs` files Mix has already required. An earlier helper can itself
+  call code under test, even in a single app whose tests have yet to load. In an umbrella
+  it can also signal a whole unrecorded suite whose scripts define no test module.
+  The dump names these files so `Mutare.Coverage.read_dump/2` refuses incomplete
+  coverage. `:fixture` tables are created by Mutare's own tests, while test modules are
+  loaded, so they note nothing.
   """
   @spec tables_ast(:harness | :fixture) :: Macro.t()
   def tables_ast(scope) when scope in [:harness, :fixture] do
     runtime = runtime(scope)
 
     tables =
-      for key <- [:agg_table, :attr_table, :unlabeled_table, :test_table, :wholefile_table],
+      for key <- [
+            :agg_table,
+            :attr_table,
+            :unlabeled_table,
+            :test_table,
+            :wholefile_table,
+            :runs_table,
+            :suites_table
+          ],
           do: Map.fetch!(runtime, key)
 
     quote do
@@ -485,12 +501,29 @@ defmodule Mutare.Coverage.Recorder do
           for table <- unquote(tables) do
             :ets.new(table, [:named_table, :public, :set, write_concurrency: true])
           end
+
+          (unquote_splicing(unrecorded_ast(scope, runtime)))
         end
 
         :persistent_term.put(unquote(runtime.track_key), true)
         :persistent_term.put(unquote(runtime.helper_start_key), :erlang.loaded())
       end
     end
+  end
+
+  # Statements spliced after table creation: none for `:fixture`.
+  defp unrecorded_ast(:fixture, _runtime), do: []
+
+  defp unrecorded_ast(:harness, runtime) do
+    [
+      quote do
+        :persistent_term.put(
+          unquote(runtime.unrecorded_key),
+          {Enum.filter(:erlang.loaded(), &function_exported?(&1, :__ex_unit__, 0)),
+           Code.required_files()}
+        )
+      end
+    ]
   end
 
   @doc """
@@ -548,13 +581,21 @@ defmodule Mutare.Coverage.Recorder do
 
   `ExUnit.after_suite/1` requires ExUnit to be started, so the dump callback is
   registered after the user's helper even though coverage tracking starts before
-  it. The callback hands the helper ExUnit's filter decision under the filters the
-  suite ran with, from which the helper notes the tests the suite excluded
-  (`HelperTemplate.suite_finished/2`): the helper itself is compiled with the target's
-  application, which does not depend on ExUnit. The same point marks what the helper loaded: a case module's script loaded by
+  it. ExUnit retains the callbacks across umbrella apps, so register the callback only
+  once: it is a remote capture (`HelperTemplate.suite_finished/1`), which a later helper
+  finds among ExUnit's callbacks. The helper itself is compiled with the target's
+  application, which does not depend on ExUnit, so the registering helper leaves it a
+  function that answers ExUnit's filter decision under the filters in force when it is
+  asked (`HelperTemplate.decide_with/1`). From that the callback notes the tests the suite
+  excluded (`HelperTemplate.suite_finished/2`). The same point marks what the helper loaded: a case module's script loaded by
   then is no test file of the suite's census. And there the helper's compiler tracer
   starts, before Mix requires the test files, to identify each file Mix hands a compiler
   worker (`HelperTemplate.trace/2`).
+
+  The dump notes which app's suite loaded each test module as each suite ends.
+  The helper also notes the test directories its app's suite uses, as Mix computes
+  them with the config loaded, since an app with no test file runs no suite to
+  note them at its end.
   """
   @spec after_suite_ast() :: Macro.t()
   def after_suite_ast do
@@ -563,6 +604,7 @@ defmodule Mutare.Coverage.Recorder do
 
     quote do
       if :persistent_term.get(unquote(mode_key), false) do
+        unquote(helper).note_suite()
         unquote(helper).helpers_loaded()
 
         Code.put_compiler_option(
@@ -570,12 +612,18 @@ defmodule Mutare.Coverage.Recorder do
           Enum.uniq([unquote(helper) | Code.get_compiler_option(:tracers)])
         )
 
-        ExUnit.after_suite(fn stats ->
-          config = ExUnit.configuration()
-          {include, exclude} = ExUnit.Filters.normalize(config[:include], config[:exclude])
-          decide = &ExUnit.Filters.eval(include, exclude, &1, &2)
-          unquote(helper).suite_finished(stats, decide)
-        end)
+        unless :lists.member(
+                 &unquote(helper).suite_finished/1,
+                 ExUnit.configuration()[:after_suite]
+               ) do
+          unquote(helper).decide_with(fn ->
+            config = ExUnit.configuration()
+            {include, exclude} = ExUnit.Filters.normalize(config[:include], config[:exclude])
+            &ExUnit.Filters.eval(include, exclude, &1, &2)
+          end)
+
+          ExUnit.after_suite(&unquote(helper).suite_finished/1)
+        end
       end
     end
   end

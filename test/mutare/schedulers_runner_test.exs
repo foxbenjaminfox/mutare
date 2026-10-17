@@ -26,6 +26,16 @@ defmodule Mutare.SchedulersRunnerTest do
   test "the probe, any plain baseline and the mutant runs are all trimmed" do
     %{project: project, sandbox: sandbox} =
       Project.build(:schedulers, %{
+        "mix.exs" => """
+        defmodule Schedulers.MixProject do
+          use Mix.Project
+
+          def project do
+            suite? = List.first(System.argv()) == "test" and System.schedulers_online() == #{@trim}
+            [app: :schedulers, version: "0.1.0", test_paths: [if(suite?, do: "test", else: "other")]]
+          end
+        end
+        """,
         "lib/sched.ex" => """
         defmodule Sched do
           # The mutated arithmetic runs only at the mutants' scheduler count: a probe on
@@ -62,6 +72,7 @@ defmodule Mutare.SchedulersRunnerTest do
              )
 
     # `1 + 1`'s mutants are covered and killed; nothing was filed `:no_coverage`.
+    assert Enum.all?(run.results, &(&1.selection == :tests))
     statuses = Enum.map(run.results, & &1.status)
     assert :killed in statuses
     refute :no_coverage in statuses

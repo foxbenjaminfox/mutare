@@ -59,6 +59,7 @@ defmodule Mutare.Runner.PartitionCheckTest do
       options: Options.new([]),
       sandbox: "unused",
       project_root: "unused",
+      test_paths: %{"." => ["test"]},
       selection: {:run_all, nil},
       cap: 1000,
       scopes: %{},

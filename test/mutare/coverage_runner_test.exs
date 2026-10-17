@@ -50,7 +50,7 @@ defmodule Mutare.CoverageRunnerTest do
     assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
     assert File.read!(outside) == "keep"
     assert {:ok, coverage} = Coverage.read_dump(Path.join(sandbox, Recorder.dump_file()))
-    assert coverage.test_files == MapSet.new(["test/calc_test.exs"])
+    assert coverage.loaded_files == MapSet.new(["test/calc_test.exs"])
     assert [%Result{status: :killed, selection: :tests}] = run.results
   end
 
@@ -97,6 +97,149 @@ defmodule Mutare.CoverageRunnerTest do
         end
 
         assert Mutare.Score.score(run.results) == 100.0
+      end
+    end
+
+    test "a project Mix finds no test directory in is refused, with the option to name one" do
+      # Mix would run nothing, no helper could be wrapped, and every mutant would boot
+      # `mix test` for an empty suite. The run stops before the sandbox instead.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:untested_cov, %{
+          "lib/untested.ex" => "defmodule Untested do\n  def f(x), do: x + 1\nend\n"
+        })
+
+      File.rm_rf!(Path.join(project, "test"))
+
+      error =
+        assert_raise Mutare.Project.TestPathsError, fn ->
+          Mutare.run(project, sandbox: sandbox, mutators: [Mutare.Mutators.Arithmetic])
+        end
+
+      assert Exception.message(error) =~ "Mix finds no test directory in the project at"
+
+      assert Exception.message(error) =~
+               ~s|name their directory in .mutare.exs: test_paths: ["test"]|
+
+      refute File.exists?(sandbox)
+
+      # The compile-only preflight needs no suite.
+      assert {:ok, _checked} =
+               Mutare.Runner.check_with_schema(
+                 Mutare.Schema.build(project, mutators: [Mutare.Mutators.Arithmetic]),
+                 project,
+                 sandbox: sandbox
+               )
+
+      # Named, the directory gets a helper, Mix finds it and runs its empty suite under
+      # that helper, and the empty dump files every mutant :no_coverage with no run.
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 mutators: [Mutare.Mutators.Arithmetic],
+                 test_paths: ["test"]
+               )
+
+      assert [_ | _] = run.results
+
+      assert Enum.all?(
+               run.results,
+               &match?(%Result{status: :no_coverage, duration_ms: 0, output: nil}, &1)
+             )
+    end
+
+    test "a suite a test alias writes before mix test runs is run, not skipped" do
+      # Discovery finds no test/, so the project names it. The alias then writes the suite
+      # there, its own helper over the one Mutare wrapped, so the probe records nothing and
+      # every mutant runs the whole suite.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:alias_suite, %{
+          "lib/alias_suite.ex" => "defmodule AliasSuite do\n  def f(x), do: x + 1\nend\n",
+          "mix.exs" => ~S"""
+          defmodule AliasSuite.MixProject do
+            use Mix.Project
+
+            def project,
+              do: [
+                app: :alias_suite,
+                version: "0.1.0",
+                elixir: "~> 1.15",
+                aliases: [test: [&write_suite/1, "test"]]
+              ]
+
+            def application, do: []
+
+            defp write_suite(_args) do
+              File.mkdir_p!("test")
+              File.write!("test/test_helper.exs", "ExUnit.start()\n")
+
+              File.write!(
+                "test/gen_test.exs",
+                "defmodule GenTest do\n  use ExUnit.Case\n  test \"f\", do: assert(AliasSuite.f(1) == 2)\nend\n"
+              )
+            end
+          end
+          """
+        })
+
+      File.rm_rf!(Path.join(project, "test"))
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, run} =
+                 Mutare.run(project,
+                   sandbox: sandbox,
+                   mutators: [Mutare.Mutators.Arithmetic],
+                   test_paths: ["test"]
+                 )
+
+        assert [_ | _] = run.results
+        assert Enum.all?(run.results, &match?(%Result{status: :killed, selection: :suite}, &1))
+      end)
+    end
+
+    test "options a test alias appends after the selected paths still apply" do
+      # The alias excludes the :wip test after whatever arguments Mutare passes. Ending
+      # option parsing before the paths would read `--exclude wip` as two more paths in a
+      # selected run, where the baseline and the probe excluded the test.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:alias_options, %{
+          "lib/alias_options.ex" => "defmodule AliasOptions do\n  def f(x), do: x + 1\nend\n",
+          "test/alias_options_test.exs" => """
+          defmodule AliasOptionsTest do
+            use ExUnit.Case
+            test "covers", do: assert(is_integer(AliasOptions.f(1)))
+
+            @tag :wip
+            test "wip", do: assert(AliasOptions.f(1) == 2)
+          end
+          """,
+          "mix.exs" => ~S"""
+          defmodule AliasOptions.MixProject do
+            use Mix.Project
+
+            def project,
+              do: [
+                app: :alias_options,
+                version: "0.1.0",
+                elixir: "~> 1.15",
+                aliases: [test: &test/1]
+              ]
+
+            def application, do: []
+
+            defp test(args), do: Mix.Task.run("test", args ++ ["--exclude", "wip"])
+          end
+          """
+        })
+
+      for mode <- [:coverage, :tests] do
+        assert {:ok, run} =
+                 Mutare.run(project,
+                   sandbox: sandbox,
+                   mutators: [Mutare.Mutators.Arithmetic],
+                   test_selection: mode
+                 )
+
+        assert [%Result{status: :survived}] = run.results
       end
     end
 
@@ -240,6 +383,40 @@ defmodule Mutare.CoverageRunnerTest do
   end
 
   describe "custom :test_paths (end to end)" do
+    test "a helper required before the first wrapped helper can cover a mutant" do
+      %{project: project, sandbox: sandbox} =
+        Project.build(:early_helper, %{
+          "mix.exs" => """
+          defmodule EarlyHelper.MixProject do
+            use Mix.Project
+            def project do
+              paths = if File.dir?(".git"), do: ["spec"], else: ["test", "spec"]
+              [app: :early_helper, version: "0.1.0", test_paths: paths]
+            end
+          end
+          """,
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/test_helper.exs" => ":persistent_term.put(:sum, Calc.add(2, 3))\n",
+          "spec/test_helper.exs" => "ExUnit.start()\n",
+          "spec/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+            test "sum", do: assert(:persistent_term.get(:sum) == 5)
+          end
+          """
+        })
+
+      File.mkdir!(Path.join(project, ".git"))
+
+      log =
+        capture_log(fn ->
+          assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: @probe)
+          assert [%Result{status: :killed, selection: :suite}] = run.results
+        end)
+
+      assert log =~ "test/test_helper.exs before any test helper Mutare wrapped"
+    end
+
     test "the probe records through every configured test path's helper" do
       %{project: project, sandbox: sandbox} =
         Project.build(:custom_test_paths, %{
@@ -268,23 +445,28 @@ defmodule Mutare.CoverageRunnerTest do
           "integration/test/other_test.exs" => """
           defmodule OtherTest do
             use ExUnit.Case
-            test "unrelated", do: assert(1 == 1)
+            test "one dump per suite" do
+              if System.get_env("MUTARE_COVERAGE") do
+                callbacks = ExUnit.configuration()[:after_suite]
+                finished = &:mutare_cov.suite_finished/1
+                assert Enum.count(callbacks, &(&1 == finished)) == 1
+              end
+            end
           end
           """
         })
 
       File.rm_rf!(Path.join(project, "test"))
 
-      assert {:ok, run} =
-               Mutare.run(project,
-                 sandbox: sandbox,
-                 mutators: @probe,
-                 test_paths: ["spec", "integration/test"]
-               )
+      # Named in the option, or read from the mix.exs (the default).
+      for test_paths <- [["spec", "integration/test"], nil] do
+        assert {:ok, run} =
+                 Mutare.run(project, sandbox: sandbox, mutators: @probe, test_paths: test_paths)
 
-      assert [%Result{status: :survived} = result] = run.results
-      assert result.selection == :tests
-      assert tests_run(result.output) == 1
+        assert [%Result{status: :survived} = result] = run.results
+        assert result.selection == :tests
+        assert tests_run(result.output) == 1
+      end
     end
   end
 

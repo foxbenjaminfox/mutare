@@ -99,18 +99,21 @@ defmodule Mutare.PartitionIntegrationTest do
              Mutare.run(project, sandbox: sandbox, mutators: @probe)
   end
 
-  test "delivers the fixed partition var to the compile phase (config read at compile time)" do
-    # A partitioned config reads the var at config-eval time, which happens during
-    # `mix compile` (under MIX_ENV=test) — *before* the baseline/probe run. With no
-    # default and no var, `mix compile` fails, so the fixed partition must reach the
-    # compile too, not just the baseline/probe. (Its own setup: this fixture needs a
-    # config file the shared `setup` doesn't provide.)
+  test "delivers the fixed partition var to layout discovery and compile" do
     %{project: project, sandbox: sandbox} =
       Project.build(:partition_compile, %{
+        "mix.exs" => """
+        defmodule PartitionCompile.MixProject do
+          use Mix.Project
+
+          def project do
+            if Mix.env() == :test, do: System.fetch_env!("#{@slot_var}")
+            [app: :partition_compile, version: "0.1.0"]
+          end
+        end
+        """,
         "config/config.exs" => """
         import Config
-        # A partitioned Repo reads this at config-eval (compile) time; with no
-        # default it raises, failing `mix compile` before the baseline ever runs.
         _slot = System.fetch_env!("#{@slot_var}")
         """,
         "lib/calc.ex" => """
@@ -129,8 +132,6 @@ defmodule Mutare.PartitionIntegrationTest do
         """
       })
 
-    # With the fix the compile sees the fixed partition (1), config evaluates, and
-    # the run proceeds; without it the compile would fail with :compile_failed.
     assert {:ok, _run} =
              Mutare.run(project,
                sandbox: sandbox,

@@ -148,6 +148,19 @@ defmodule Mutare.Report.LiveTest do
 
       [app, _] = Lines.status_block(%{state | app_scoped?: true}, 1_000)
       assert app =~ " · app + dependents"
+
+      # An umbrella that narrows some apps' runs leaves the others the whole suite.
+      partly = Map.merge(state, %{app_scoped?: true, unscoped_ids: MapSet.new([7])})
+      [whole, _] = Lines.status_block(partly, 1_000)
+      assert whole =~ " · whole suite"
+
+      [scoped, _] =
+        Lines.status_block(%{partly | broad_ids: MapSet.new([7, 8]), current: site(id: 8)}, 1_000)
+
+      assert scoped =~ " · app + dependents"
+
+      [all, _] = Lines.status_block(%{partly | broad_ids: :all}, 1_000)
+      assert all =~ " · whole suite"
     end
 
     test "the in-flight line uses the cheap summary for a deferred (un-rendered) site" do
@@ -300,7 +313,8 @@ defmodule Mutare.Report.LiveTest do
   end
 
   # A `{:coverage_done, …}` payload as `Mutare.Runner` assembles it: the probe summary
-  # (`CoverageProbe.summarize/1`) plus the cap, mode, umbrella scoping, and broad ids.
+  # (`CoverageProbe.summarize/1`) plus the cap, mode, umbrella scoping, the whole-suite runs
+  # `CoverageProbe.route/2` widened, and broad ids.
   defp coverage(overrides) do
     Map.merge(
       %{
@@ -313,7 +327,10 @@ defmodule Mutare.Report.LiveTest do
         degrade: nil,
         cap_ms: 9300,
         mode: :tests,
+        umbrella?: false,
         app_scoped?: false,
+        unscoped_ids: MapSet.new(),
+        unroutable: 0,
         broad_ids: MapSet.new()
       },
       Map.new(overrides)
@@ -417,9 +434,50 @@ defmodule Mutare.Report.LiveTest do
       assert Lines.coverage_notes(coverage(unknown_exclusions: unknown), false) == []
     end
 
+    test "whole-suite runs whose covering tests Mix cannot run by file get a ↺ line of their own" do
+      assert Lines.coverage_notes(coverage(suite: 5, unroutable: 2), false) == [
+               "  ↺ 3 of 131 covered mutants run the whole suite: their line ran in a " <>
+                 "process no test owns (a spawned process, a setup's on_exit, work still " <>
+                 "running after its test), where any test might see its effects",
+               "  ↺ 2 of 131 covered mutants run the whole suite: mix test cannot run their " <>
+                 "covering test files by path as the probe ran them (a path holding a ':', a " <>
+                 "test directory outside its umbrella app, or a file the probe did not see " <>
+                 "run under exactly one app)"
+             ]
+
+      assert [line] = Lines.coverage_notes(coverage(suite: 1, unroutable: 1), false)
+      assert line =~ "1 of 127 covered mutants runs the whole suite: mix test cannot run"
+    end
+
     test "an umbrella's whole-suite run is named as the app's" do
       assert [line] = Lines.coverage_notes(coverage(suite: 2, app_scoped?: true), false)
       assert line =~ "run the whole suite of its app and dependents:"
+    end
+
+    test "an umbrella that narrows only some apps' runs says which suite each mutant gets" do
+      scoped = fn broad, unscoped ->
+        summary =
+          coverage(
+            suite: MapSet.size(broad),
+            app_scoped?: true,
+            broad_ids: broad,
+            unscoped_ids: MapSet.new(unscoped)
+          )
+
+        assert [line] = Lines.coverage_notes(summary, false)
+        line
+      end
+
+      broad = MapSet.new([3, 9])
+
+      # The mutants Mutare could not narrow are other apps': these two are narrowed.
+      assert scoped.(broad, [4]) =~ "run the whole suite of its app and dependents:"
+      # Neither is narrowed, though another app's would be.
+      assert scoped.(broad, [3, 9, 4]) =~ "run the whole suite:"
+
+      assert scoped.(broad, [9]) =~
+               "run the whole suite of its app and dependents, or the whole umbrella's " <>
+                 "where Mutare cannot narrow it:"
     end
 
     test "--full asked for whole-suite runs, so they are no news" do
@@ -457,11 +515,45 @@ defmodule Mutare.Report.LiveTest do
       missing = coverage(run_all?: true, degrade: %{cause: :dump_unreadable, error: :enoent})
       assert [line] = Lines.coverage_notes(missing, false)
       assert line =~ "⚠ coverage probe left no dump"
-      assert line =~ "set the same in .mutare.exs"
+      assert line =~ "does test_paths: in .mutare.exs miss a directory"
+
+      unrecorded =
+        coverage(
+          umbrella?: true,
+          run_all?: true,
+          degrade: %{
+            cause: :unrecorded_tests,
+            files: ["apps/alpha/test/a_test.exs", "apps/alpha/test/b_test.exs"]
+          }
+        )
+
+      assert [line] = Lines.coverage_notes(unrecorded, false)
+
+      assert line =~
+               "⚠ coverage probe ran apps/alpha/test/a_test.exs and 1 more before any test " <>
+                 "helper Mutare wrapped"
+
+      assert line =~ "depend on application config?"
+      assert line =~ ~s|name its test directories in .mutare.exs: test_paths: [my_app: ["test"]]|
+
+      single =
+        coverage(
+          run_all?: true,
+          degrade: %{cause: :unrecorded_tests, files: ["spec/test_helper.exs"]}
+        )
+
+      assert [line] = Lines.coverage_notes(single, false)
+      assert line =~ "spec/test_helper.exs"
+      assert line =~ ~s|test_paths: ["test"]|
+      refute line =~ "application config"
 
       scoped = coverage(run_all?: true, app_scoped?: true, degrade: failed.degrade)
       assert [line] = Lines.coverage_notes(scoped, false)
-      assert line =~ "runs the whole suite of its app and dependents"
+      assert line =~ "runs the whole suite of its app and dependents (no per-mutant"
+
+      partly = Map.merge(scoped, %{broad_ids: :all, unscoped_ids: MapSet.new([2])})
+      assert [line] = Lines.coverage_notes(partly, false)
+      assert line =~ "dependents, or the whole umbrella's where Mutare cannot narrow it (no"
     end
   end
 

@@ -46,7 +46,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   the VM can halt before the file is written. A `failed` file proves a test failed; a
   missing or incomplete one proves nothing about a run that crashed. A halt during a
   write can leave an empty or partial marker, which `take/1` treats as absent evidence.
-  `Mutare.Sandbox.Command.outcome/5` therefore reads a failure only to refine the
+  `Mutare.Sandbox.Command.outcome/6` therefore reads a failure only to refine the
   harness-error bucket into a kill.
 
   A run that exits `0` did not end abnormally: ExUnit stops each formatter, synchronously,

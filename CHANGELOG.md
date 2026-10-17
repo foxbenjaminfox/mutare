@@ -16,16 +16,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CI gate.
 - `Mutare.Run` has `:uncertain_kills`: the report ids of kills that a stage check, a
   partition check or an unconfirmed timeout left in doubt. The results are unchanged.
-- `test_paths:` in `.mutare.exs` names a single app's test directories, matching
-  `test_paths:` in its `mix.exs`. Mutare wraps each one's `test_helper.exs` with the
-  selector and coverage bootstrap, so a project whose tests live outside `test/` gets
-  coverage-based test selection instead of running the whole suite for every mutant. A
-  mutation that breaks the compile of a test script under one of these directories counts
-  as a kill, as it does under `test/`. Each entry must stay inside the project, symlinks
-  included, and inside what the sandbox copies: one that lies in, or is linked through, a
-  directory the sandbox leaves out (`_build`, a tagged cache, a linked worktree) is
-  refused. An umbrella refuses the option. It defaults to `["test"]`, the previous
-  behaviour.
+- Mutare finds tests that live outside `test/`. It reads each app's `test_paths:` from its
+  `mix.exs` with one `mix eval`. A project can name its directories in `.mutare.exs`
+  instead, for a `mix.exs` Mutare cannot evaluate or misreads: a single app with a list
+  (`test_paths: ["test", "spec"]`), an umbrella with a list per app, keyed by the name of
+  the app's directory under `apps/` and each relative to that directory
+  (`test_paths: [web: ["spec"]]`; an app left out gets Mix's default, `test/` when it has
+  one). Mutare then does not ask Mix, and the errors and warnings that come of a
+  failed or misread evaluation name the option. Mutare wraps the
+  `test_helper.exs` in each of these directories with the selector and coverage bootstrap,
+  so such a project gets coverage-based test selection instead of running the whole suite
+  for every mutant. A mutation that breaks the compile of a test script in one of them
+  counts as a kill, as it does under `test/`. Every test directory must stay inside the
+  project, symlinks included, and inside what the sandbox copies: one that lies in, or
+  is linked through, a directory the sandbox leaves out (`_build`, a tagged cache, a
+  linked worktree) is refused. A `mix.exs` that Mix cannot evaluate, or a test directory
+  Mutare cannot use, stops the run before the sandbox is built, and `--compile-timeout`
+  bounds the evaluation. A project in which Mix finds no test directory at all (no
+  `test_paths:`, no `test/`) also stops there: it has no suite to run a mutant against.
+  One whose `test` alias writes the suite as it runs names the directory in `.mutare.exs`
+  (`test_paths: ["test"]`), as the message says. If a helper or test ran before recording
+  began, Mutare names the file and runs every mutant against the whole suite.
+
+  In an umbrella:
+  - A mutant whose covering tests sit in a test directory outside their app runs the whole
+    suite, since `mix test` cannot run them by path from the root. So does one whose
+    covering tests the probe saw run under an app other than the one whose directory holds
+    them.
+  - Whole-suite runs are narrowed to each app's test directories only once the probe has
+    seen every test file run by an app whose directories hold it, and every app's suite
+    use the directories Mutare read. Otherwise they cover the whole umbrella. An app whose
+    suite a narrowed run could not reproduce (it left out a file its directories hold,
+    spells them so that a narrowed run would load other files, or has a function in
+    `test_load_filters:`, which Mutare does not call a second time) keeps the whole suite
+    for its own mutants and for those of the apps it depends on; the rest are narrowed.
+    The run warns once for each such app, with the reason and what would restore the
+    narrowing.
 - A call route may name a list of functions, a list of modules, or both, one route per
   module × name pair with the same arity and treatment:
   `{MyApp.Metrics, [:increment, :gauge], :skip}`, `{[Mixpanel, Segment], :track, :skip}`.
@@ -40,6 +66,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: `Mutare.Sandbox.prepare/3` is now `prepare/4`.** Its new third argument is
+  the project's `Mutare.Project.TestLayout`, which names the test directories whose helpers
+  it wraps. `Mutare.Project.TestLayout.read/3` builds one from the `:test_paths` option, as
+  a run does.
+- **Breaking: the functions that need the test paths now take them.**
+  - `Mutare.Runner.AppGraph` is gone. `Mutare.Project.MixEval.read_graph/3` reads the
+    umbrella's declared graph, and `app_test_scopes/3` is now
+    `Mutare.Project.app_test_scopes/5`: the project, its test layout, the apps the probe
+    found it cannot narrow, the graph, and the sandbox.
+  - `Mutare.Sandbox.Command.timed_test/5` now requires a map of app directories to
+    test paths as its fourth argument. Pass run options fifth. A four-argument call
+    with options in place of the map raises before launching Mix. `outcome/3` is now
+    `outcome/4` and takes the same map, as does
+    `Mutare.Sandbox.Command.Output.suite_compile_error?/3` (was `/1`).
+  - `Mutare.Runner.CoverageProbe.run/4` and `run_green/4` return the selection beside what
+    the probe saw of the suite, `{selection, tests_ran}`. A run-all selection has a new
+    cause, `:unrecorded_tests`, and the `{:coverage_done, summary}` phase event carries
+    `umbrella?`, a new count, `unroutable`, and `unscoped_ids` for the mutants that an
+    `app_scoped?` umbrella could not narrow. The live display marks those `whole suite`.
+  - `Mutare.Coverage.t` has three new required fields: `test_files`, `suites` and
+    `unnarrowable`.
 - Logging calls are skipped by default: `Logger`'s level macros (`debug` … `emergency`, and
   the deprecated `warn`), `Logger.log`, `Logger.bare_log`, and `:logger`'s level functions
   and `log`. Nothing inside one is mutated; a skipped call in tail position still gets the

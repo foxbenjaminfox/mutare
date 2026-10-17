@@ -11,11 +11,9 @@ defmodule Mutare.SubprocessLifecycleTest do
   blocks reading stdin (the pipe whose write end only the owner holds) and
   halts the run on EOF.
 
-  This test exercises the full path end-to-end — a Mutare-prepared sandbox
-  (config injection included), an owner process spawning the sandbox's one-time
-  compile the way `Invocation.mix/4` does, SIGKILL on the owner mid-compile —
-  and asserts the compiling BEAM is gone within seconds. POSIX-only mechanics
-  (`kill`), like the orphaning it guards against.
+  These tests kill the owner during sandbox compilation and test layout discovery
+  and assert that its Mix subprocess exits within seconds. The harness uses POSIX
+  `kill`.
   """
   # Subprocess-bound: runs beside the in-process tests, one module at a time within its
   # group (`test_helper.exs` says why there are three).
@@ -59,7 +57,8 @@ defmodule Mutare.SubprocessLifecycleTest do
 
     # Materialise with Mutare's real injections — the config-injected watcher is
     # what must reap the compile (the test bootstrap never runs under `mix compile`).
-    Sandbox.prepare(project, %Schema{}, sandbox: sandbox)
+    layout = Mutare.Project.TestLayout.read(%Mutare.Project{}, ["test"])
+    Sandbox.prepare(project, %Schema{}, layout, sandbox: sandbox)
 
     owner_pid_file = Path.join(base, "owner.pid")
     compile_pid_file = Path.join(base, "compile.pid")
@@ -85,19 +84,56 @@ defmodule Mutare.SubprocessLifecycleTest do
     )
     """)
 
+    args = [owner_script, sandbox, owner_pid_file, Invocation.owner_watch_env(), compile_pid_file]
+    assert_reaped(args, owner_pid_file, compile_pid_file)
+  end
+
+  test "layout discovery dies with its owner while evaluating mix.exs" do
+    %{base: base, project: project} =
+      Project.build(:orphan_layout, %{
+        "mix.exs" => """
+        File.write!(System.fetch_env!("MUTARE_LAYOUT_PID_FILE"), System.pid())
+        Process.sleep(#{@park_ms})
+
+        defmodule OrphanLayout.MixProject do
+          use Mix.Project
+          def project, do: [app: :orphan_layout, version: "0.1.0"]
+        end
+        """
+      })
+
+    owner_pid_file = Path.join(base, "owner.pid")
+    layout_pid_file = Path.join(base, "layout.pid")
+    owner_script = Path.join(base, "owner.exs")
+
+    File.write!(owner_script, """
+    [project, owner_pid_file, layout_pid_file] = System.argv()
+    File.write!(owner_pid_file, System.pid())
+    System.put_env("MUTARE_LAYOUT_PID_FILE", layout_pid_file)
+    project |> Mutare.Project.resolve() |> Mutare.Project.MixEval.read()
+    """)
+
+    args = [
+      "-pa",
+      Path.dirname(:code.which(Mutare.Project.MixEval)),
+      owner_script,
+      project,
+      owner_pid_file,
+      layout_pid_file
+    ]
+
+    assert_reaped(args, owner_pid_file, layout_pid_file)
+  end
+
+  defp assert_reaped(args, owner_pid_file, child_pid_file) do
     owner_task =
       Task.async(fn ->
-        System.cmd(
-          "elixir",
-          [owner_script, sandbox, owner_pid_file, Invocation.owner_watch_env(), compile_pid_file],
-          stderr_to_stdout: true
-        )
+        System.cmd("elixir", args, stderr_to_stdout: true)
       end)
 
-    # Whatever happens below, never leave the parked compile (or the owner)
-    # running on the test machine.
+    # A failing assertion must also reap the parked subprocess and its owner.
     on_exit(fn ->
-      for file <- [compile_pid_file, owner_pid_file] do
+      for file <- [child_pid_file, owner_pid_file] do
         case File.read(file) do
           {:ok, pid} -> System.cmd("kill", ["-9", pid], stderr_to_stdout: true)
           _ -> :ok
@@ -106,16 +142,16 @@ defmodule Mutare.SubprocessLifecycleTest do
     end)
 
     owner_pid = await_pid_file(owner_pid_file, 30_000)
-    compile_pid = await_pid_file(compile_pid_file, 60_000)
-    assert os_alive?(compile_pid), "the fixture compile died before the owner was killed"
+    child_pid = await_pid_file(child_pid_file, 60_000)
+    assert os_alive?(child_pid), "the fixture subprocess died before the owner was killed"
 
     # The regression under test: kill the owner abnormally, mid-compile.
     {_, 0} = System.cmd("kill", ["-9", owner_pid])
 
-    # The compiling BEAM must reap itself (stdin EOF -> System.halt). Generous
+    # The child BEAM must reap itself (stdin EOF -> System.halt). Generous
     # bound for slow CI — the prototype measured ~30ms.
-    assert wait_until(fn -> not os_alive?(compile_pid) end, 10_000),
-           "compile #{compile_pid} outlived its owner: the orphan regression is back"
+    assert wait_until(fn -> not os_alive?(child_pid) end, 10_000),
+           "subprocess #{child_pid} outlived its owner"
 
     # The owner's System.cmd collapses once its child is gone; drain the task.
     Task.await(owner_task, 30_000)

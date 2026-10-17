@@ -19,9 +19,10 @@ defmodule Mutare.Test.Umbrella do
   Build an umbrella named `name` from `apps` and register its cleanup.
 
   `apps` is `%{app_atom => spec}` where `spec` is `%{files: %{rel => contents},
-  deps: [app_atom | {app_atom, opts}], application: keyword()}` — `deps` (other
-  apps it depends on, wired as `in_umbrella`; an `{app, opts}` entry adds `opts`
-  to the dep tuple, e.g. `{:core, runtime: false}`) and `application` both default
+  deps: [app_atom | {app_atom, opts}], application: keyword(), project: keyword()}` —
+  `deps` (other apps it depends on, wired as `in_umbrella`; an `{app, opts}` entry adds
+  `opts` to the dep tuple, e.g. `{:core, runtime: false}`), `application`, and `project`
+  (extra entries for the child's `project/0`, e.g. `test_paths: ["spec"]`) all default
   to `[]`. A `test/test_helper.exs` defaulting to `ExUnit.start()` is supplied
   unless `files` lists one. A root `mix.exs` (`apps_path: "apps"`) and a
   `config/config.exs` are generated automatically.
@@ -48,7 +49,12 @@ defmodule Mutare.Test.Umbrella do
       write(
         umbrella,
         Path.join(app_dir, "mix.exs"),
-        child_mix_exs(app, Map.get(spec, :deps, []), Map.get(spec, :application, []))
+        child_mix_exs(
+          app,
+          Map.get(spec, :deps, []),
+          Map.get(spec, :application, []),
+          Map.get(spec, :project, [])
+        )
       )
 
       spec
@@ -62,6 +68,22 @@ defmodule Mutare.Test.Umbrella do
     %{base: base, umbrella: umbrella, sandbox: sandbox}
   end
 
+  @doc """
+  The `Mutare.Project.TestLayout` of `project`, an umbrella at `umbrella`, as Mix reports it
+  for the apps `build/2` writes (`test/`, where it exists), without the
+  `mix eval` that reads it, for a test that is not about that read.
+  """
+  @spec layout(Path.t(), Mutare.Project.t()) :: Mutare.Project.TestLayout.t()
+  def layout(umbrella, %Mutare.Project{umbrella?: true, apps: apps}) do
+    paths =
+      Map.new(apps, fn %{dir: dir} ->
+        test = Path.join(dir, "test")
+        {dir, if(File.dir?(Path.join(umbrella, test)), do: [test], else: [])}
+      end)
+
+    %Mutare.Project.TestLayout{paths: paths}
+  end
+
   defp root_mix_exs(name) do
     module = name |> to_string() |> Macro.camelize()
 
@@ -73,7 +95,7 @@ defmodule Mutare.Test.Umbrella do
     """
   end
 
-  defp child_mix_exs(app, deps, application) do
+  defp child_mix_exs(app, deps, application, project) do
     module = app |> to_string() |> Macro.camelize()
     deps_list = Enum.map_join(deps, ", ", &dep_entry/1)
 
@@ -91,7 +113,7 @@ defmodule Mutare.Test.Umbrella do
           lockfile: "../../mix.lock",
           elixir: "~> 1.15",
           deps: deps()
-        ]
+        ] ++ #{inspect(project)}
       end
 
       def application, do: #{inspect(application)}

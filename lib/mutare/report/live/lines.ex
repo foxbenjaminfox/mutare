@@ -163,23 +163,24 @@ defmodule Mutare.Report.Live.Lines do
   @doc """
   The persistent lines the coverage probe's `{:coverage_done, summary}` leaves, in order:
   the whole-suite news, if any, in every mode — a `⚠` when the probe degraded to run-all
-  (naming why), a `↺` when mutants nobody asked to run the whole suite will (covered, too,
-  from a process no test owns) — then, in verbose, the `✓` selection breakdown with the
-  derived cap, and a `↺` when per-test selection is off for some test files because what
-  they exclude could not be established. A `:full` run asked for whole-suite runs, so it gets
-  no news line. Whole-suite runs are the one cost that makes a run look stuck, so their line
-  is not a verbose detail.
+  (naming why), a `↺` for each reason mutants nobody asked to run the whole suite will
+  (covered from a process no test owns; covering tests Mix cannot run by path) —
+  then, in verbose, the `✓` selection breakdown with the derived cap, and a `↺` when
+  per-test selection is off for some test files because what they exclude could not be
+  established. A `:full` run asked for whole-suite runs, so it gets no news line.
+  Whole-suite runs are the one cost that makes a run look stuck, so their line is not a
+  verbose detail.
   """
   @spec coverage_notes(map(), boolean()) :: [String.t()]
   def coverage_notes(summary, verbose?) do
-    Enum.reject(
-      [
-        coverage_news(summary),
-        if(verbose?, do: detail_line({:coverage_done, summary})),
-        if(verbose?, do: exclusions_note(summary))
-      ],
-      &is_nil/1
-    )
+    coverage_news(summary) ++
+      Enum.reject(
+        [
+          if(verbose?, do: detail_line({:coverage_done, summary})),
+          if(verbose?, do: exclusions_note(summary))
+        ],
+        &is_nil/1
+      )
   end
 
   # Whole covering files where single tests were asked for, and not by design: the probe
@@ -211,51 +212,133 @@ defmodule Mutare.Report.Live.Lines do
 
   # Run-all: the reason, and what it costs.
   defp coverage_news(%{run_all?: true, degrade: degrade} = summary) do
-    "  ⚠ #{degrade_reason(degrade)} — every covered mutant runs #{broad_label(summary)} " <>
-      "(no per-mutant selection)"
+    reason = degrade_reason(degrade, Map.get(summary, :umbrella?, false))
+
+    [
+      "  ⚠ #{reason} — every covered mutant runs #{broad_label(summary)} " <>
+        "(no per-mutant selection)"
+    ]
   end
 
-  # Whole-suite runs under a narrowing mode: how many, and why a test could not be picked.
-  defp coverage_news(%{mode: mode, suite: suite} = summary)
+  # Whole-suite runs under a narrowing mode: how many, and why a test could not be picked,
+  # one line per reason.
+  defp coverage_news(%{mode: mode, suite: suite, unroutable: unroutable} = summary)
        when mode in [:tests, :coverage] and suite > 0 do
     covered = suite + summary.tests + summary.files
 
-    "  ↺ #{suite} of #{covered} covered mutant#{plural(covered)} run#{if(suite == 1, do: "s")} " <>
-      "#{broad_label(summary)}#{staged_note(summary)}: their line ran in a process no test owns " <>
-      "(a spawned process, a setup's on_exit, work still running after its test), where any " <>
-      "test might see its effects"
+    unowned = suite - unroutable
+
+    Enum.reject(
+      [
+        broad_news(
+          unowned,
+          covered,
+          summary,
+          staged_note(summary, unowned),
+          "their line ran in a process no test owns (a spawned process, " <>
+            "a setup's on_exit, work still running after its test), where any test might see its effects"
+        ),
+        broad_news(
+          unroutable,
+          covered,
+          summary,
+          "",
+          "mix test cannot run their covering test files by path as the probe ran them " <>
+            "(a path holding a ':', a test directory outside its umbrella app, or a file " <>
+            "the probe did not see run under exactly one app)"
+        )
+      ],
+      &is_nil/1
+    )
   end
 
-  defp coverage_news(_summary), do: nil
+  defp coverage_news(_summary), do: []
 
-  defp staged_note(%{staged: staged, suite: suite}) when staged > 0 do
-    some = if staged == suite, do: "all", else: "#{staged}"
+  defp broad_news(0, _covered, _summary, _note, _why), do: nil
+
+  defp broad_news(count, covered, summary, note, why) do
+    "  ↺ #{count} of #{covered} covered mutant#{plural(covered)} run#{if(count == 1, do: "s")} " <>
+      "#{broad_label(summary)}#{note}: #{why}"
+  end
+
+  # Staged runs are among those whose line ran in a process no test owns (`unowned`): a
+  # selection Mix cannot run by path has no first stage to try.
+  defp staged_note(%{staged: staged}, unowned) when staged > 0 do
+    some = if staged == unowned, do: "all", else: "#{staged}"
     " (#{some} only if the tests that cover them do not kill them first)"
   end
 
-  defp staged_note(_summary), do: ""
+  defp staged_note(_summary, _unowned), do: ""
 
-  defp degrade_reason(%{cause: :probe_failed, exit_status: status}),
+  defp degrade_reason(%{cause: :probe_failed, exit_status: status}, _umbrella?),
     do: "coverage probe exited #{status} (its output is logged above)"
 
-  defp degrade_reason(%{cause: :probe_timed_out, cap_ms: cap}),
+  defp degrade_reason(%{cause: :probe_timed_out, cap_ms: cap}, _umbrella?),
     do:
       "coverage probe overran its #{humanize_ms(cap)} cap (raise --probe-timeout if the " <>
         "instrumented suite is legitimately slow)"
 
   # No dump at all: the suite never reached the after-suite hook Mutare appends to each test
-  # helper it wraps, which is what happens when `mix.exs` loads helpers from other directories.
-  defp degrade_reason(%{cause: :dump_unreadable, error: :enoent}),
+  # helper it wraps. Either a helper stops the VM before its end, or Mix loads its helpers
+  # from other directories than Mutare wrapped: a `test_paths:` list in `.mutare.exs` that
+  # misses one, or a `mix.exs` whose paths Mutare misreads (chosen from application config
+  # in an umbrella, or a fixed absolute path that names the original checkout).
+  defp degrade_reason(%{cause: :dump_unreadable, error: :enoent}, _umbrella?),
     do:
       "coverage probe left no dump: the suite never reached the end of a test helper " <>
-        "Mutare wrapped (if mix.exs sets test_paths:, set the same in .mutare.exs)"
+        "Mutare wrapped (does a helper halt, does test_paths: in .mutare.exs miss " <>
+        "a directory mix.exs names, or does mix.exs choose its test_paths: from " <>
+        "application config, or name them by a fixed absolute path? test_paths: in " <>
+        ".mutare.exs names the directories where Mutare misreads mix.exs)"
 
-  defp degrade_reason(%{cause: :dump_unreadable, error: error}),
+  defp degrade_reason(%{cause: :dump_unreadable, error: error}, _umbrella?),
     do: "coverage dump unreadable (#{inspect(error)})"
 
-  # What "the whole suite" is for this run: an umbrella narrows it to the owning app's.
-  defp broad_label(%{app_scoped?: true}), do: "the whole suite of its app and dependents"
+  defp degrade_reason(%{cause: :unrecorded_tests, files: [file | rest]}, umbrella?) do
+    more = if rest == [], do: "", else: " and #{length(rest)} more"
+
+    hint =
+      if umbrella?,
+        do: "does that app's test_paths: in mix.exs depend on application config?",
+        else: "does test_paths: in .mutare.exs or mix.exs miss an earlier helper?"
+
+    "coverage probe ran #{file}#{more} before any test helper Mutare wrapped, so their " <>
+      "coverage went unrecorded (#{hint} If so, name its test directories in .mutare.exs: " <>
+      "#{Mutare.Project.TestLayout.override_example(umbrella?)})"
+  end
+
+  # What "the whole suite" is for this run's broad mutants: an umbrella narrows it to the
+  # owning app's, except for the `unscoped_ids`, whose app has no set to narrow to
+  # (`Mutare.Project.app_test_scopes/5`). A line that counts mutants of both kinds says so.
+  defp broad_label(%{app_scoped?: true} = summary) do
+    case scoping(summary) do
+      :scoped ->
+        "the whole suite of its app and dependents"
+
+      :unscoped ->
+        "the whole suite"
+
+      :mixed ->
+        "the whole suite of its app and dependents, or the whole umbrella's where " <>
+          "Mutare cannot narrow it"
+    end
+  end
+
   defp broad_label(_summary), do: "the whole suite"
+
+  # Under run-all every mutant is broad, and `app_scoped?` says some app's are narrowed.
+  defp scoping(summary) do
+    broad = Map.get(summary, :broad_ids, MapSet.new())
+    unscoped = Map.get(summary, :unscoped_ids, MapSet.new())
+
+    cond do
+      MapSet.size(unscoped) == 0 -> :scoped
+      broad == :all -> :mixed
+      MapSet.disjoint?(broad, unscoped) -> :scoped
+      MapSet.subset?(broad, unscoped) -> :unscoped
+      true -> :mixed
+    end
+  end
 
   @doc """
   Renders the app-build seed's outcome (`Mutare.Sandbox.Seed.summary/0`) as a persistent
@@ -457,17 +540,23 @@ defmodule Mutare.Report.Live.Lines do
 
   # ` · whole suite` on an in-flight mutant the probe gave the whole suite (`broad_ids`
   # from `{:coverage_done, …}`, or every mutant under run-all): the run that takes many
-  # times its neighbours' is explained on the line that shows it.
-  defp broad_marker(%{broad_ids: :all} = state, _site), do: " · " <> broad_short(state)
+  # times its neighbours' is explained on the line that shows it. In an umbrella that
+  # narrows such runs it is ` · app + dependents`, but for a mutant among `unscoped_ids`.
+  defp broad_marker(%{broad_ids: :all} = state, site), do: " · " <> broad_short(state, site)
 
-  defp broad_marker(%{broad_ids: %MapSet{} = ids} = state, %Site{id: id}) do
-    if MapSet.member?(ids, id), do: " · " <> broad_short(state), else: ""
+  defp broad_marker(%{broad_ids: %MapSet{} = ids} = state, %Site{id: id} = site) do
+    if MapSet.member?(ids, id), do: " · " <> broad_short(state, site), else: ""
   end
 
   defp broad_marker(_state, _site), do: ""
 
-  defp broad_short(%{app_scoped?: true}), do: "app + dependents"
-  defp broad_short(_state), do: "whole suite"
+  defp broad_short(%{app_scoped?: true} = state, %Site{id: id}) do
+    if MapSet.member?(Map.get(state, :unscoped_ids, MapSet.new()), id),
+      do: "whole suite",
+      else: "app + dependents"
+  end
+
+  defp broad_short(_state, _site), do: "whole suite"
 
   # The scanning line's payload: per-file progress with a running mutant tally
   # once the first file is in, else the bare label (during file discovery).

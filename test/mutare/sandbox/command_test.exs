@@ -1,8 +1,22 @@
 defmodule Mutare.Sandbox.CommandTest do
   use ExUnit.Case, async: true
 
+  # A single app's default layout: the decoder's test paths, keyed by the app's directory.
+  @test_paths %{"." => ["test"]}
+
   alias Mutare.Sandbox.Command
   alias Mutare.Sandbox.Command.Exit
+
+  @tag :tmp_dir
+  test "timed_test/4 rejects legacy run options in place of the test paths before launching Mix",
+       %{tmp_dir: sandbox} do
+    for opts <- [[], [cap: 1000], [max_heap_mb: 128, partition: [{"MIX_TEST_PARTITION", "1"}]]] do
+      assert %FunctionClauseError{module: Command, function: :timed_test} =
+               assert_raise(FunctionClauseError, fn ->
+                 Command.timed_test(sandbox, :suite, 1, opts)
+               end)
+    end
+  end
 
   test "timeout exit code constant" do
     assert Exit.timeout() == 124
@@ -61,7 +75,7 @@ defmodule Mutare.Sandbox.CommandTest do
     end
   end
 
-  describe "outcome/5 refines a harness error with the failure witness" do
+  describe "outcome/6 refines a harness error with the failure witness" do
     @crash """
     ** (EXIT from #PID<0.99.0>) exited in: GenServer.stop(#PID<0.175.0>, :normal, :infinity)
         ** (EXIT) an exception was raised:
@@ -70,8 +84,8 @@ defmodule Mutare.Sandbox.CommandTest do
     """
 
     test "a witnessed failure in a run that exited off the contract is a kill" do
-      assert Command.outcome(1, @crash, :test_failed, ["test"]) == :failed_then_crashed
-      assert Command.outcome(1, @crash, :none, ["test"]) == :harness_error
+      assert Command.outcome(1, @crash, :test_failed, @test_paths) == :failed_then_crashed
+      assert Command.outcome(1, @crash, :none, @test_paths) == :harness_error
     end
 
     test "a witnessed failure outranks every output refinement" do
@@ -82,7 +96,7 @@ defmodule Mutare.Sandbox.CommandTest do
             "== Compilation error in file test/a_test.exs ==\n",
             "Slogan: Runtime terminating during boot ({badarg,[{io,put_chars,[standard_error,"
           ] do
-        assert Command.outcome(1, output, :test_failed, ["test"]) == :failed_then_crashed
+        assert Command.outcome(1, output, :test_failed, @test_paths) == :failed_then_crashed
       end
     end
 
@@ -95,21 +109,24 @@ defmodule Mutare.Sandbox.CommandTest do
             {Exit.timeout(), :timeout},
             {Exit.sigkill(), :sigkilled}
           ] do
-        assert Command.outcome(status, @crash, :test_failed, ["test"]) == decoded
+        assert Command.outcome(status, @crash, :test_failed, @test_paths) == decoded
       end
     end
   end
 
   describe "a clean exit" do
     test "is a pass unless a witness that started saw no test run" do
-      assert Command.outcome(0, "", :test_ran, ["test"]) == :passed
-      assert Command.outcome(0, "", :no_test, ["test"]) == :no_test_ran
+      assert Command.outcome(0, "", :test_ran, @test_paths) == :passed
+      assert Command.outcome(0, "", :no_test, @test_paths) == :no_test_ran
       # A pass that did not load every selected file stands for none of them; a kill stands.
-      assert Command.outcome(0, "", :test_ran, ["test"], false) == :selection_unrun
-      assert Command.outcome(0, "", :no_test, ["test"], false) == :no_test_ran
-      assert Command.outcome(Exit.failure(), "", :test_failed, ["test"], false) == :failed
+      assert Command.outcome(0, "", :test_ran, @test_paths, nil, false) == :selection_unrun
+      assert Command.outcome(0, "", :no_test, @test_paths, nil, false) == :no_test_ran
+
+      assert Command.outcome(Exit.failure(), "", :test_failed, @test_paths, nil, false) ==
+               :failed
+
       # No witness file: the formatter never started, which is no evidence either way.
-      assert Command.outcome(0, "", :none, ["test"]) == :passed
+      assert Command.outcome(0, "", :none, @test_paths) == :passed
     end
   end
 
@@ -335,13 +352,13 @@ defmodule Mutare.Sandbox.CommandTest do
         refute File.exists?(path)
 
         for {status, outcome} <- [{1, :harness_error}, {124, :timeout}, {137, :sigkilled}] do
-          assert Command.outcome(status, "", :none, ["test"]) == outcome
+          assert Command.outcome(status, "", :none, @test_paths) == outcome
         end
       end
     end
   end
 
-  describe "outcome/5 refines a harness error with the run's output" do
+  describe "outcome/6 refines a harness error with the run's output" do
     # The discriminators these decode against are unit-tested in
     # `Mutare.Sandbox.Command.Output`; here we pin the *decoder* — that each
     # refinement maps to the right outcome and never overrides a real verdict.
@@ -356,26 +373,26 @@ defmodule Mutare.Sandbox.CommandTest do
       # The mutation broke code that runs at the test modules' compile time, so the
       # suite can't build with it — detected. The lib compiled once at baseline, so
       # this fresh compile error can only be a re-evaluated test script.
-      assert Command.outcome(1, @test_compile_error, :none, ["test"]) == :suite_compile_error
+      assert Command.outcome(1, @test_compile_error, :none, @test_paths) == :suite_compile_error
     end
 
     test "a real harness error (missing dep, exit 1) stays a harness error" do
       missing_dep = "Unchecked dependencies for environment test:\n* mime (Hex package)"
-      assert Command.outcome(1, missing_dep, :none, ["test"]) == :harness_error
+      assert Command.outcome(1, missing_dep, :none, @test_paths) == :harness_error
     end
 
     test "a lib-file compile error is not a suite compile error (fail safe)" do
       # A compile error in a lib source is unexpected (the lib compiled at
       # baseline) — treat it as infra, never silently as a kill.
       lib_error = "== Compilation error in file lib/plug/router/utils.ex ==\n** (CompileError)"
-      assert Command.outcome(1, lib_error, :none, ["test"]) == :harness_error
+      assert Command.outcome(1, lib_error, :none, @test_paths) == :harness_error
     end
 
     test "output never overrides a real verdict (pass/fail/timeout win)" do
       # The refinement only applies to the otherwise-`:harness_error` case.
-      assert Command.outcome(0, @test_compile_error, :test_ran, ["test"]) == :passed
-      assert Command.outcome(Exit.failure(), @test_compile_error, :none, ["test"]) == :failed
-      assert Command.outcome(Exit.timeout(), @test_compile_error, :none, ["test"]) == :timeout
+      assert Command.outcome(0, @test_compile_error, :test_ran, @test_paths) == :passed
+      assert Command.outcome(Exit.failure(), @test_compile_error, :none, @test_paths) == :failed
+      assert Command.outcome(Exit.timeout(), @test_compile_error, :none, @test_paths) == :timeout
     end
 
     # The BEAM prints this to stderr (merged into the captured output) and aborts
@@ -389,14 +406,14 @@ defmodule Mutare.Sandbox.CommandTest do
     test "an atom-table exhaustion is a kill (resource-divergence), not infra" do
       # The VM crashed before the timeout watcher could self-halt, so it lands on a
       # generic harness exit code — exit 1, or a signal code if the abort raised one.
-      assert Command.outcome(1, @atom_crash, :none, ["test"]) == :atom_exhausted
-      assert Command.outcome(134, @atom_crash, :none, ["test"]) == :atom_exhausted
+      assert Command.outcome(1, @atom_crash, :none, @test_paths) == :atom_exhausted
+      assert Command.outcome(134, @atom_crash, :none, @test_paths) == :atom_exhausted
     end
 
     test "the atom banner never overrides a real verdict (pass/fail/timeout win)" do
-      assert Command.outcome(0, @atom_crash, :test_ran, ["test"]) == :passed
-      assert Command.outcome(Exit.failure(), @atom_crash, :none, ["test"]) == :failed
-      assert Command.outcome(Exit.timeout(), @atom_crash, :none, ["test"]) == :timeout
+      assert Command.outcome(0, @atom_crash, :test_ran, @test_paths) == :passed
+      assert Command.outcome(Exit.failure(), @atom_crash, :none, @test_paths) == :failed
+      assert Command.outcome(Exit.timeout(), @atom_crash, :none, @test_paths) == :timeout
     end
 
     # The emulator's self-erasing boot crash: a supervised child fails to start under
@@ -416,8 +433,8 @@ defmodule Mutare.Sandbox.CommandTest do
       # (exit 1, or a signal code if the abort raised one). The refinement *names* the
       # cause (`:boot_failure`) so the runner can retry/message it — but it stays out
       # of the score, never charged as a kill.
-      assert Command.outcome(1, @boot_crash, :none, ["test"]) == :boot_failure
-      assert Command.outcome(158, @boot_crash, :none, ["test"]) == :boot_failure
+      assert Command.outcome(1, @boot_crash, :none, @test_paths) == :boot_failure
+      assert Command.outcome(158, @boot_crash, :none, @test_paths) == :boot_failure
     end
 
     # Mix stopping the run because the target's application would not start with the
@@ -430,7 +447,7 @@ defmodule Mutare.Sandbox.CommandTest do
     """
 
     test "an application that will not start with the mutation active is a kill" do
-      assert Command.outcome(1, @app_start_crash, :none, ["test"]) == :app_start_failure
+      assert Command.outcome(1, @app_start_crash, :none, @test_paths) == :app_start_failure
     end
 
     @config_crash """
@@ -444,8 +461,8 @@ defmodule Mutare.Sandbox.CommandTest do
     """
 
     test "a runtime configuration exception receives the startup kill and retry policy" do
-      assert Command.outcome(1, @config_crash, :none, ["test"]) == :app_start_failure
-      assert Command.outcome(1, @config_crash <> @boot_crash, :none, ["test"]) == :boot_failure
+      assert Command.outcome(1, @config_crash, :none, @test_paths) == :app_start_failure
+      assert Command.outcome(1, @config_crash <> @boot_crash, :none, @test_paths) == :boot_failure
     end
 
     test "project evaluation evidence receives the startup policy without overriding exit verdicts" do
@@ -453,20 +470,20 @@ defmodule Mutare.Sandbox.CommandTest do
 
       for header <- ["** (RuntimeError) rejected", "** (exit) :rejected", "** (throw) :rejected"] do
         output = marker <> "\n" <> header <> "\n"
-        assert Command.outcome(1, output, :none, ["test"]) == :app_start_failure
+        assert Command.outcome(1, output, :none, @test_paths) == :app_start_failure
 
-        assert Command.outcome(1, String.replace(output, "\n", "\r\n"), :none, ["test"]) ==
+        assert Command.outcome(1, String.replace(output, "\n", "\r\n"), :none, @test_paths) ==
                  :app_start_failure
 
-        assert Command.outcome(1, output <> @boot_crash, :none, ["test"]) == :boot_failure
-        assert Command.outcome(0, output, :test_ran, ["test"]) == :passed
-        assert Command.outcome(Exit.failure(), output, :none, ["test"]) == :failed
-        assert Command.outcome(Exit.timeout(), output, :none, ["test"]) == :timeout
-        assert Command.outcome(Exit.sigkill(), output, :none, ["test"]) == :sigkilled
+        assert Command.outcome(1, output <> @boot_crash, :none, @test_paths) == :boot_failure
+        assert Command.outcome(0, output, :test_ran, @test_paths) == :passed
+        assert Command.outcome(Exit.failure(), output, :none, @test_paths) == :failed
+        assert Command.outcome(Exit.timeout(), output, :none, @test_paths) == :timeout
+        assert Command.outcome(Exit.sigkill(), output, :none, @test_paths) == :sigkilled
 
-        assert Command.outcome(1, header, :none, ["test"]) == :harness_error
+        assert Command.outcome(1, header, :none, @test_paths) == :harness_error
 
-        assert Command.outcome(1, header <> " mentions " <> marker, :none, ["test"]) ==
+        assert Command.outcome(1, header <> " mentions " <> marker, :none, @test_paths) ==
                  :harness_error
 
         assert Command.outcome(
@@ -478,9 +495,9 @@ defmodule Mutare.Sandbox.CommandTest do
                  :harness_error
       end
 
-      assert Command.outcome(1, marker <> "\n", :none, ["test"]) == :harness_error
+      assert Command.outcome(1, marker <> "\n", :none, @test_paths) == :harness_error
 
-      assert Command.outcome(1, "** (File.Error) could not read mix.exs", :none, ["test"]) ==
+      assert Command.outcome(1, "** (File.Error) could not read mix.exs", :none, @test_paths) ==
                :harness_error
     end
 
@@ -490,17 +507,17 @@ defmodule Mutare.Sandbox.CommandTest do
           "\n** (ArithmeticError) bad argument in arithmetic expression\n"
 
       for output <- [@config_crash, marked_crash] do
-        assert Command.outcome(1, output, :none, ["test"]) == :app_start_failure
-        assert Command.outcome(1, output <> @boot_crash, :none, ["test"]) == :boot_failure
-        assert Command.outcome(0, output, :test_ran, ["test"]) == :passed
-        assert Command.outcome(Exit.failure(), output, :none, ["test"]) == :failed
-        assert Command.outcome(Exit.timeout(), output, :none, ["test"]) == :timeout
-        assert Command.outcome(Exit.sigkill(), output, :none, ["test"]) == :sigkilled
+        assert Command.outcome(1, output, :none, @test_paths) == :app_start_failure
+        assert Command.outcome(1, output <> @boot_crash, :none, @test_paths) == :boot_failure
+        assert Command.outcome(0, output, :test_ran, @test_paths) == :passed
+        assert Command.outcome(Exit.failure(), output, :none, @test_paths) == :failed
+        assert Command.outcome(Exit.timeout(), output, :none, @test_paths) == :timeout
+        assert Command.outcome(Exit.sigkill(), output, :none, @test_paths) == :sigkilled
       end
     end
 
     test "an exception without evidence of configuration evaluation stays infrastructure" do
-      assert Command.outcome(1, "** (RuntimeError) pool_size must be small", :none, ["test"]) ==
+      assert Command.outcome(1, "** (RuntimeError) pool_size must be small", :none, @test_paths) ==
                :harness_error
 
       assert Command.outcome(
@@ -511,7 +528,7 @@ defmodule Mutare.Sandbox.CommandTest do
                    (elixir 1.19.5) lib/config/reader.ex:102: Config.Reader.read!/2
                """,
                :none,
-               ["test"]
+               @test_paths
              ) == :harness_error
     end
 
@@ -523,42 +540,46 @@ defmodule Mutare.Sandbox.CommandTest do
         "** (Mix) Could not start application shop: could not find application " <>
           "file: shop.app\n"
 
-      assert Command.outcome(1, missing_app, :none, ["test"]) == :harness_error
+      assert Command.outcome(1, missing_app, :none, @test_paths) == :harness_error
     end
 
     test "the self-erasing boot crash outranks the could-not-start banner" do
       # A node dead mid-boot with its diagnostic erased is unambiguously infra,
       # whatever Mix printed on the way down — so the harness-error refinement wins
       # and `Mutare.Runner.MutantRun` retries instead of charging a kill.
-      assert Command.outcome(1, @app_start_crash <> @boot_crash, :none, ["test"]) == :boot_failure
+      assert Command.outcome(1, @app_start_crash <> @boot_crash, :none, @test_paths) ==
+               :boot_failure
     end
 
     test "the could-not-start banner never overrides a real verdict" do
-      assert Command.outcome(0, @app_start_crash, :test_ran, ["test"]) == :passed
-      assert Command.outcome(Exit.failure(), @app_start_crash, :none, ["test"]) == :failed
-      assert Command.outcome(Exit.timeout(), @app_start_crash, :none, ["test"]) == :timeout
+      assert Command.outcome(0, @app_start_crash, :test_ran, @test_paths) == :passed
+      assert Command.outcome(Exit.failure(), @app_start_crash, :none, @test_paths) == :failed
+      assert Command.outcome(Exit.timeout(), @app_start_crash, :none, @test_paths) == :timeout
     end
 
     test "the boot banner never overrides a real verdict (pass/fail/timeout win)" do
-      assert Command.outcome(0, @boot_crash, :test_ran, ["test"]) == :passed
-      assert Command.outcome(Exit.failure(), @boot_crash, :none, ["test"]) == :failed
-      assert Command.outcome(Exit.timeout(), @boot_crash, :none, ["test"]) == :timeout
+      assert Command.outcome(0, @boot_crash, :test_ran, @test_paths) == :passed
+      assert Command.outcome(Exit.failure(), @boot_crash, :none, @test_paths) == :failed
+      assert Command.outcome(Exit.timeout(), @boot_crash, :none, @test_paths) == :timeout
     end
 
     test "a detected kill is never masked by a co-occurring boot banner" do
       # Contrived (a node dead at boot never filled the atom table), but precedence
       # is fail-safe toward the kill — the verdict wins over the cause label.
-      assert Command.outcome(1, @atom_crash <> @boot_crash, :none, ["test"]) == :atom_exhausted
+      assert Command.outcome(1, @atom_crash <> @boot_crash, :none, @test_paths) == :atom_exhausted
     end
 
     test "a SIGKILL bypasses the output refinements (truncated output is unreliable)" do
       # A SIGKILLed run's output stops wherever the kill landed, so banner-matching
       # against it would be guesswork — and none of the markers' causes exits via
       # SIGKILL anyway (a compile error exits 1; atom exhaustion aborts the VM itself).
-      assert Command.outcome(Exit.sigkill(), "", :none, ["test"]) == :sigkilled
-      assert Command.outcome(Exit.sigkill(), @test_compile_error, :none, ["test"]) == :sigkilled
-      assert Command.outcome(Exit.sigkill(), @atom_crash, :none, ["test"]) == :sigkilled
-      assert Command.outcome(Exit.sigkill(), @boot_crash, :none, ["test"]) == :sigkilled
+      assert Command.outcome(Exit.sigkill(), "", :none, @test_paths) == :sigkilled
+
+      assert Command.outcome(Exit.sigkill(), @test_compile_error, :none, @test_paths) ==
+               :sigkilled
+
+      assert Command.outcome(Exit.sigkill(), @atom_crash, :none, @test_paths) == :sigkilled
+      assert Command.outcome(Exit.sigkill(), @boot_crash, :none, @test_paths) == :sigkilled
     end
   end
 
@@ -596,6 +617,24 @@ defmodule Mutare.Sandbox.CommandTest do
       # The forced flags come first; the selected files follow in deterministic order.
       assert List.starts_with?(argv, ["test", "--exit-status", "101", "--max-failures", "1"])
       assert Enum.take(argv, -2) == ["test/bar_test.exs", "test/foo_test.exs"]
+    end
+
+    test "spells a path that begins with - from ./, so it is not read as an option" do
+      argv = Command.test_argv(Mutare.TestSelection.files(["--trace/core_test.exs"]))
+      assert List.last(argv) == "./--trace/core_test.exs"
+
+      argv = Command.test_argv(Mutare.TestSelection.app(["-x/test"]))
+      assert List.last(argv) == "./-x/test"
+    end
+
+    test "ends no option parsing, so options a test alias appends after the paths still apply" do
+      for selection <- [
+            Mutare.TestSelection.files(["test/a_test.exs"]),
+            Mutare.TestSelection.app(["apps/core/test"]),
+            Mutare.TestSelection.tests(["test/a_test.exs"], ["test a"])
+          ] do
+        refute "--" in Command.test_argv(selection)
+      end
     end
 
     test "a whole-suite run carries the forced + boot-skip flags, no selection" do

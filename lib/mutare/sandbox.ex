@@ -8,8 +8,8 @@ defmodule Mutare.Sandbox do
   bootstrap that combines `MUTARE_MUTANT_NAMESPACE` (the active
   mutant's file) and `MUTARE_ACTIVE_MUTANT` (its id within that file) into one
   `:persistent_term` entry before target project code runs. Each test helper
-  (`test/test_helper.exs`, or one per `:test_paths` entry) carries an idempotent
-  fallback, and after the user's helper Mutare appends a formatter that records a
+  (one per test directory of the `Mutare.Project.TestLayout` it is given) carries an
+  idempotent fallback, and after the user's helper Mutare appends a formatter that records a
   failed test (`Mutare.Sandbox.Command.FailureWitness`), so a run that crashes
   after a failure still counts as a kill. A second injection prefixes
   `config/config.exs` with the owner-death watcher
@@ -57,6 +57,7 @@ defmodule Mutare.Sandbox do
 
   alias Mutare.{Options, Project, Schema}
   alias Mutare.Coverage.Recorder
+  alias Mutare.Project.TestLayout
   alias Mutare.Run.Context
   alias Mutare.Sandbox.{CompilerOptions, Lock, Mirror, Ownership, Paths, RuntimeConfig, Seed}
   alias Mutare.Sandbox.ProjectEvaluation
@@ -166,7 +167,7 @@ defmodule Mutare.Sandbox do
   @coverage_helper_rel "lib/__mutare__/coverage_helper.ex"
 
   @typedoc """
-  Results of `prepare/3` for `--verbose` output, which
+  Results of `prepare/4` for `--verbose` output, which
   `Mutare.Runner.Compile` relays on the `:on_phase` hook: the app-build seed's outcome
   (`t:Mutare.Sandbox.Seed.summary/0`), and each `mix.exs` whose type-signature-inference
   override was not applied, paired with the reason, in path order. Such a project compiles with
@@ -178,6 +179,11 @@ defmodule Mutare.Sandbox do
   @doc """
   Prepare a sandbox for `schema` taken from `root`. Returns the sandbox path and a
   `t:materialized/0` summary of what happened.
+
+  `layout` (`Mutare.Project.TestLayout.read/3`) names the test directories whose
+  `test_helper.exs` gets the bootstrap. Each is checked against the project's symlinks
+  before the sandbox is claimed, so one that leads outside the project is refused with
+  nothing on disk touched (`Mutare.Project.TestPathsError`).
 
   `opts` may be a `Mutare.Run.Context`, a `Mutare.Options` struct, or a keyword
   list. `:sandbox` selects the target directory; without it Mutare uses a stable
@@ -196,18 +202,20 @@ defmodule Mutare.Sandbox do
   `:keep_sandbox` is enabled. If a generated fresh-path sandbox already exists,
   Mutare rejects it as a stale leftover.
   """
-  @spec prepare(Path.t(), Schema.t(), Context.t() | Options.t() | keyword()) ::
-          {Path.t(), materialized()}
-  def prepare(root, %Schema{} = schema, opts \\ []) do
+  @spec prepare(
+          Path.t(),
+          Schema.t(),
+          TestLayout.t(),
+          Context.t() | Options.t() | keyword()
+        ) :: {Path.t(), materialized()}
+  def prepare(root, %Schema{} = schema, %TestLayout{} = layout, opts \\ []) do
     context = Context.new(opts)
     options = context.options
     project = context.project
     sandbox = sandbox_path(root, options)
 
     Paths.validate!(root, sandbox)
-    # Resolved before the sandbox is claimed, so a test path that leaves the project is
-    # refused with nothing on disk touched.
-    helpers = helper_rels(root, project, options.test_paths)
+    helpers = helper_rels(root, layout)
     Ownership.claim!(sandbox, options.keep_sandbox, options.sandbox != nil)
 
     # Built once for both modes: the manifest carries the generated files, and `wrapped`
@@ -295,7 +303,7 @@ defmodule Mutare.Sandbox do
   @doc """
   Record that a kept `sandbox`'s dependency builds answer to its `mix.lock`, once its
   `mix compile` has succeeded — the only point at which Mix has checked them against it.
-  Until then, a dependency build `prepare/3` seeded from the original is not trusted by
+  Until then, a dependency build `prepare/4` seeded from the original is not trusted by
   the next run. A sandbox that is not kept has no next run, so nothing is recorded.
   """
   @spec compiled(Path.t(), Options.t()) :: :ok
@@ -422,36 +430,22 @@ defmodule Mutare.Sandbox do
   end
 
   # The test helpers whose suite the runner will drive — each gets the selector/timeout/coverage
-  # bootstrap wrapped in by `helper_files/4`. A single project has one per configured
-  # `:test_paths` entry (`test/test_helper.exs` by default); an umbrella runs each app's suite
-  # sequentially in one BEAM (cwd = the app dir), so each app
-  # with a `test/` tree gets its own copy — and *every* app, not just the mutated ones, because a
-  # mutant in one app can be killed by a test in another, and the selector must be live in
-  # whichever app's process runs the line. `:test_paths` names a single app's directories, so an
-  # umbrella refuses any other value rather than ignore it.
-  defp helper_rels(root, %{umbrella?: true, apps: apps}, test_paths) do
-    if test_paths != ["test"] do
-      raise ArgumentError,
-            ":test_paths applies to a single app; each umbrella app's suite runs from its " <>
-              "own test/ directory, got: #{inspect(test_paths)}"
-    end
-
-    for %{dir: dir} <- apps,
-        app_dir = Path.join(root, dir),
-        File.dir?(Path.join(app_dir, "test")),
-        do: Path.join([dir, "test", @helper_name])
-  end
-
-  # A single app (no project, or a non-umbrella one): `mix test` requires the helper of every
-  # entry in the project's `:test_paths`, and Mutare reads none of the target's Mix config, so the
-  # paths come from the option. Each helper is created if absent.
-  defp helper_rels(root, _project, test_paths) do
+  # bootstrap wrapped in by `helper_files/3`: one per test directory of every app
+  # (`Mutare.Project.TestLayout`). In an umbrella that is *every* app, not just the
+  # mutated ones, because a mutant in one app can be killed by a test in another, and the
+  # selector must be live in whichever app's process runs the line. Each helper is created if
+  # absent.
+  defp helper_rels(root, layout) do
     real_root = Path.expand(root)
-    for path <- test_paths, uniq: true, do: Path.join(test_dir!(real_root, path), @helper_name)
+
+    for dir <- TestLayout.dirs(layout),
+        uniq: true,
+        do: Path.join(test_dir!(real_root, dir), @helper_name)
   end
 
-  # Where `path`'s helper really lives, relative to `root`. `Mutare.Options` has refused an
-  # entry that leaves the project as written; this also follows the project's symlinks. A link
+  # Where `path`'s helper really lives, relative to `root`. `Mutare.Options` and
+  # `Mutare.Project.MixEval` have refused an entry that leaves the project as written; this
+  # also follows the project's symlinks. A link
   # that leads outside is refused like a `..`. A link that stays inside resolves to its target,
   # because the mirror copies a link as a link: a helper written at the link's own path would
   # replace the link and hide every test behind it. An entry the sandbox does not copy
@@ -490,7 +484,11 @@ defmodule Mutare.Sandbox do
 
   @spec refuse_test_path!(Path.t(), Path.t(), String.t()) :: no_return()
   defp refuse_test_path!(root, path, why),
-    do: raise(ArgumentError, "test path #{inspect(path)} #{why} (project root #{inspect(root)})")
+    do:
+      raise(
+        Mutare.Project.TestPathsError,
+        "test path #{inspect(path)} #{why} (project root #{inspect(root)})"
+      )
 
   # Wrap the user's test helper with the selector/timeout bootstrap, the coverage
   # probe (split around `ExUnit.start/0`; see the constants above) and the failure

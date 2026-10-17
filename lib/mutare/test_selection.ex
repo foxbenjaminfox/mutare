@@ -106,7 +106,7 @@ defmodule Mutare.TestSelection do
   @doc """
   Narrow a whole-suite run to the source file's owning app and its dependents.
 
-  `scopes` comes from `Mutare.Project.app_test_scopes/3`. Unknown apps and empty
+  `scopes` comes from `Mutare.Project.app_test_scopes/5`. Unknown apps and empty
   scopes retain the whole suite; every other selection passes through unchanged.
   """
   @spec narrow_to_app(t(), Path.t(), %{atom() => [Path.t()]}) :: t()

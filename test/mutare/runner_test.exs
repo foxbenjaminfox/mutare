@@ -58,7 +58,7 @@ defmodule Mutare.RunnerTest do
     assert %Run{} = run
 
     # What materialising the sandbox found out reaches the hook through the runner's relay
-    # (`Mutare.Sandbox.prepare/3` fires nothing itself) — the `--verbose` narration's source.
+    # (`Mutare.Sandbox.prepare/4` fires nothing itself) — the `--verbose` narration's source.
     assert_received {:phase, {:seed_app_build, %{outcome: _}}}
     assert length(run.results) == 3
     assert Enum.count(run.results, &(&1.status == :killed)) == 2

@@ -3,7 +3,7 @@ defmodule Mutare.Sandbox.Ownership do
   # The sandbox-ownership guard, extracted from `Mutare.Sandbox`: the code that decides whether a
   # path may be adopted, wiped, or must be refused untouched — the one place that can `rm_rf!` a
   # sandbox, so it is kept small and self-contained. `claim!/3` takes ownership of the target dir
-  # for `prepare/3` (creating/adopting/resetting it and leaving the ownership marker); `ensure_lockable!/1`
+  # for `prepare/4` (creating/adopting/resetting it and leaving the ownership marker); `ensure_lockable!/1`
   # is the lighter precheck `acquire_lock/2` runs before dropping a lock file. Both share the same
   # lstat dispatch (`ensure_ownable_directory!/2`), so the safety-critical "never touch a
   # non-directory" rule lives in exactly one place.

@@ -6,7 +6,7 @@ defmodule Mutare.Runner.OutcomePolicy do
   # this module makes them, in one table.
   #
   # The two vocabularies stay distinct on purpose. An outcome is what one `mix test` did,
-  # refined as far as its exit code, failure witness and output allow (`Command.outcome/5`);
+  # refined as far as its exit code, failure witness and output allow (`Command.outcome/6`);
   # a status is the verdict a reporter shows and the score counts. Several outcomes share a
   # status — `:boot_failure` and `:sigkilled` are harness errors by verdict, refined only so the
   # runner can retry and warn about them differently — and no reporter sees an outcome.
@@ -66,7 +66,7 @@ defmodule Mutare.Runner.OutcomePolicy do
     failed_then_crashed: {:killed, :none},
 
     # The mutation broke the test suite's own compilation: it was detected, so a kill.
-    # `Command.outcome/5` separates it from an infrastructure compile failure (which stays
+    # `Command.outcome/6` separates it from an infrastructure compile failure (which stays
     # `:harness_error`), so it cannot be an infra blip and is not retried.
     suite_compile_error: {:killed, :none},
 

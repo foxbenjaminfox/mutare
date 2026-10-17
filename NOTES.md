@@ -822,7 +822,7 @@ against `mix.lock` either; see "A kept sandbox must do what `deps.get` did") —
 verified: the deps are *not* recompiled
 even though `File.cp_r!` bumps their mtimes (the asymmetry with app sources, which
 *do* recompile on an mtime bump, is why the `--keep-sandbox` notes warn about `cp`
-but this seed is safe). End-to-end through the real `prepare/3`: 5.5 s → ~1.7 s, with
+but this seed is safe). End-to-end through the real `prepare/4`: 5.5 s → ~1.7 s, with
 deps skipped and only the metamutant compiling.
 
 Three load-bearing choices:
@@ -886,7 +886,7 @@ floor reaches 1.20; nothing else depends on it.
 
 **Fix (`Sandbox.Seed.dep_build/3`):** a kept sandbox records, in
 `_build/<env>/.mutare_mix.lock`, the `mix.lock` entry each dep build answers to. Each
-`prepare/3` drops the sandbox's build of every dep whose entry differs from the
+`prepare/4` drops the sandbox's build of every dep whose entry differs from the
 recorded one, then seeds as before: the original's build of it or, failing that, a cold
 compile of that one dep. Unchanged entries keep their reuse. Choices:
 - **The record lives in `_build`, not beside the mirrored `mix.lock`.** The sandbox's
@@ -903,7 +903,7 @@ compile of that one dep. Unchanged entries keep their reuse. Choices:
   has since left the project — nothing in the new VM creates its atom — so every
   removal would have read as no record and dropped every dep build. Evaluating lock
   text creates the atoms it names.
-- **Only an accepted compile vouches for a seeded build.** `prepare/3` keeps in the
+- **Only an accepted compile vouches for a seeded build.** `prepare/4` keeps in the
   record just the entries whose builds it left in place; the whole lock is recorded
   once `mix compile` succeeds (`Sandbox.compiled/2`, from `Runner.Compile`). The first
   version wrote the whole lock at prepare time, reasoning that every build left behind
@@ -1006,7 +1006,7 @@ function signatures. `--no-seed-app-build` (`:seed_app_build` false) opts out wh
 forcing a cold compile — as a diagnostic A/B for the no-op surface or for a paranoid CI.
 Surfaced under `--verbose` (`[done]`): `Seed.app_build/6` returns a `t:summary/0`
 (`:seeded` with reused/recompiled beam counts, `:partial`, a `:fallback` to a cold
-compile, or `:skipped`), which `Sandbox.prepare/3` hands back and `Runner.Compile` relays on
+compile, or `:skipped`), which `Sandbox.prepare/4` hands back and `Runner.Compile` relays on
 the `:on_phase` hook as `{:seed_app_build, summary}`; `Report.Live.Lines.seed_line/1` renders a `✓`/`↺` line for the
 first three (a `:skipped` seed — the broad-run default — stays silent even in verbose), so
 both the speed-up and the otherwise-silent fallback are visible.
@@ -1212,7 +1212,7 @@ Two correctness anchors:
 - **`:suite_compile_error` detection survives.** `--no-compile` skips the *lib* recompile (which
   can't fail per-mutant anyway — it's built once), but `.exs` **test scripts** are still evaluated
   at `mix test` time, so a mutation that breaks a test file at load time still trips the test-file
-  compile banner `outcome/4` reads as a kill.
+  compile banner `outcome/5` reads as a kill.
 
 Implication for tests: `--no-compile` makes `Command.timed_test/5` strictly a *post-compile* tool
 (exactly its production contract). The `Mutare.HarnessTest` first-block tests that drove it directly
@@ -1531,7 +1531,7 @@ by `apps/<app>/test/...`, and per-mutant runs already route to the owning app
 unattributed coverage case, and `:full` mode — to the mutant's owning app **plus
 its transitive dependents**, passing those `apps/<app>/test` dirs instead of
 running every app. The dependency graph is the **declared** inter-app graph, read
-by asking Mix (`Mutare.Runner.AppGraph`: one `mix eval` printing
+by asking Mix (now `Mutare.Project.MixEval.read_graph/3`: one `mix eval` printing
 `Mix.Project.deps_tree/0`); it was first read off the compiled `.app` files'
 `applications` lists, which under-report — see "Umbrella narrowing must follow the
 declared graph" below. An unreadable graph degrades to no narrowing (whole
@@ -1580,19 +1580,24 @@ mutant (`:run_all`, `:full`, an unlabeled-coverage id) narrowed to core's own
 suite alone: a false survivor. (Verified on Elixir 1.19.5; `Mutare.UmbrellaTest`
 pins the case.)
 
-The graph is now the **declared** one, read from Mix itself: `Mutare.Runner.AppGraph`
-runs one `mix eval --no-compile --no-deps-check` in the sandbox that merges
+The graph is now the **declared** one, read from Mix itself: `Mutare.Project.MixEval.read_graph/3`
+(formerly `Mutare.Runner.AppGraph`) runs one `mix eval --no-compile --no-deps-check` in the sandbox that merges
 `Mix.Project.deps_tree/0` from the umbrella root with sibling names in every
 child's `application/0` (`:applications` and `:extra_applications`). Both callbacks
 are evaluated under `MIX_ENV=test`, so `runtime:` is ignored, `only:` applies
 exactly as the test run applies it, and application-only sibling relationships
-that the compiled `.app` records are not lost. The output is sentinel lines
-(`mutare-dep <app> <deps…>`, then `mutare-dep-end`) matched by *name* against the
-discovered apps (never `String.to_atom/1` on subprocess output); a missing app or
-end marker is `:error` → no narrowing, since a missing node would silently hide
-its dependents. Cost: one Mix boot (~2s on a small umbrella), paid only when the
+that the compiled `.app` records are not lost. The output is one facts line (the
+encoding the test-path read uses, "Test paths are read from Mix"), whose app names are
+matched as strings against the discovered apps (never `String.to_atom/1` on subprocess
+output); a missing app or line is `:error` → no narrowing, since a missing node would
+silently hide its dependents. Cost: one Mix boot (~2s on a small umbrella), paid only when the
 selection actually holds a broad run (`CoverageProbe.broad_runs?/1`) — under
-`:tests`/`:coverage` with full attribution it never runs.
+`:tests`/`:coverage` with full attribution it never runs. It stays in the sandbox even
+though the test-path read now runs earlier, against the original, in the same module: that
+read loads no config, and a `deps/0` may depend on it (`if Application.get_env(:web,
+:use_core), do: [{:core, in_umbrella: true}]`). Read there, the edge vanishes and the broad
+run narrows past the dependent that kills — a false survivor `Mutare.UmbrellaTest` pins.
+An early version shared one eval between the two reads and lost the edge this way.
 
 Discarded: parsing `apps/*/mix.exs` statically (a computed `deps/0` is invisible —
 the same reason we never rewrite one, see the `mutare_support` note above);
@@ -1618,7 +1623,7 @@ Two Mix mechanics verified along the way, both load-bearing for the narrowing:
   broad run is the bare whole suite).
 
 ### Sandbox ownership marker `[done]`
-`prepare/3` used to `File.rm_rf!` the sandbox path unconditionally — fine for the
+`prepare/4` used to `File.rm_rf!` the sandbox path unconditionally — fine for the
 default temp dir, but a foot-gun for a user-supplied `--sandbox` (a typo could
 wipe a real directory). It now `claim!`s the path first and only proceeds when
 the path is **absent** (create), an **empty directory** (adopt), or a directory
@@ -1660,14 +1665,14 @@ dir found at an **auto-generated** fresh path is a stale leftover (or an
 astronomically unlikely pid+counter collision) and is now **refused loudly**
 (`refuse_autogen!`) rather than silently clobbered — the safer failure, matching
 `fresh_tmp/1`'s "fail rather than mask a real collision" stance. Refusal can't
-fire on the normal poison-recovery loop: `prepare/3` (and so `claim!`) runs
+fire on the normal poison-recovery loop: `prepare/4` (and so `claim!`) runs
 exactly once per run — retries re-render into the already-claimed sandbox via
 `rematerialize/2` and never re-claim (see below).
 
 ### Stable sandbox across poison retries `[done]`
 `Runner.prepare_compiling/3` recurses to recover from compile-poisoning: drop the
 implicated mutant ids, `Schema.rebuild`, recompile. It used to call
-`Sandbox.prepare/3` *every* attempt — which in the default fresh mode generated a
+`Sandbox.prepare/4` *every* attempt — which in the default fresh mode generated a
 **new** `default_sandbox` path each time (a new `unique_integer`), re-copied the
 whole project, re-seeded deps, and orphaned the previous dir. Pure waste, and it
 meant the run's sandbox path wasn't even stable within the run.
@@ -1715,7 +1720,7 @@ nothing on a re-run. The precondition is already true: the metamutant is
 deterministic for identical input (stable mutant ids), so an unchanged source
 file produces a byte-identical metamutant.
 
-`prepare/3` branches on the flag:
+`prepare/4` branches on the flag:
 - `claim!/2` skips `reset!` on an owned dir (keeps `_build`/`deps`/sources).
 - `default_sandbox/2` returns a **stable** per-project temp dir (a SHA-256 of the
   expanded root) instead of a random one, so `mix mutare --keep-sandbox` alone
@@ -4909,7 +4914,7 @@ copy. In a worktree `.git` is a file naming the real repository, so restoring it
 point git in the sandbox at the user's own index and refs. So the one thing Mutare can
 contribute is the fact only it knows: where the original lives. `Invocation.environment/2` emits it from the
 `:project_root` run option, which every runner phase passes (the one compile
-included, since `mix compile` evaluates config; `AppGraph`'s `mix eval` too). Each
+included, since `mix compile` evaluates config; `Project.MixEval`'s `mix eval` too). Each
 project needs a one-time config change to read it, and no value Mutare could pass
 would avoid that.
 
@@ -5126,9 +5131,9 @@ runs (poison handled at baseline), so a *fresh* compile error during a per-mutan
 test` cannot come from the lib — only from a re-evaluated `.exs` test script the
 mutation broke at load time.
 
-So `Command.outcome/4` refines `outcome/1`'s exit-`1`→`:harness_error` case with the
+So `Command.outcome/5` refines `outcome/1`'s exit-`1`→`:harness_error` case with the
 run's output: a `== Compilation error in file <path> ==` banner whose `<path>` is a
-`.exs` under one of the test paths (`suite_compile_error?/2`) → `:suite_compile_error`, which
+`.exs` under one of the test paths (`suite_compile_error?/3`) → `:suite_compile_error`, which
 `Runner.OutcomePolicy.status/1` maps to `:killed`. Anything else — a lib-file compile error, a
 missing dep, no banner — **stays `:harness_error`** (fail safe: an ambiguous failure
 is never charged as a kill). This is the **only** place the contract reads output
@@ -5172,7 +5177,7 @@ warning's "see the mutant's output to diagnose the sandbox" led nowhere.
 Two engine-side fixes, both confined to the modules that already own these contracts:
 
 - **Recognise + name it** (`Output.boot_failure?/1` → the `:boot_failure` outcome). A
-  third `outcome/4` output-refinement of the otherwise-`:harness_error` bucket, but —
+  third `outcome/5` output-refinement of the otherwise-`:harness_error` bucket, but —
   unlike `:suite_compile_error`/`:atom_exhausted`, which flip to *kills* — this one
   keeps the **harness-error verdict** (`Runner.OutcomePolicy.status(:boot_failure)` →
   `:harness_error`, out of the score). It is purely an internal label that never
@@ -5228,7 +5233,7 @@ died; the only trace is the crash report's `Last message: {:"$gen_cast", {:test_
 truncation — not something to decode a verdict from.
 
 So the test bootstrap now adds a formatter of its own (`Mutare.Sandbox.Command.FailureWitness`),
-which creates a per-run file on the first failure it sees, and `Command.outcome/4` reads it
+which creates a per-run file on the first failure it sees, and `Command.outcome/5` reads it
 **only to refine the harness-error bucket** into `:failed_then_crashed` (a kill, with a
 warning naming the crash: it usually lives in the user's suite and hides that failure's report).
 It does not replace the exit-code contract, which is what the report originally asked for:
@@ -5259,7 +5264,7 @@ It does not replace the exit-code contract, which is what the report originally 
   statistics once the formatters have stopped, and which no option displaces. Such a run
   still has no witness to a failure before a crash; nothing after the crash runs to give one.
   (The first fix passed the names as `--only` instead, so that Mix would fail the run and
-  `Command.outcome/3` could read its message. In an umbrella Mix only prints that message,
+  `Command.outcome/5` could read its message. In an umbrella Mix only prints that message,
   per app, and exits as it otherwise would: the survivor stayed, and the message from one
   app could mask a kill in the next.)
 
@@ -5752,7 +5757,7 @@ aliases exist.
 
 ### The probe's census of test files `[done]` (2026-12-09)
 
-The probe's dump lists every test file the run loaded (`Coverage`'s `test_files`): the
+The probe's dump lists every test file the run loaded (`Coverage`'s `loaded_files`): the
 source of each ExUnit case module in a script Mix itself selected and required. Staging
 measures a first stage against it (below, "A whole-suite mutant tries its covering tests
 first"), and the tests a suite excluded are kept per file of it. Mix's own selection rule —
@@ -8647,7 +8652,7 @@ buys less than the duplication costs:
 The other two items from that pass are documented where they live: the `Uses` env-mirror **seqlock
 invariant** in `Mutare.Transform.Uses.EnvMirror`'s module comment (the home the extraction gave it),
 and the **harness-retry contract** — only `:harness_error` is retried, because the kill outcomes
-`Command.outcome/4` recovers (`:suite_compile_error`, `:atom_exhausted`) are already distinct by the
+`Command.outcome/5` recovers (`:suite_compile_error`, `:atom_exhausted`) are already distinct by the
 time `Runner.run_mutant/6` reads `result.outcome` — at that guard.
 
 ### Mutator capability behaviours — split the `Mutare.Mutator` bag `[done]`
@@ -9195,7 +9200,7 @@ middle one is the trap — the source still comes back **changed**, because the 
 prepended unconditionally, so `!=` cannot be used to recover the outcome.
 
 `project_source/1` therefore returns `{source, hooked?}`, `override_files/3` collects the paths
-that reported `true`, and `prepare/3` threads that set to `app_build/6`. Both sides still start
+that reported `true`, and `prepare/4` threads that set to `app_build/6`. Both sides still start
 from `project_dirs/1` and rebuild the key with the same `Project.project_file/1`; what changed
 is that the stamp now follows an observed outcome instead of an intention.
 
@@ -9229,10 +9234,10 @@ nothing said so: the compile simply ran long enough to look like a hang. Three c
 from one review finding.
 
 **Narrated like Seed's own fallback.** `project_source/1` now returns `{:hooked, source}` or
-`{:declined, source, reason}`. `Sandbox.prepare/3` logs each decline at debug level and fires
+`{:declined, source, reason}`. `Sandbox.prepare/4` logs each decline at debug level and fires
 `{:inference_override_declined, %{file: _, reason: _}}` on `:on_phase`, which `Live` renders under
 `--verbose`. The no-module path is narrated too: it is not a rescue, but it has the same
-symptom. Only `prepare/3` narrates. Poison recovery's `rematerialize/2` never re-wraps, so the
+symptom. Only `prepare/4` narrates. Poison recovery's `rematerialize/2` never re-wraps, so the
 note appears once per run. Verbose-only follows Seed's precedent and is not a settled judgement:
 poison rounds print in every mode for the same "reads as a hang" reason. The cost of every-mode
 here is that a persistent condition (a scaffolding template, a required-in project) would print
@@ -9574,7 +9579,7 @@ file with the suite's filters preserves its exclusions and its siblings' initial
 whole-suite kill stops at its first failure, so what it costs over a first-stage kill is
 loading, and running ahead of the killer, the files the first stage leaves out; a survivor
 pays for the first stage on top of the whole suite. The count is of the suite's test files
-as the probe saw them loaded (`Coverage`'s `test_files`), and of only those under the app's
+as the probe saw them loaded (`Coverage`'s `loaded_files`), and of only those under the app's
 test directories when an umbrella narrows the broad stage to an app
 (`CoverageProbe.scoped/4`, which narrows and decides together once the scopes are known). The
 first version measured against a count of every `*_test.exs` in the umbrella —
@@ -11107,7 +11112,7 @@ harness-retry budget, warned the user to "fix the sandbox", and tripped
 `--max-harness-error-rate`, aborting the whole run. Without the project prefix the same
 mutant is `:killed`.
 
-So `Output.app_start_failure?/1` recognises that failure and `Command.outcome/4` returns a new
+So `Output.app_start_failure?/1` recognises that failure and `Command.outcome/5` returns a new
 `:app_start_failure`, which `MutantRun` records as a kill — the same reasoning as
 `:suite_compile_error`, resting on the same evidence: the baseline and the probe boot *this*
 sandbox green, so the mutation is the only thing that changed. Two guards keep it fail-safe.
@@ -16795,9 +16800,11 @@ the file costs work, as does interrupting a run before it completes.
 `:test_paths` names the directories whose `test_helper.exs` the sandbox wraps. Mutare reads
 each helper from the project and writes the wrapped copy at the same relative path in the
 sandbox, so an entry that leaves the project would do both outside it. The check is split
-in two because the two halves need different things. `Mutare.Options` parses each entry
-lexically, folding `.` and `..` and refusing an absolute path or a climb above the start.
-It has no root, and `Path.safe_relative/1` would follow symlinks from Mutare's own cwd.
+in two because the two halves need different things. `Mutare.RelativePath.fold/1` reads
+each entry lexically, folding `.` and `..` and refusing an absolute path or a climb above
+the start, both for a list in the option (`Mutare.Options`) and for what Mix reports
+(`Mutare.Project.MixEval`). Neither has the root to resolve against, and
+`Path.safe_relative/1` would follow symlinks from Mutare's own cwd.
 `Mutare.Sandbox` then resolves the parsed entry against the root with
 `Path.safe_relative/2`, before it claims the sandbox. A symlink that leads outside is
 refused like a `..`. One that stays inside resolves to its target, and the helper is
@@ -16817,18 +16824,427 @@ A directory the sandbox may create is one `File.stat/1` reports missing (`:enoen
 `File.exists?/1` also answers false for `spec/unit` when `spec` is a file (`:enotdir`).
 Installing a helper there replaced the mirrored file with a directory.
 
-An umbrella refuses any value but `["test"]`. Each app's suite runs from its own `test/`,
-and an app's own `test_paths:` is not read, so honouring the option there would need a
-per-app form. Ignoring it silently would leave the user believing it applied.
+An umbrella refuses a list, since one list could not say which app it meant. Its override
+is a list per app ("An umbrella can name its test paths too").
 
-`Command.outcome/4` takes the test paths because a test script that fails to compile is a
+`Command.outcome/5` takes the test paths because a test script that fails to compile is a
 kill only when the `== Compilation error in file … ==` banner names a script under one.
 Mix names it relative to the app whose suite runs, an umbrella app included (checked with
-`mix test` at an umbrella root, with and without file arguments), which is how the option
-is written. The old reading, any `.exs` with a `test` path component, would have charged a
-broken `spec/` script as a harness error.
+`mix test` at an umbrella root, with and without file arguments). The preceding `==> app`
+heading selects that app's directory and test paths. With no heading every app must
+agree before the decoder counts a kill. Otherwise a `spec/` test directory in one app
+could turn a setup failure in a sibling's `spec/` into a kill.
 
 A configured directory that does not exist still gets a created helper, as `test/` always
 did. A mistyped entry therefore wraps nothing `mix test` loads. The probe then leaves no
 dump, and its `:enoent` line names `test_paths:` as the likely cause rather than refusing
 up front, which would break every project that runs with no `test/` at all.
+
+### Test paths are read from Mix (2026-10-17)
+
+Every app's test directories are read from Mix: its `test_paths:`, or Mix's default.
+`Mutare.Project.TestLayout.read/3` turns the `:test_paths` option into a
+`Mutare.Project.TestLayout`: each app's directories, relative to the root and keyed by the
+app's dir. The sandbox, the umbrella narrowing and the
+test-script decoder all read it. A `test_paths:` list in `.mutare.exs` overrides the read
+for a single app; an umbrella's override is a list per app ("An umbrella can name its test
+paths too").
+
+**A value of its own, not fields on `Mutare.Project`.** A first version stored the paths
+and the graph on `Project`, `nil` until read. A project then existed in two states that
+looked alike. `nil` in the graph meant both "a single app" and "not read yet", and the
+sandbox read the paths itself when its caller had not, behind an "already read" clause.
+`Project` is resolved before the scan and the layout only after it, so they are separate
+values. `Mutare.Runner` reads the layout once and passes it explicitly: to
+`Runner.Compile.run/3` and `Mutare.Sandbox.prepare/4`, to `Project.app_test_scopes/5`,
+and, as its `paths`, into `RunCtx` for the decoder. A function that needs the test paths
+takes a layout, which cannot exist unread.
+
+**Mix is the default for a single app too.** A first version read Mix only for an
+umbrella, which needs the eval for its graph anyway, and had a single app assume `test/`
+unless told `test_paths: :mix`. That kept the failure the option was added for: an app
+whose `mix.exs` sets `test_paths:` never loads the helper Mutare wrapped, records no
+coverage, and runs the whole suite for every mutant, with only the probe's `:enoent` line
+to say why. `mix test` in the sandbox obeys `mix.exs` whatever Mutare assumes, so a second
+copy of the paths in `.mutare.exs` can only drift from it. The boot costs about a second,
+next to a baseline run and a compile. The list stays as the way out for a `mix.exs` that
+cannot be evaluated outside its usual environment.
+
+**When: once there are sites to run, before the sandbox.** The sandbox needs the test
+paths when it writes its helpers. Discovering them in the sandbox would require a second
+step: they would leave the one list of generated files both materialisation modes share,
+a kept sandbox would rewrite each helper twice per run, and a test path that leaves the
+project would be found only after the sandbox was claimed. So it runs against the
+original, in `Mutare.Runner`'s compile prelude: after the zero-sites check, before the
+lock. The scan does not need them, so its errors (no sites, a bad `--only`, a bad ignore
+qualifier) come first, and a `--since` run with nothing changed never boots Mix. A first version read
+before the scan, to fail fast on a broken `mix.exs`; but `mix mutare` run from the project
+has already evaluated that `mix.exs`, so that failure is rare, and the scan's are not.
+Every failure to read or place the paths raises `Mutare.Project.TestPathsError`, which the
+Mix task reports as a clean abort. Discovery receives the same fixed partition as compile
+and baseline. The dependency graph is read separately in the configured sandbox when needed
+for broad runs. When Mix cannot route a directory argument to the app that owns it
+(for example an app root or a shared directory), broad runs cover the whole umbrella.
+
+The same holds for the files a `:tests` or `:coverage` selection names, and missing it made
+false survivors. From the root, Mix hands an argument under `apps/<app>/` to that app alone,
+and every other argument to each app verbatim, read from the app's own directory
+(`Mix.Tasks.Test.run/1`). A file in a shared `integration spec/` names nothing there, and an
+app that finds nothing it was given only prints a note while recursing, so the run passed.
+`Project.test_file_routable?/3` says which files Mix can run by path, and
+`CoverageProbe.route/2` widens every selection naming another to the whole suite. The live
+display counts those apart from the whole-suite runs coverage asked for, since their cause
+differs. The coverage keys a file by its path, not by the app that ran it, so routing must
+hand a file to the app whose suite ran it in the probe. A first version took that app from
+the layout: a file was routable only if one app's test paths alone held it. Review found
+the layout can be wrong about it. With `test_paths:` chosen from config, discovery read
+`alpha`'s as `spec/` and `beta`'s as `test/`, while `mix test` ran nothing in alpha and
+`../alpha/spec` in beta. The probe's helper was wrapped and its files lay in the layout, so
+nothing looked amiss, and a mutant only beta's run of the file killed survived, routed to
+alpha. So the probe now records which app ran each file. Routing reads that record, never
+the layout. A file the probe did not see run under exactly one app is not routable.
+
+Mix removes the app prefix with `String.trim_leading/2`, which removes every leading
+copy. With `test_paths: ["apps/core/spec"]` in core, `apps/core/apps/core/spec/c_test.exs`
+therefore runs `spec/c_test.exs`. A passing test of the same name there hid a kill.
+Both file and directory routing now check that Mix leaves the intended app-relative path.
+
+Narrowing a whole-suite run hands each app a directory, and review found that naming the
+right directory is not enough: Mix must also load the same files from it. Mix matches
+`test_load_filters:` against each file as the directory spells it
+(`Mix.Tasks.Test.classify_test_files/3`), and it strips `apps/<app>/` from an argument
+before handing it to the app. An app whose test path is `Path.expand("test", __DIR__)` and
+whose filter accepts only absolute files therefore loaded `/…/test/a_test.exs` in the
+baseline and the probe, but rejected `test/a_test.exs` in the narrowed run. It ran nothing,
+and the mutant survived. Discovery now marks an app *respelled* when it sets
+`test_load_filters:` and spells a test path otherwise than relative to the app, and
+`Project.app_test_scopes/5` does not narrow an umbrella with such an app (later only the
+sets that hold the app, see below). Declining
+whenever the spelling differs would also have been safe, but `__DIR__` paths are common,
+and the default filter (`_test.exs` at the end) and `test_pattern` (a basename wildcard)
+cannot tell spellings apart, so those runs would lose their narrowing for nothing. A file a
+selection names directly is loaded whatever the filters say, so routing is unaffected.
+
+Review found two holes in that check. It read the spelling from discovery, which loads no
+config, so a child whose config switches a test path to an absolute one passed it, and
+the probe, which compares folded directories, confirmed the layout. And the filters are
+not the only reader of the spelling: `--partitions` sorts an app's files before dealing
+them out (`Mix.Tasks.Test.filter_by_partition/3`). With `test_paths: ["spec",
+Path.expand("test", __DIR__)]` the suite sorts its absolute `test/` first, the narrowed
+run sorts `spec/` first, partition 1 ran a file that never called the mutant, and the
+mutant survived. So the check moved to the probe, where `note_suite/0` reads the
+configured suite, and it records an app respelled when the narrowed spelling could change
+either reading. A prefix every test path shares cannot change the sort, so `__DIR__`
+paths, or `./` throughout, keep their narrowing unless the app also sets filters; paths
+spelled with differing prefixes, or a spelling that does not end in the app-relative
+directory, lose it. Detecting whether a run partitions was not attempted: an alias may pass
+`--partitions`, and an app whose paths mix spellings is rare enough to decline outright.
+Discovery reports no spelling any more.
+
+Mix requires a file at most once per VM (`Kernel.ParallelCompiler.require/2` skips one
+already required), so a file two apps' test paths hold runs under the first app only, and
+the second runs none of it. Which modules are loaded once the umbrella is done cannot tell
+the apps apart; only an event at the time of each app's run can. The first version used
+ExUnit's: the coverage helper joined the formatters in a probe and noted the working
+directory, which an umbrella sets to the running app's, on each `:module_started`. Review
+found a test alias passing `--formatter` (`test --formatter ExUnit.CLIFormatter`) lost
+all of it: Mix configures ExUnit again after requiring the helper, and a formatter given on
+the command line replaces the list the helper extended (`Mix.Tasks.Test.formatter_opts/1`).
+No file had an app, so none was routable and nothing narrowed. The event is now the end of
+each suite. ExUnit keeps `after_suite` callbacks across an umbrella's apps, so the first
+wrapped helper's dump runs for every subsequent suite. Each helper checks the callback
+list before adding it. Registering it unconditionally gave the last app in a 50-app
+umbrella 50 scans of its files and loaded modules. Each helper still notes its suite
+at load time, even when no test runs. The dump claims for the working directory every
+loaded test module no earlier suite claimed (`:ets.insert_new/2`). Both single-app
+and umbrella routing check for a colon component that parses as a positive line number.
+Mix reads `spec:2:cases/a_test.exs` as `spec`, line 2, and `test/mail:delivery_test.exs`
+as a literal filename (`ExUnit.Filters.parse_paths/1`).
+
+A directory named like an option (`--trace/`) is a legal test path, and Mix's option
+parser, at the root and again in each umbrella app, would read it as one. A selected path
+that begins with `-` is spelled from `./` (`Command.test_argv/1`); Mix expands every path
+before it uses it, at the root and when it hands one to an app, so nothing else changes.
+The first version put every path after a `--` instead. Review found that this breaks a
+test alias that appends options after its arguments
+(`fn args -> Mix.Task.run("test", args ++ ["--exclude", "wip"]) end`): after a `--`, Mix
+reads `--exclude` and `wip` as paths, so a selected run ran the excluded test that the
+baseline and the probe had skipped, and reported a false kill. A string alias appends its
+own options before Mutare's, so only a function alias showed it.
+
+**Where: a scratch directory under the project's `_build`.** The cost is that Mutare now
+evaluates the target's `mix.exs` files in their own tree, which nothing did before, so
+what it evaluates is kept to exactly that. Mix must start where it finds no `mix.exs`:
+`mix eval --no-mix-exs` only lets Mix run without one, and started where one exists, Mix
+loads it, and `eval` then reads the config, checks the deps and compiles. It must also
+find no `config/`: Mix's CLI runs `loadconfig` before any task, with or without a project,
+on `config/config.exs` relative to the working directory. The snippet then enters the
+target with `Mix.Project.in_project/4`, which evaluates `mix.exs` and nothing else, and
+raises when it finds none. The eval loads these files
+with `["test"]` in `System.argv/0` and the suite's scheduler count, since either can
+select the test directories.
+
+The first version ran from an empty directory under the system temp dir. A version
+manager that picks Elixir by directory (asdf shims, mise in shim mode) resolves the global
+version there, not the project's pin. The sandbox avoids this because it holds a copy of
+`.tool-versions`. Running in the root itself with `MIX_EXS=/dev/null` was tried next. Mix's
+CLI loads its project only from a regular file, which `/dev/null` is not, so no project
+loaded, but `loadconfig` still evaluated the root's `config/config.exs`. A partition
+fixture's config, which fetches an env var only the sandbox sets, caught it.
+Copying `.tool-versions` into a temp scratch directory was not taken either: it misses
+`.mise.toml`, `.elixir-version` and a pin in a parent directory. A fresh directory under
+`<root>/_build` holds neither file, and version managers search upward from it, so they
+find every pin the user's shell would. `_build` is Mix's own scratch space, and the
+sandbox never copies it. The directory is removed after the read, and so is a `_build`
+the read created, if still empty. If the checkout cannot host scratch, discovery uses
+system temp. The eval starts the owner watcher before entering the target, so an owner
+killed mid-read leaves a scratch directory behind but the child exits. It starts the
+compile's wall-clock watcher too, armed with `--compile-timeout`: in the sandbox both
+watchers live in `config/config.exs`, which this eval never loads, and a `mix.exs` that
+blocks would otherwise hang the run before the compile's cap is armed. The sandbox's graph
+read runs under the same cap. Checked by `mix_eval_test`: with a
+`config/config.exs` that raises, a lib file that does not compile and an unfetched Hex
+dep, the read succeeds and the root's listing is unchanged.
+
+**What a config-free read misses: an umbrella child's config-dependent `project/0`.** The
+graph read stays in the sandbox because a `deps/0` may read application config (NOTES
+"Umbrella narrowing must follow the declared graph"). The same holds for `test_paths:` only
+in part, and the difference is when Mix evaluates `project/0` (checked on Elixir 1.20.5). A
+single app's `project/0` runs when its `mix.exs` loads, before `loadconfig`, so even a
+plain `mix test` never shows it the config, and the config-free read agrees with Mix. An
+umbrella child's `project/0` runs after the root's config has loaded, when Mix enters the
+child from the root. A child with `test_paths: Application.get_env(:child, :tp, ["spec"])`
+and `["test"]` in the config gets `["test"]` from `mix test` at the root but `["spec"]` from
+this read, and from `mix test` run inside the child. Mutare wraps the wrong helper.
+
+A first version of this note called that a slow run, not a wrong verdict. Review showed
+otherwise. Recording starts in the first helper Mutare wrapped, and an umbrella runs its
+apps' suites one after another in one VM. An app whose suite runs before then records
+nothing, but a later sibling's helper still writes the dump. Its mutants were then filed
+`:no_coverage`, and its tests were left out of every other mutant's selection. So the probe
+now checks for it, while the read stays as it is. Loading the root config here would
+evaluate it in the user's tree, which this read exists to avoid, and re-reading in the
+sandbox costs a Mix boot on every umbrella run. The `:harness` bootstrap notes which ExUnit
+test modules are already loaded when it creates the capture tables
+(`Recorder.tables_ast/1`). Mix requires an app's helpers before loading its tests, and no
+one purges test modules, so in a probe any such module belongs to an app whose suite ran
+unrecorded. Review found a suite that leaves no such module: a test script that checks the
+code as it loads and defines no test module. So the bootstrap also notes which
+`test_helper.exs` files Mix has already required (`Code.required_files/0`, which lists a
+file only once it has been evaluated, so not the helper doing the noting). Mix raises unless
+every test path of an app holds a helper, and requires them all before the app's scripts,
+so any app suite that began before recording shows. Other required files are left out: a
+`mix.exs` may require one of its own. The dump names their files, `Coverage.read_dump/2` refuses it
+(`{:unrecorded_tests, files}`), and the probe degrades to run-all with a line naming the
+first file. Aborting was rejected while an umbrella had no override, since such a user could then
+not run at all. It has one now ("An umbrella can name its test paths too") and the degrade
+stays: it is the safe reading, and its line names the override. The check costs no Mix boot, and it
+catches any other way an app's suite runs before a helper Mutare wrapped.
+
+The check includes a single app's earlier helpers too. Mix requires all helpers before
+loading the tests, but a helper can itself call code under test. With `test_paths:` set
+to `["spec"]` in the checkout and `["test", "spec"]` in the sandbox, the first helper
+computed a value the test in `spec/` asserted. Ignoring that helper filed a mutant the
+test killed as `:no_coverage`. Naming both directories in `.mutare.exs` starts recording
+in time and restores selection.
+
+Run-all is not enough on its own: the misread layout would still narrow each whole-suite
+run to the wrong directories, and the mutant survived when tried that way. A first fix
+turned the narrowing off for this one degrade. A second review found the case it missed:
+when every app is misread, no helper Mutare wrapped runs at all, the probe degrades with no
+dump (`:enoent`), and the narrowing went ahead. So narrowing now needs the probe's positive
+word instead of the absence of one particular failure. The dump lists every test file the
+suite ran (each loaded ExUnit module's source), each with the apps the probe saw run it,
+and `Mutare.Runner` narrows an umbrella's whole-suite runs only when every one ran under
+an app whose test directories hold it (`TestLayout.misplaced/2`). A first version asked
+only that every file lie in *some* app's directories, which the alpha/beta layout above
+passed. A file several apps' directories hold may have run under any one of them, by Mix's
+once per VM, so that still confirms. A probe that left no dump confirms nothing.
+
+That check reads the layout in one direction only: every test that ran lies where the
+layout says. Review found the other. A child whose config-free read is
+`["test", "spec"]` and whose suite runs `["test"]` passes it, and narrowing then hands Mix
+both directories by path. Mix runs any directory it is given, inside its test paths or not,
+and without the helper of one outside them, so `spec/`'s tests ran in every whole-suite run
+of that app and made a false kill. So the dump also records, per app directory, the test
+directories its suite used, as `Mix.Tasks.Test` computes them: `Mix.Project.config()`
+holds the app's project, config loaded, while its helper runs and while its suite does.
+Every helper Mutare wrapped notes it as Mix evaluates it, and so does each suite's end. The
+helper covers an app with no test file, which runs no suite, and the suite's end covers an
+app whose helper another app already required. An umbrella narrows only when every app's
+recorded directories equal the layout's (`TestLayout.unconfirmed_suites/2`). An app the
+layout gives directories that the probe never saw has none of its suite's helpers wrapped,
+which is a misread too. A single app is not checked, since nothing narrows there, and one
+with no test file leaves no dump to record its suite in. A misplaced
+file is named in a warning in any project; one outside the layout also because a test
+script there that a mutant breaks decodes as a harness error, not a kill, which is the safe
+direction.
+
+Equal directories still do not show that the suite ran them whole. Review found a root test
+alias that ran `test apps/alpha/spec/unit` with alpha's `test_paths:` `["spec"]`: the probe
+recorded `spec` for alpha's suite, every file that ran lay in it, and a narrowed run
+appended `apps/alpha/spec` to the alias's arguments. Mix ran the whole directory, and a test
+in `spec/other/` that the suite never ran killed a mutant the suite let survive. So each
+suite's end also records whether the suite left out a file its directories hold, as a
+`mix test` given no path would load them: every `test_pattern` match that
+`test_load_filters:` accepts, against `Code.required_files/0`. Such an app, like a
+respelled one, is *unnarrowable* (`Mutare.Coverage`'s `unnarrowable`), and an umbrella with
+one did not narrow. The helper's own note comes before the suite loads anything, so an app
+counts as partial until its suite ends. Reading the alias's arguments was not an option:
+nothing in the VM keeps them. The check copies Mix's choice of files, which is private to
+`Mix.Tasks.Test`. Where a later Mix loads fewer files, the check declines more often, which
+is the safe direction. Where it loads more, the check could miss a restriction. A suite that
+partitions (an alias's `--partitions`) leaves files out too, and loses its narrowing.
+Single apps skip the check.
+
+The choice differs by version, and the first copy was 1.19's alone: every `test_pattern`
+match (any `.ex` or `.exs` by default) that `test_load_filters:` accepts (`_test.exs` by
+default). Mix 1.18, which Mutare supports, has no load filters and loads every match of a
+narrower default, `*_test.exs`. The defaults agree, but a 1.18 suite with
+`test_pattern: "*_spec.exs"` had its matches filtered by a `_test.exs` default Mix never
+applied there. No file was left to be left out, so the suite could never read as partial,
+which is the unsafe direction. `HelperTemplate.suite_files/3` takes which Mix is choosing,
+from the running Elixir's version, since Mix is versioned with it.
+
+A filter that is a function was at first called again by the check. A second call need not
+answer as the first did: Mix calls each filter once per file in its task process, and the
+suite's end runs in another, so a filter that reads its process dictionary answers the
+check otherwise than it answered Mix, and one that raises there raises in the after-suite
+callback, before the dump is written. So the check calls none, and an app with a function
+in `test_load_filters:` is unnarrowable for that reason alone (`unnarrowable/2` in the
+helper). A version in between noted the answers instead: the sandbox's `project/0` hook
+(`Sandbox.CompilerOptions`, there for `infer_signatures`) wrapped each function, in the
+probe, with one that recorded `{{cwd, file}, accepted?}` in an ETS table for the helper to
+read. It was taken out. It bought back the narrowing of whole-suite runs, for the sets
+holding an umbrella app that sets a function filter, at the price of a third contract
+between `Recorder`, the project hook and the helper, a wrapper around the user's own
+function inside Mix's file choice, and a case it still declined (a file under the test
+paths that no function was asked about). The argument for it was that Mix documents its
+own default as a function (`&String.ends_with?(&1, "_test.exs")`), so a project that
+writes its filter that way is ordinary, and losing the narrowing with nothing to say why
+was the real cost. That is answered by saying why. Each unnarrowable app now carries its
+reason (`t:Mutare.Coverage.unnarrowable/0`: `:function_load_filter`, `:respelled`,
+`:partial`), and when the selection holds whole-suite runs the runner warns once per app
+with the reason and what changes it: a filter written as a regex or a file name, test
+paths spelled relative to the app, a `test` alias that does not narrow the suite. Asking
+Mix instead, with a narrowed `mix test --dry-run` compared against what the probe's
+suites loaded, would retire both copies of Mix's file choice (`respelled?/2`,
+`partial?/2`) and the function case with them, at the cost of a boot that loads every
+test file. It was not taken here.
+
+**An unnarrowable app costs the sets it is in, not the umbrella.** `app_test_scopes/5`
+refused every set when any app was unnarrowable. The reason an app is unnarrowable is that
+a run handing it its directories would load or deal out other files than its suite did,
+and that only matters to a run that hands it any. From the root, Mix gives an argument
+under `apps/<app>/` to that app alone, and an app left with none of the paths it was
+given returns without running (`Mix.Tasks.Test.run/1`). A set is an app and the apps that
+depend on it, so a set without the unnarrowable app never asks it to reproduce its suite,
+and is narrowed; a set with it keeps the whole suite. An app whose test alias names a
+path of its own is left with that one, and runs it in every narrowed run as it did in
+the probe (checked on a two-app umbrella): tests the whole suite runs too, so they cost
+time and no verdict. The two umbrella-wide conditions stay as they were. A suite the
+probe saw use other directories than the layout's (`TestLayout.unconfirmed_suites/2`)
+says Mutare misread the project, and then no set can be trusted. A test path Mix cannot
+be handed for its app may lie in another app's directory, and Mix requires a file once
+per VM: the files there ran in the probe under whichever of the two apps came first,
+and a set that holds only the other would run them under that one. The live display
+took `app_scoped?` to mean every whole-suite run was narrowed, which a missing test
+directory could already make false and this makes routine, so the runner now names
+the mutants left with the whole umbrella (`unscoped_ids`), with the reader each run
+uses (`TestSelection.narrow_to_app/3`).
+
+The probe's root is the sandbox's physical path (`Sandbox.Paths.resolve_path/1`). Mix's
+working directory has its symlinks resolved, so the sources the compiler records do too,
+and relativising them against the path as written left them absolute under a symlinked
+parent. Every file then lay outside the layout and no umbrella file was routable. macOS's
+temp directory, where the sandbox lives by default, is under the `/var -> private/var` link.
+
+What this does not fix is a `test_paths:` entry fixed as an absolute path into the
+checkout, rather than built from `__DIR__`. Discovery makes both relative, and the sandbox
+copy of such a `mix.exs` still names the original, so `mix test` there loads the
+checkout's unwrapped helper and tests. Telling the two apart needs the `mix.exs` evaluated
+from a second location, which means a copy that may read files beside it, or a Mix boot in
+the sandbox on every run. The harm is loud rather than wrong: the probe leaves no dump or
+names the absolute files, both say why, and a test script a mutant breaks counts as a
+harness error. A path that breaks Mutare's copy is one that breaks every other checkout too,
+which is reason enough to build it from `__DIR__`.
+
+**A project Mix finds no test directory in is refused.** With no `test_paths:` and no
+`test/`, Mix's default is no test paths, so no helper is wrapped, nothing writes a dump,
+and the probe degrades to running every mutant, each against a suite of no tests. Before
+Mix was asked, Mutare's own `["test"]` default created `test/test_helper.exs`, Mix then
+saw `test/`, and the empty dump filed every mutant `:no_coverage`. A run now stops before
+the sandbox instead (`Runner.require_tests!/2`): no suite, nothing to run a mutant
+against. The compile-only preflight does not ask.
+
+A shortcut stood here first. It kept the probe and read a green one that left no dump as
+covering nothing, on Mix's own word, the `There are no tests to run` line. Review found
+the line speaks for one `mix test`, and a `test` alias may run several, so the bootstrap
+gained a `System.at_exit/1` callback that wrote a witness file when the VM had loaded no
+test module. Review then found a script that asserts as it loads and defines no module,
+so the witness also needed `Code.required_files/0` to hold nothing under the root; and a
+script an alias evaluates with `Code.eval_file/1` still passed for none. All of it
+served a project with no tests, and each hole was a `test` alias that writes its suite as
+it runs. Mix computes its default (`test/`, if it exists) only as the test task runs,
+after such an alias, so nothing read before the sandbox can tell that project from one
+with no tests. It is left to say so: the refusal names `test_paths:` in `.mutare.exs`, a
+named directory that does not exist yet gets a wrapped helper as `test/` always did ("A
+test path stays inside the project"), and an alias that writes its own helper over that
+one leaves no dump and degrades to run-all, as before. A project with no tests that
+names `test/` gets the old reading back, every mutant `:no_coverage`.
+
+An app that sets no `test_paths:` gets Mix's own default — `["test"]` when that directory
+exists, otherwise none — so an umbrella app without tests gets no helper, as before. A
+path Mix reports absolute (`Path.expand("…", __DIR__)` is a common spelling) is made
+relative to the root inside the snippet, from `File.cwd!/0`, so the root and the path are
+spelled with the same resolved symlinks. Folding is lexical, which is wrong for a `..` that
+follows a symlink (`hop/../spec`, `hop` a link): Mix lists the test files where the OS goes,
+then loads each, and the helper, from the folded spelling (`Code.require_file/1` expands
+lexically), so the coverage would name files that are not the ones listed. The snippet
+compares the directory the OS reaches at each path with the one at its folded spelling,
+and raises when they differ. Only discovery checks: a `.mutare.exs` list arrives folded, and
+it is the user's own spelling of the paths.
+
+The results come back as one base64 line of the external term format, decoded `:safe` and
+with every name and path a string: a path may hold a space, which the old space-separated
+sentinel lines could not carry. A failed eval, or a missing line, raises
+`Mutare.Project.TestPathsError` — without the test paths no helper can be placed. So does
+Mix disagreeing with `Mutare.Project`'s file-based reading of whether the target is an
+umbrella, since one of the two then misread it. A graph Mix could not build stays `:error`
+and only costs the narrowing, as before.
+
+### An umbrella can name its test paths too (2026-12-10)
+
+Discovery evaluates each `mix.exs` with no config loaded, and until now only a single app
+could say its test paths itself. An umbrella child's `project/0` is the one place where
+that falls short twice over: `mix test` at the root evaluates it after the root's config
+has loaded ("Test paths are read from Mix"), so it may read application config, and a
+`test_paths:` chosen there is misread, while an `Application.fetch_env!/2` there raises.
+Built to check: a two-file umbrella whose child calls `fetch_env!` in `project/0` passes
+`mix test`, and the read aborted the run with nothing the user could set, since an
+umbrella refused the list.
+
+`test_paths:` in `.mutare.exs` now also takes a keyword list or map from app to paths
+(`test_paths: [web: ["spec"]]`). The key is the name of the app's directory under
+`apps/`, not the `app:` its `mix.exs` sets: that is how `Mutare.Project` names an app
+(`discover_apps/1` reads the directories, and `--app` takes the same names), and with a
+map no `mix.exs` is evaluated to learn another. The two usually agree. Where they do not,
+the refusal of an unknown key lists the names that are valid. Three choices:
+
+- **Relative to the app.** The entries are what that app's `mix.exs` would give, so the
+  user copies them. `Mutare.Options` can therefore only check their shape: folding one
+  needs the app's directory, and `../shared` from an app may still lie in the project.
+  `TestLayout.read/3` joins, folds and refuses what leaves the project.
+- **It replaces the read, it does not amend it.** An override merged into Mix's answer
+  would still need the eval to succeed, which is the case the override exists for. So
+  with a map no `mix.exs` is evaluated before the sandbox, as with a single app's list.
+- **An app left out gets Mix's default,** `test/` when the app has that directory, read
+  from the filesystem. The map then names only the apps whose tests live elsewhere, and
+  one entry is enough to turn the read off.
+
+The probe checks a named layout as it checks a read one (`TestLayout.misplaced/2`,
+`unconfirmed_suites/2`), so a wrong entry costs the narrowing and earns a warning, not a
+verdict. Every message that reports a failed or misread evaluation quotes the option in
+the shape the project needs, from the one `TestLayout.override_example/1`: the eval's
+failure (`MixEval`), the probe's unrecorded-tests and no-dump lines (`Live.Lines`), and
+the runner's misplaced-file and unconfirmed-suite warnings.

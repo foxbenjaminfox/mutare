@@ -1,7 +1,7 @@
 defmodule Mutare.Runner.Compile do
   @moduledoc false
   # The one metamutant compile plus its poison-recovery loop, extracted from `Mutare.Runner`.
-  # `run/2` materialises and claims the sandbox, compiles it once, and — on a poisoned compile —
+  # `run/3` materialises and claims the sandbox, compiles it once, and — on a poisoned compile —
   # drops the implicated mutants, rebuilds into the *same* sandbox, and recompiles (bounded),
   # distinguishing dependency/timeout failures (never recovered) from compile-poisoning. It hands
   # `Mutare.Runner` back `{:ok, schema, sandbox, recovery}` (the possibly-rebuilt schema and the
@@ -15,6 +15,7 @@ defmodule Mutare.Runner.Compile do
   # `Recovery`.
 
   alias Mutare.{Poison, Schema, Sandbox, Selector}
+  alias Mutare.Project.TestLayout
   alias Mutare.Run.Context
   alias Mutare.Runner.Compile.Recovery
   alias Mutare.Runner.Partitions
@@ -25,13 +26,13 @@ defmodule Mutare.Runner.Compile do
   # loop. The sandbox path is fixed here for the whole run — a poison retry re-renders the
   # rebuilt schema into this *same* dir — so there are no orphaned dirs and ownership is
   # claimed exactly once. The project root is the context's `copy_root` (the caller resolved the
-  # project). Returns `{:ok, schema, sandbox, recovery}` or `{:error, reason, detail, sandbox}`;
-  # either way the sandbox is handed back so `with_compiled_sandbox/3` owns cleanup uniformly
+  # project), and `layout` names the test helpers the sandbox wraps. Returns `{:ok, schema, sandbox, recovery}` or `{:error, reason, detail, sandbox}`;
+  # either way the sandbox is handed back so `with_compiled_sandbox/4` owns cleanup uniformly
   # (this function never cleans up itself).
-  @spec run(Schema.t(), Context.t()) ::
+  @spec run(Schema.t(), Context.t(), TestLayout.t()) ::
           {:ok, Schema.t(), Path.t(), Recovery.t()} | {:error, atom(), String.t(), Path.t()}
-  def run(schema, %Context{} = context) do
-    {sandbox, materialized} = Sandbox.prepare(root(context), schema, context)
+  def run(schema, %Context{} = context, %TestLayout{} = layout) do
+    {sandbox, materialized} = Sandbox.prepare(root(context), schema, layout, context)
     narrate_materialization(Context.hook(context, :on_phase), materialized)
     compile_with_recovery(context, sandbox, schema, %Recovery{})
   end

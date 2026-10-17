@@ -3,6 +3,9 @@ defmodule Mutare.CoverageStartupRunnerTest do
   # group (`test_helper.exs` says why there are three).
   use ExUnit.Case, async: true, group: :subprocess_3
 
+  # A single app's default layout: the decoder's test paths, keyed by the app's directory.
+  @test_paths %{"." => ["test"]}
+
   import ExUnit.CaptureLog, only: [capture_log: 1]
 
   alias Mutare.{Coverage, RuntimeId}
@@ -114,14 +117,14 @@ defmodule Mutare.CoverageStartupRunnerTest do
         |> Enum.reject(&String.starts_with?(&1, "    "))
         |> Enum.join("\n")
 
-      assert Mutare.Sandbox.Command.outcome(1, without_frames, :none, ["test"]) ==
+      assert Mutare.Sandbox.Command.outcome(1, without_frames, :none, @test_paths) ==
                :app_start_failure
 
       assert Mutare.Sandbox.Command.outcome(
                1,
                String.replace(without_frames, marker, ""),
                :none,
-               ["test"]
+               @test_paths
              ) ==
                :harness_error
     end
@@ -416,13 +419,14 @@ defmodule Mutare.CoverageStartupRunnerTest do
         |> Enum.reject(&String.contains?(&1, [runtime_path, "Config.__eval__!/3"]))
         |> Enum.join("\n")
 
-      assert Mutare.Sandbox.Command.outcome(1, without_frames, :none, ["test"]) ==
+      assert Mutare.Sandbox.Command.outcome(1, without_frames, :none, @test_paths) ==
                :app_start_failure
 
       without_marker =
         String.replace(without_frames, Mutare.Sandbox.RuntimeConfig.failure_marker(), "")
 
-      assert Mutare.Sandbox.Command.outcome(1, without_marker, :none, ["test"]) == :harness_error
+      assert Mutare.Sandbox.Command.outcome(1, without_marker, :none, @test_paths) ==
+               :harness_error
     end
   end
 
@@ -479,7 +483,7 @@ defmodule Mutare.CoverageStartupRunnerTest do
         |> Enum.reject(&String.contains?(&1, ["runtime.exs", "Config.__eval__!/3"]))
         |> Enum.join("\n")
 
-      assert Mutare.Sandbox.Command.outcome(1, without_frames, :none, ["test"]) ==
+      assert Mutare.Sandbox.Command.outcome(1, without_frames, :none, @test_paths) ==
                :app_start_failure
     end
   end
