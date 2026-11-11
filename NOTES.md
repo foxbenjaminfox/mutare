@@ -15196,6 +15196,14 @@ would cost time for no site. A whole-file marker in `:only_lines` was considered
 listing the lines is exactly what the diff yields once the file is added, so both routes into
 the scope agree, and `:only_lines` keeps one entry shape.
 
+### `--since` strips the patch header's pathname delimiter (2026-11-11)
+
+Git appends a tab to an unquoted patch-header pathname containing a space. That delimiter
+was retained in the path, so no discovered source matched it. It is now removed before
+C-unquoting; actual tabs in a filename remain escaped until decoding. The regression test
+checks that staging files with spaces, tabs and newlines leaves their changed-line scope
+unchanged.
+
 ### The human report lists uncovered lines, not uncovered mutants (2026-09-27)
 
 The human report counted `:no_coverage` mutants in its summary but never said where they

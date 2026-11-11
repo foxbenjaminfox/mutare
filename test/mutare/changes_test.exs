@@ -84,6 +84,24 @@ defmodule Mutare.ChangesTest do
               ])}
   end
 
+  test "decodes whitespace in paths without retaining the diff header's tab delimiter", %{
+    repo: repo
+  } do
+    names = ["lib/with space.ex", "lib/with \ttab.ex", "lib/with\nnewline.ex"]
+
+    for name <- names do
+      File.write!(Path.join(repo, name), "defmodule Space do\n  def f, do: 1\nend\n")
+    end
+
+    # Staging must not change the scope: untracked paths arrive NUL-delimited,
+    # whereas the patch has raw, tab-terminated or C-quoted header paths.
+    expected = {:ok, MapSet.new(for name <- names, line <- 1..3, do: {name, line})}
+    assert Changes.since(repo, "HEAD") == expected
+    git!(repo, ["add", "lib"])
+
+    assert Changes.since(repo, "HEAD") == expected
+  end
+
   test "reports a non-ASCII path verbatim, not git's octal-escaped form", %{repo: repo} do
     # Git C-quotes non-ASCII pathnames by default (`"b/lib/caf\303\251.ex"`),
     # which no discovered file matches — so `--since` would silently mutate

@@ -143,7 +143,9 @@ defmodule Mutare.Changes do
 
   # Header region (no hunk body pending). New-side file name, then hunk headers.
   defp parse_line("+++ " <> path, {_file, 0, 0, acc}) do
-    case unquote_path(path) do
+    # Git terminates an unquoted name containing a space with a tab. A tab in
+    # the name itself is C-quoted, so strip the delimiter before decoding.
+    case path |> String.trim_trailing("\t") |> unquote_path() do
       "/dev/null" -> {nil, 0, 0, acc}
       "b/" <> file -> {file, 0, 0, acc}
       file -> {file, 0, 0, acc}
