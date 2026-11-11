@@ -15203,6 +15203,13 @@ lines as additions, then failed to consume the context and missed later files. `
 now explicitly disables inter-hunk context, preserving the zero-context source-diff contract
 at the producer. The regression test checks both separated edits and a later changed file.
 
+### `--since` reads source lines instead of text conversion output (2026-11-11)
+
+A configured `textconv` driver supplied converted content and its line numbers instead of
+the source's, silently changing the mutation scope. `Changes` now disables text conversion
+alongside its existing external-diff and color controls. The regression test installs a
+driver whose output differs from the source and checks the original source's changed line.
+
 ### `--since` strips the patch header's pathname delimiter (2026-11-11)
 
 Git appends a tab to an unquoted patch-header pathname containing a space. That delimiter

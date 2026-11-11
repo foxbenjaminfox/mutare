@@ -116,6 +116,16 @@ defmodule Mutare.ChangesTest do
     assert Changes.since(repo, "HEAD") == expected
   end
 
+  test "compares source lines rather than a diff driver's text conversion", %{repo: repo} do
+    File.write!(Path.join(repo, ".gitattributes"), "*.ex diff=hidden\n")
+    git!(repo, ["add", ".gitattributes"])
+    commit!(repo)
+    git!(repo, ["config", "diff.hidden.textconv", "echo hidden"])
+    File.write!(Path.join(repo, "lib/b.ex"), "defmodule B do\n  def g, do: 3\nend\n")
+
+    assert Changes.since(repo, "HEAD") == {:ok, MapSet.new([{"lib/b.ex", 2}])}
+  end
+
   test "reports a non-ASCII path verbatim, not git's octal-escaped form", %{repo: repo} do
     # Git C-quotes non-ASCII pathnames by default (`"b/lib/caf\303\251.ex"`),
     # which no discovered file matches — so `--since` would silently mutate

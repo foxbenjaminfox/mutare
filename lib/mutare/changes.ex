@@ -34,11 +34,11 @@ defmodule Mutare.Changes do
 
   Uses `git diff -U0 --relative`, run with `root` as the working dir, so paths
   are scoped to and relative to `root`. The diff command disables
-  presentation/user hooks and pins prefixes because the output is parsed, and
-  turns off `core.quotePath` so a non-ASCII pathname is returned verbatim rather
-  than octal-escaped. `-U0` drops context lines so only genuinely-added lines
-  land in the set; inter-hunk context is disabled even when configured by the user.
-  Pure deletions contribute nothing (their file drops out
+  presentation/user hooks (including text conversion) and pins prefixes because
+  the output is parsed, and turns off `core.quotePath` so a non-ASCII pathname is
+  returned verbatim rather than octal-escaped. `-U0` drops context lines so only
+  genuinely-added lines land in the set; inter-hunk context is disabled even when
+  configured by the user. Pure deletions contribute nothing (their file drops out
   entirely if it has no other changes). Returns `{:error, detail}` if git fails
   (no repo, bad ref, git missing) or finds no merge base (unrelated histories,
   or a shallow clone missing the fork point).
@@ -78,6 +78,7 @@ defmodule Mutare.Changes do
       "core.quotePath=false",
       "diff",
       "--no-ext-diff",
+      "--no-textconv",
       "--no-color",
       "--src-prefix=a/",
       "--dst-prefix=b/",
