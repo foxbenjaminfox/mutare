@@ -13,7 +13,16 @@ defmodule Mix.Tasks.Mutare.InstallTest do
 
   defp project(deps, extra_files \\ %{}) do
     files = Map.put(extra_files, "mix.exs", mix_exs(deps))
-    test_project(files: files)
+    project_from_files(files)
+  end
+
+  # Igniter.Test's glob scan matches absolute fixture paths, so a hidden ancestor
+  # such as `.codex` keeps them out of the rewrite. Load the supplied files by
+  # name so the checkout's location cannot determine which fixtures are present.
+  defp project_from_files(files) do
+    Enum.reduce(files, test_project(files: files), fn {path, _content}, igniter ->
+      Igniter.include_existing_file(igniter, path, required?: true)
+    end)
   end
 
   defp mix_exs(deps) do
@@ -447,12 +456,10 @@ defmodule Mix.Tasks.Mutare.InstallTest do
     {_, general, _} = igniter_written_mutare()
 
     igniter =
-      test_project(
-        files: %{
-          "mix.exs" =>
-            mix_exs([]) |> String.replace("[]", ~s([{:mutare, "#{general}", only: @envs}]))
-        }
-      )
+      project_from_files(%{
+        "mix.exs" =>
+          mix_exs([]) |> String.replace("[]", ~s([{:mutare, "#{general}", only: @envs}]))
+      })
       |> install()
 
     assert {:ok, declaration} = Deps.get_dep(igniter, :mutare)
@@ -500,7 +507,7 @@ defmodule Mix.Tasks.Mutare.InstallTest do
     # Formatted, as Igniter writes it back, so an edit that changes nothing leaves the file
     # byte-identical and `assert_unchanged/2` can tell.
     formatted = IO.iodata_to_binary([Code.format_string!(mix_exs), "\n"])
-    test_project(files: %{"mix.exs" => formatted})
+    project_from_files(%{"mix.exs" => formatted})
   end
 
   defp mix_exs_content(igniter) do
