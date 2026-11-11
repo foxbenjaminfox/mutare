@@ -15196,6 +15196,13 @@ would cost time for no site. A whole-file marker in `:only_lines` was considered
 listing the lines is exactly what the diff yields once the file is added, so both routes into
 the scope agree, and `:only_lines` keeps one entry shape.
 
+### `--since` disables configured inter-hunk context (2026-11-11)
+
+`diff.interHunkContext` fused separate edits even with `-U0`: the parser counted unchanged
+lines as additions, then failed to consume the context and missed later files. `Changes`
+now explicitly disables inter-hunk context, preserving the zero-context source-diff contract
+at the producer. The regression test checks both separated edits and a later changed file.
+
 ### `--since` strips the patch header's pathname delimiter (2026-11-11)
 
 Git appends a tab to an unquoted patch-header pathname containing a space. That delimiter

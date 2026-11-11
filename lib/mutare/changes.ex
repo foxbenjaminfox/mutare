@@ -37,7 +37,8 @@ defmodule Mutare.Changes do
   presentation/user hooks and pins prefixes because the output is parsed, and
   turns off `core.quotePath` so a non-ASCII pathname is returned verbatim rather
   than octal-escaped. `-U0` drops context lines so only genuinely-added lines
-  land in the set; pure deletions contribute nothing (their file drops out
+  land in the set; inter-hunk context is disabled even when configured by the user.
+  Pure deletions contribute nothing (their file drops out
   entirely if it has no other changes). Returns `{:error, detail}` if git fails
   (no repo, bad ref, git missing) or finds no merge base (unrelated histories,
   or a shallow clone missing the fork point).
@@ -81,6 +82,7 @@ defmodule Mutare.Changes do
       "--src-prefix=a/",
       "--dst-prefix=b/",
       "-U0",
+      "--inter-hunk-context=0",
       "--relative",
       base
     ]

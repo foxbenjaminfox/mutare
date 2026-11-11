@@ -84,6 +84,20 @@ defmodule Mutare.ChangesTest do
               ])}
   end
 
+  test "ignores inter-hunk context configured for human-readable diffs", %{repo: repo} do
+    git!(repo, ["config", "diff.interHunkContext", "10"])
+
+    File.write!(
+      Path.join(repo, "lib/a.ex"),
+      "defmodule Renamed do\n  def f, do: 1\nend # changed\n"
+    )
+
+    File.write!(Path.join(repo, "lib/b.ex"), "defmodule B do\n  def g, do: 3\nend\n")
+
+    assert Changes.since(repo, "HEAD") ==
+             {:ok, MapSet.new([{"lib/a.ex", 1}, {"lib/a.ex", 3}, {"lib/b.ex", 2}])}
+  end
+
   test "decodes whitespace in paths without retaining the diff header's tab delimiter", %{
     repo: repo
   } do
