@@ -420,6 +420,54 @@ defmodule Mutare.TransformCallSkipTest do
     end
   end
 
+  describe "the built-in logging skips" do
+    @logging_source """
+    defmodule Logs do
+      require Logger
+
+      def macro(x), do: Logger.info("got \#{x + 1}", n: x * 2)
+      def piped(x), do: (x + 1) |> inspect() |> Logger.debug()
+      def level(x), do: Logger.log(:warning, fn -> "n=\#{x - 1}" end)
+      def bare(x), do: Logger.bare_log(:info, "v \#{x + 1}")
+      def erlang(x), do: :logger.error(%{n: x + 1})
+
+      def imported(x) do
+        import Logger, only: [error: 1]
+        error("v \#{x + 1}")
+      end
+
+      def metadata(x), do: Logger.metadata(n: x + 1)
+    end
+    """
+
+    @logging_calls [
+      {Logger, [:log, :bare_log, :info, :debug, :error], :expression},
+      {:logger, :error, :expression}
+    ]
+
+    defp logging_sites(opts) do
+      Mutare.Transform.transform_string_with_sites(
+        @logging_source,
+        [mutators: @values ++ [Mutare.Mutators.Arithmetic]] ++ opts
+      )
+    end
+
+    test "a logging call is inert by default, in every written form; Logger.metadata/1 is not" do
+      %{metamutant: meta, sites: sites} = logging_sites([])
+
+      # The piped `x + 1` is `Logger.debug`'s argument 0, so it is skipped with the call.
+      assert sites |> Enum.map(& &1.line) |> Enum.uniq() == [15]
+      assert_compiles(meta)
+    end
+
+    test "a configured route at the same key brings the arguments back" do
+      %{sites: sites} = logging_sites(call_routes: @logging_calls)
+
+      assert sites |> Enum.map(& &1.line) |> Enum.uniq() |> Enum.sort() ==
+               [4, 5, 6, 7, 8, 12, 15]
+    end
+  end
+
   describe "structural heads — :skip is honoured on every form, and is the only route they take" do
     # A route names a resolved head, whatever the analyzer does with it: `Kernel.if/2` is a macro
     # like any other to the registry. The analyzer's dedicated clauses (`if`, the connectives, the

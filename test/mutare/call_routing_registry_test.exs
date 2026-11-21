@@ -169,6 +169,20 @@ defmodule Mutare.CallRouting.RegistryTest do
                Macros.lookup(registry, [:Kernel], :destructure, 2)
     end
 
+    test "the logging calls are skipped, Elixir's and Erlang's, at any arity" do
+      registry = Macros.build([], [])
+
+      for {module, name} <-
+            [{[:Logger], :info}, {[:Logger], :warn}, {[:Logger], :bare_log}] ++
+              [{:logger, :log}, {:logger, :emergency}],
+          arity <- [1, 2, 3] do
+        assert %Entry{spec: %Spec{args: :skip}} = Macros.lookup(registry, module, name, arity)
+      end
+
+      assert Macros.lookup(registry, [:Logger], :metadata, 1) == nil
+      assert Macros.lookup(registry, :logger, :macro_log, 3) == nil
+    end
+
     test "an unmatched module/name/arity returns nil" do
       registry = Macros.build([], [])
       assert Macros.lookup(registry, [:SomeMod], :match?, 2) == nil

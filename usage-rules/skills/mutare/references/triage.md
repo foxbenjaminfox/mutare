@@ -83,8 +83,9 @@ each family's labels. A label the family doesn't declare is a hard error. An unk
 family name matches nothing, and Mutare warns about the directive as ineffective.
 For the full grammar, see `Mutare.Ignore` on HexDocs.
 
-For a *call* not worth testing wherever it appears (`Logger`, telemetry, analytics),
-route it instead of annotating each line:
+For a *call* not worth testing wherever it appears (telemetry, analytics, metrics),
+route it instead of annotating each line. Logging calls (`Logger.info` and the other
+levels, `Logger.log`, `:logger`'s) are skipped by default: nothing inside one is mutated.
 
 ```elixir
 # .mutare.exs
@@ -92,6 +93,6 @@ call_routes: [
   {MyApp.Telemetry, :emit, 2, :skip},
   {Sentry, :*, :skip},
   # a name (or module) list routes each alike
-  {Logger, [:debug, :info, :notice, :warning, :error], :skip}
+  {MyApp.Metrics, [:increment, :gauge, :histogram], :skip}
 ]
 ```

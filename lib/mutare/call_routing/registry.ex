@@ -8,9 +8,19 @@ defmodule Mutare.CallRouting.Registry do
   alias Mutare.Mutator.Dispatch
   alias Mutare.Reflection
 
+  @log_levels [:emergency, :alert, :critical, :error, :warning, :notice, :info, :debug]
+
+  # A call whose only effect is a log event is skipped: a mutant in its message or metadata is
+  # seen only by a test that captures the log, and a mutant of the call itself only by a caller
+  # asserting the `:ok` it always returns. `Logger.warn` is the deprecated `warning`. Calls that
+  # change state a program can read back (`Logger.metadata/1`, `configure/1`, the level setters)
+  # are ordinary calls. The macros evaluate their arguments only at an enabled level; the
+  # functions always do — NOTES "Logging calls are skipped by default".
   @builtin [
     {Kernel, :match?, 2, [:pattern, :expression]},
-    {Kernel, :destructure, 2, [:binding_pattern, :expression]}
+    {Kernel, :destructure, 2, [:binding_pattern, :expression]},
+    {Logger, [:log, :warn, :bare_log | @log_levels], :any, :skip},
+    {:logger, [:log | @log_levels], :any, :skip}
   ]
 
   @type selector :: {Spec.module_key(), atom(), non_neg_integer() | :any}

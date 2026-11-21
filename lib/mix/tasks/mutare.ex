@@ -66,7 +66,7 @@ defmodule Mix.Tasks.Mutare do
 
   A region suppresses everything from its `-start` through its `-end` (both delimiter lines inclusive); `# mutare:ignore-file`, anywhere in a file, suppresses the whole file. A broken pairing — an `-end` with no `-start`, nested `-start`s, a region never closed — is a hard error, and a scoped directive that suppresses nothing is warned exactly like a line one. Grammar details are in the `Mutare.Ignore` docs; audit what's suppressed with `--list-ignores`.
 
-  A directive is per line or per span. To leave a *call* alone everywhere it appears — an analytics emitter, a logger — route it instead: `--skip-call Mixpanel.track/3`, or a `call_routes:` entry in `.mutare.exs` (which can also leave single arguments as written, or keep a DSL macro's body out of the mutation set). See the configuration file section below and the README's "Routing calls".
+  A directive is per line or per span. To leave a *call* alone everywhere it appears — an analytics emitter, a metrics call — route it instead: `--skip-call Mixpanel.track/3`, or a `call_routes:` entry in `.mutare.exs` (which can also leave single arguments as written, or keep a DSL macro's body out of the mutation set). See the configuration file section below and the README's "Routing calls".
 
   ## Mutator families
 
@@ -341,13 +341,14 @@ defmodule Mix.Tasks.Mutare do
         # `{:builtins, except: [:arithmetic]}` drops a family. Omit the key for
         # the full default set.
         mutators: [:builtins],
-        # skip a call outright (`:skip` — an analytics emitter, a logger), or leave a
-        # macro's arguments as written (`:raw` — a DSL body, a pattern) so they
-        # aren't mutated; a list treats each position (`:expression`, `:raw`,
-        # `:interior`, a keyed `[timeout: :raw]` refinement of a keyword argument);
+        # skip a call outright (`:skip` — an analytics emitter; Logger's calls are
+        # skipped already), or leave a macro's arguments as written (`:raw` — a
+        # DSL body, a pattern) so they aren't mutated; a list treats each position
+        # (`:expression`, `:raw`, `:interior`, a keyed `[timeout: :raw]` refinement
+        # of a keyword argument);
         # `:*` wildcards a slot: {M, :*, :skip} = whole module, {:*, name, :raw}
         # = that name in any module (a more specific line overrides); a module or
-        # name list, {Logger, [:debug, :info, :warning], :skip}, routes each alike
+        # name list, {MyApp.Metrics, [:increment, :gauge], :skip}, routes each alike
         call_routes: [{Mixpanel, :track, 3, :skip}, {Ecto.Query, :from, :raw}],
         # extend the built-in timeout table (and any label a companion package
         # documents) to your own functions: {Module, :fun, arity, positions, label}

@@ -225,6 +225,8 @@ When every machine format is written to a file, Mutare still prints the human re
 
 There are two common reasons to exclude a call from mutation. Some are **not worth testing** — an analytics emitter, a logger, a metrics call — and every mutant inside them is noise. Some macros take **arguments that are not ordinary runtime code** — a query DSL body, a pattern, a schema definition — and mutating inside those is noise too, and sometimes breaks the single metamutant compile.
 
+Logging is skipped already: Mutare routes `Logger`'s level macros (`Logger.info`, `Logger.error`, …), `Logger.log`, `Logger.bare_log`, and their `:logger` counterparts `:skip` by default, since a mutant inside one is seen only by a test that captures the log. `Logger.metadata/1` and Logger's configuration calls mutate as usual. If your tests do assert on log output, an entry at the same name replaces the built-in route: `{Logger, [:info, :error], :expression}`.
+
 Both are `call_routes:` entries. An entry names a call by module, function, and arity (macros and functions alike; Mutare matches remote calls, including aliases, and imports it can resolve, with or without a pipe) and specifies how to treat it:
 
 ```elixir
@@ -232,8 +234,8 @@ call_routes: [
   # skip the whole call: nothing inside it is mutated, and the call itself is never rewritten
   {Mixpanel, :track, 3, :skip},
 
-  # a list of names (or of modules) is one entry per name: here, the Logger macros at any arity
-  {Logger, [:debug, :info, :notice, :warning, :error], :skip},
+  # a list of names (or of modules) is one entry per name: here, three functions at any arity
+  {MyApp.Metrics, [:increment, :gauge, :histogram], :skip},
 
   # every argument of `from/_` is left as written
   {Ecto.Query, :from, :raw},

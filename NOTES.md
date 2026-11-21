@@ -15801,3 +15801,39 @@ could tell them apart. A list in the module slot now always means a list of modu
 
 Left out: lists in the arity slot, `hosted_macros/0` selectors, and `argument_marks:`.
 Nothing has asked for them.
+
+### Logging calls are skipped by default (2026-11-21)
+
+`Mutare.CallRouting.Registry`'s built-in routes skip every call whose only effect is a log
+event: `Logger`'s level macros, the deprecated `Logger.warn`, `Logger.log`, `Logger.bare_log`,
+and `:logger`'s level functions and `log`. A mutant inside one changes what is logged, so it is
+killed only by a test that captures the log; in most suites each is a survivor that says
+nothing about the code, and nearly every user would otherwise write the same `call_routes:`
+entry. A suite that does assert on log output restores the calls with a configured entry at
+the same key, which overrides a built-in as it overrides any code declaration.
+
+What the skip can lose is a mutant whose effect escapes the log: an argument with a side effect
+the program relies on, `Logger.info(record(x))`. For the macros (the level macros and
+`Logger.log`) code like that is already broken: a macro evaluates its arguments only when its
+level is enabled, and `compile_time_purge_matching` removes the call outright, so the side
+effect disappears whenever the level is raised. `Logger.bare_log` and the `:logger` functions
+are plain functions; their arguments are evaluated on every call, so there such code is
+legitimate. They are skipped anyway because it is rare, and a missed mutant there is a gap in
+the mutation set, never a wrong verdict. If it turns up in practice, the functions can come off
+the built-in list without touching the macros.
+
+The line is drawn at *only a log event*. `Logger.metadata/1` sets process state a program can
+read back (`Logger.metadata/0`), and the configuration and level setters change behaviour
+elsewhere, so they stay ordinary calls. `:logger.macro_log` is what Erlang's `?LOG_*` macros
+expand to, never written in Elixir.
+
+Two consequences follow from `:skip` itself, not from this choice. A value piped into a log
+call is its argument 0, so `expensive(x) |> Logger.debug()` loses `expensive(x)`'s mutants;
+outside a log call that value is seen by no one. And a log call in tail position keeps the
+enclosing function's `return_value` mutants: such a function returns `:ok`, and `UnitReturns`
+does not recognise a call as a unit tail, only a literal `:ok` or `nil`. Teaching it that
+these calls return `:ok` is the open follow-up if those mutants prove noisy.
+
+Being built in, these routes are code declarations: a mutator or extension that routes one of
+these calls with other treatments now conflicts with Mutare's own route
+(`Mutare.CallRouting.ContractError`), where before it was the only declaration.

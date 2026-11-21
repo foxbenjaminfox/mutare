@@ -16,13 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   defaults to `["test"]`, the previous behaviour.
 - A call route may name a list of functions, a list of modules, or both, one route per
   module × name pair with the same arity and treatment:
-  `{Logger, [:debug, :info, :warning, :error], :skip}`, `{[Mixpanel, Segment], :track, :skip}`.
+  `{MyApp.Metrics, [:increment, :gauge], :skip}`, `{[Mixpanel, Segment], :track, :skip}`.
   The matched-no-call warning treats such an entry as one, as it treats `:*`: it warns only
   when none of the calls it names matched. A `--skip-call` for one of those calls takes it
   out of the entry and leaves the rest.
 
 ### Changed
 
+- Logging calls are skipped by default: `Logger`'s level macros (`debug` … `emergency`, and
+  the deprecated `warn`), `Logger.log`, `Logger.bare_log`, and `:logger`'s level functions
+  and `log`. Nothing inside one is mutated; a skipped call in tail position still gets the
+  enclosing function's return-value mutants. A `call_routes:` entry at the same name
+  replaces the built-in route, so `{Logger, [:info, :error], :expression}` mutates those
+  calls again. A mutator or extension that routes one of these calls some other way now
+  conflicts with Mutare's own route and raises `Mutare.CallRouting.ContractError`.
 - A call route's module can no longer be written as an atom path (`[:Ecto, :Query]` for
   `Ecto.Query`). That spelling was never documented, and a list in the module slot now
   means a list of modules; write the module itself.
