@@ -32,7 +32,8 @@ defmodule Mutare.IgnoreEmissionTest do
     end
     """
 
-    opts = [mutators: [CountedVariant], selection: MapSet.new([{"nofile", 2}])]
+    selection = Mutare.Selection.new([], MapSet.new([{"nofile", 2}]), nil)
+    opts = [mutators: [CountedVariant], selection: selection]
     assert %{mutants: 1, selected_ids: [1]} = Transform.count_report(source, opts)
     refute_received :variant_called
 

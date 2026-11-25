@@ -1,7 +1,8 @@
 defmodule Mutare.SchemaTest do
   use ExUnit.Case, async: true
 
-  alias Mutare.Schema
+  alias Mutare.{Options, Schema}
+  alias Mutare.Run.Context
 
   defmodule ObservedMutator do
     @behaviour Mutare.Mutator
@@ -147,6 +148,16 @@ defmodule Mutare.SchemaTest do
     assert Schema.count(schema) == 3
     assert Enum.map(schema.sites, & &1.id) == [1, 2, 3]
     assert Enum.map(schema.sites, & &1.file) == ["lib/a.ex", "lib/sub/b.ex", "lib/sub/b.ex"]
+  end
+
+  test "bare options and context structs discover lib by default", %{root: root} do
+    write(root, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
+    write(root, "other/b.ex", "defmodule B do\n  def f(x), do: x - 2\nend\n")
+
+    for opts <- [%Options{}, %Context{}] do
+      assert Schema.build(root, opts).files == ["lib/a.ex"]
+      assert Schema.missing_paths(root, opts) == []
+    end
   end
 
   test ":on_scan fires once per file with cumulative progress", %{root: root} do
@@ -299,7 +310,7 @@ defmodule Mutare.SchemaTest do
     files = Enum.map(["lib/a.ex", "lib/b.ex"], &Path.join(root, &1))
     full = Schema.from_files(files, root, mutators: @probe)
     lines = MapSet.new([{"lib/a.ex", 3}, {"lib/b.ex", 3}])
-    opts = [mutators: @probe, only_lines: lines, max_mutants: 2]
+    opts = [mutators: @probe, within_lines: lines, max_mutants: 2]
     focused = Schema.from_files(files, root, opts)
 
     expected =
@@ -382,7 +393,7 @@ defmodule Mutare.SchemaTest do
     schema =
       Schema.build(root,
         mutators: [Mutare.Test.PoisonMutator, Mutare.Mutators.Relational],
-        only_lines: MapSet.new([{"lib/a.ex", 3}])
+        lines: MapSet.new([{"lib/a.ex", 3}])
       )
 
     assert Enum.all?(schema.sites, &(&1.line == 3 and not &1.poisoned))
@@ -411,12 +422,12 @@ defmodule Mutare.SchemaTest do
     select = fn line -> MapSet.new([{"lib/a.ex", line}]) end
 
     assert [%{mutator: :operand_swap, line: 5}] =
-             Schema.build(root, mutators: mutators, only_lines: select.(5)).sites
+             Schema.build(root, mutators: mutators, lines: select.(5)).sites
 
     assert [%{mutator: :call_removal, line: 4}] =
-             Schema.build(root, mutators: mutators, only_lines: select.(4)).sites
+             Schema.build(root, mutators: mutators, lines: select.(4)).sites
 
-    assert Schema.build(root, mutators: mutators, only_lines: select.(3)).sites == []
+    assert Schema.build(root, mutators: mutators, lines: select.(3)).sites == []
   end
 
   test "a file:line:column entry keeps the mutants keyed at that position, and emits only them",
@@ -429,7 +440,7 @@ defmodule Mutare.SchemaTest do
     )
 
     scoped = fn entries ->
-      schema = Schema.build(root, mutators: @probe, only_lines: MapSet.new(entries))
+      schema = Schema.build(root, mutators: @probe, lines: MapSet.new(entries))
       assert emitted_ids(schema) == Enum.map(schema.sites, & &1.id)
       Enum.map(schema.sites, &{&1.line, &1.column, &1.mutated_code})
     end
@@ -462,12 +473,12 @@ defmodule Mutare.SchemaTest do
     mutators = [Mutare.Mutators.OperandSwap, Mutare.Mutators.CallRemoval]
     select = fn line, column -> MapSet.new([{"lib/a.ex", line, column}]) end
 
-    at_stage = Schema.build(root, mutators: mutators, only_lines: select.(5, 8))
+    at_stage = Schema.build(root, mutators: mutators, lines: select.(5, 8))
 
     assert [%{mutator: :operand_swap, range: %{start: [line: 3, column: 5]}}] = at_stage.sites
     assert emitted_ids(at_stage) == Enum.map(at_stage.sites, & &1.id)
 
-    assert Schema.build(root, mutators: mutators, only_lines: select.(3, 5)).sites == []
+    assert Schema.build(root, mutators: mutators, lines: select.(3, 5)).sites == []
   end
 
   test "withheld lifted functions collapse while selected siblings retain their selectors",
@@ -480,7 +491,7 @@ defmodule Mutare.SchemaTest do
     end
     """)
 
-    schema = Schema.build(root, mutators: @probe, only_lines: MapSet.new([{"lib/a.ex", 4}]))
+    schema = Schema.build(root, mutators: @probe, lines: MapSet.new([{"lib/a.ex", 4}]))
     refute schema.metamutants["lib/a.ex"] =~ "defp __mutare_f"
     assert emitted_ids(schema) == Enum.map(schema.sites, & &1.id)
   end
@@ -548,7 +559,7 @@ defmodule Mutare.SchemaTest do
     full = Schema.build(root, mutators: mutators)
 
     focused =
-      Schema.build(root, mutators: mutators, only_lines: MapSet.new([{"lib/a.ex", 6}]))
+      Schema.build(root, mutators: mutators, lines: MapSet.new([{"lib/a.ex", 6}]))
 
     assert [%{line: 6, operation: :delete, id: id}] = focused.sites
     assert focused.sites == Enum.filter(full.sites, &(&1.line == 6))
@@ -577,7 +588,7 @@ defmodule Mutare.SchemaTest do
       schema =
         Schema.build(root,
           mutators: mutators,
-          only_lines: MapSet.new([{"lib/a.ex", line, column}])
+          lines: MapSet.new([{"lib/a.ex", line, column}])
         )
 
       assert emitted_ids(schema) == Enum.map(schema.sites, & &1.id)
@@ -602,7 +613,7 @@ defmodule Mutare.SchemaTest do
     """)
 
     mutators = [Mutare.Test.HostMutator]
-    opts = [mutators: mutators, only_lines: MapSet.new([{"lib/a.ex", 4}]), max_mutants: 2]
+    opts = [mutators: mutators, lines: MapSet.new([{"lib/a.ex", 4}]), max_mutants: 2]
     full = Schema.build(root, mutators: mutators)
     focused = Schema.build(root, opts)
     assert focused.sites == Enum.filter(full.sites, &(&1.line == 4))
@@ -694,14 +705,37 @@ defmodule Mutare.SchemaTest do
     assert Map.keys(schema.sources) == ["lib/a.ex", "lib/legacy_too.ex"]
   end
 
-  test ":only_files restricts to the given root-relative paths (e.g. --since)", %{root: root} do
+  test "an exclude match on the root drops whole files and named lines", %{root: root} do
     write(root, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
-    write(root, "lib/b.ex", "defmodule B do\n  def g(x), do: x + 1\nend\n")
+    write(root, "other/b.ex", "defmodule B do\n  def f(x), do: x - 2\nend\n")
 
-    schema = Schema.build(root, only_files: MapSet.new(["lib/b.ex"]))
+    for target <- [root, "./" <> Path.relative_to_cwd(root, force: true)] do
+      schema = Schema.build(target, paths: ["lib"], lines: [{"other/b.ex", 2}], exclude: [""])
 
-    assert Map.keys(schema.sources) == ["lib/b.ex"]
-    assert Enum.all?(schema.sites, &(&1.file == "lib/b.ex"))
+      assert schema.files == []
+    end
+  end
+
+  test "glob metacharacters in the root's own path are literal", %{root: root} do
+    project = Path.join(root, "app[old]{x,y}*?\\b")
+    write(project, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
+    write(project, "lib/.hidden/c.ex", "defmodule C do\n  def f(x), do: x * 3\nend\n")
+    write(project, "other/b.ex", "defmodule B do\n  def f(x), do: x - 2\nend\n")
+
+    assert Schema.build(project, mutators: @probe).files == ["lib/a.ex"]
+
+    assert Schema.build(project, mutators: @probe, lines: [{"lib/a.ex", 2}], exclude: ["lib"]).files ==
+             []
+
+    excluded =
+      Schema.build(project,
+        mutators: @probe,
+        paths: ["lib"],
+        lines: [{"other/b.ex", 2}],
+        exclude: ["other/b.ex"]
+      )
+
+    assert excluded.files == ["lib/a.ex"]
   end
 
   test ":start_ids records each sited file's id-range origin, prefix-summed in path order",
@@ -717,7 +751,7 @@ defmodule Mutare.SchemaTest do
     assert schema.start_ids == %{"lib/a.ex" => 1, "lib/sub/b.ex" => 2}
   end
 
-  test ":start_ids is the pre-filter origin, unchanged by :only_lines and :max_mutants",
+  test ":start_ids is the pre-filter origin, unchanged by :lines and :max_mutants",
        %{root: root} do
     write(
       root,
@@ -730,7 +764,7 @@ defmodule Mutare.SchemaTest do
     # `--line lib/a.ex:3` keeps only a.ex's `>=` sites (ids 2, 3) — the smallest *visible*
     # id is 2, but the file's range still starts at 1. A report-time re-render must start
     # there, or id 2 would be handed id 1's code.
-    lined = Schema.build(root, mutators: @probe, only_lines: MapSet.new([{"lib/a.ex", 3}]))
+    lined = Schema.build(root, mutators: @probe, lines: MapSet.new([{"lib/a.ex", 3}]))
     assert Enum.map(lined.sites, & &1.id) == [2, 3]
     assert lined.start_ids == %{"lib/a.ex" => 1}
 
@@ -740,7 +774,7 @@ defmodule Mutare.SchemaTest do
     assert capped.start_ids == %{"lib/a.ex" => 1, "lib/b.ex" => 4}
   end
 
-  test ":only_lines keeps only the sites on the named file:line(s) (--line)", %{root: root} do
+  test ":lines keeps only the sites on the named file:line(s) (--line)", %{root: root} do
     write(
       root,
       "lib/a.ex",
@@ -748,13 +782,13 @@ defmodule Mutare.SchemaTest do
     )
 
     # Without the filter: + on line 2 (1 site), >= on line 3 (2 sites) = 3 sites.
-    schema = Schema.build(root, mutators: @probe, only_lines: MapSet.new([{"lib/a.ex", 3}]))
+    schema = Schema.build(root, mutators: @probe, lines: MapSet.new([{"lib/a.ex", 3}]))
 
     assert Enum.all?(schema.sites, &(&1.line == 3))
     assert Enum.map(schema.sites, & &1.mutator) == [:relational, :relational]
   end
 
-  test ":only_lines keeps the union of several file:line(s), across files, and nothing else",
+  test ":lines keeps the union of several file:line(s), across files, and nothing else",
        %{root: root} do
     write(
       root,
@@ -769,7 +803,7 @@ defmodule Mutare.SchemaTest do
     only =
       MapSet.new([{"lib/a.ex", 2}, {"lib/a.ex", 3}, {"lib/b.ex", 3}])
 
-    schema = Schema.build(root, mutators: @probe, only_lines: only)
+    schema = Schema.build(root, mutators: @probe, lines: only)
 
     kept = schema.sites |> Enum.map(&{&1.file, &1.line}) |> Enum.uniq() |> Enum.sort()
     assert kept == [{"lib/a.ex", 2}, {"lib/a.ex", 3}, {"lib/b.ex", 3}]
@@ -777,41 +811,243 @@ defmodule Mutare.SchemaTest do
     refute Enum.any?(schema.sites, &(&1.file == "lib/b.ex" and &1.line == 2))
   end
 
-  test ":only_lines narrows the scanned files to those named (a fast narrow run)", %{root: root} do
+  test ":lines narrows the scanned files to those named (a fast narrow run)", %{root: root} do
     write(root, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
     write(root, "lib/b.ex", "defmodule B do\n  def g(a, b), do: a >= b\nend\n")
 
     # Only b.ex:2 is requested, so a.ex never needs transforming — the metamutant
     # (and the one compile) stays small.
-    schema = Schema.build(root, mutators: @probe, only_lines: MapSet.new([{"lib/b.ex", 2}]))
+    schema = Schema.build(root, mutators: @probe, lines: MapSet.new([{"lib/b.ex", 2}]))
 
     assert Map.keys(schema.metamutants) == ["lib/b.ex"]
     assert Enum.all?(schema.sites, &(&1.file == "lib/b.ex" and &1.line == 2))
   end
 
-  test ":only_lines yields no sites for a line with no mutants", %{root: root} do
+  test ":lines yields no sites for a line with no mutants", %{root: root} do
     write(root, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
 
     # Line 1 is `defmodule A do` — nothing to mutate there.
-    schema = Schema.build(root, mutators: @probe, only_lines: MapSet.new([{"lib/a.ex", 1}]))
+    schema = Schema.build(root, mutators: @probe, lines: MapSet.new([{"lib/a.ex", 1}]))
 
     assert Schema.count(schema) == 0
   end
 
-  test ":only_lines survives a poison rebuild (reapplied inside from_files)", %{root: root} do
+  test ":lines survives a poison rebuild (the snapshot keeps the selection)", %{root: root} do
     write(
       root,
       "lib/a.ex",
       "defmodule A do\n  def f(x), do: x + 1\n  def g(a, b), do: a >= b\nend\n"
     )
 
-    opts = [mutators: @probe, only_lines: MapSet.new([{"lib/a.ex", 3}])]
+    opts = [mutators: @probe, lines: MapSet.new([{"lib/a.ex", 3}])]
     schema = Schema.build(root, opts)
 
     rebuilt = Schema.rebuild(schema, root, opts, MapSet.new())
 
     assert Enum.map(rebuilt.sites, & &1.id) == Enum.map(schema.sites, & &1.id)
     assert Enum.all?(rebuilt.sites, &(&1.line == 3))
+  end
+
+  describe "selections add up; filters narrow them" do
+    setup %{root: root} do
+      write(
+        root,
+        "lib/a.ex",
+        "defmodule A do\n  def f(x), do: x + 1\n  def g(y), do: y - 2\nend\n"
+      )
+
+      write(
+        root,
+        "lib/b.ex",
+        "defmodule B do\n  def h(x), do: x * 3\n  def k(y), do: y + 4\nend\n"
+      )
+
+      write(
+        root,
+        "other/c.ex",
+        "defmodule C do\n  def m(x), do: x - 5\n  def n(y), do: y * 6\nend\n"
+      )
+
+      :ok
+    end
+
+    defp selected(schema), do: schema.sites |> Enum.map(&{&1.file, &1.line}) |> Enum.uniq()
+
+    test ":lines adds named lines to the files :paths selects whole", %{root: root} do
+      lines = MapSet.new([{"lib/b.ex", 3}])
+      schema = Schema.build(root, mutators: @probe, paths: ["lib/a.ex"], lines: lines)
+
+      assert selected(schema) == [{"lib/a.ex", 2}, {"lib/a.ex", 3}, {"lib/b.ex", 3}]
+    end
+
+    test "a named line in a file :paths selects whole selects nothing more", %{root: root} do
+      lines = MapSet.new([{"lib/a.ex", 3}])
+      both = Schema.build(root, mutators: @probe, paths: ["lib/a.ex"], lines: lines)
+      whole = Schema.build(root, mutators: @probe, paths: ["lib/a.ex"])
+
+      assert both.sites == whole.sites
+      assert both.metamutants == whole.metamutants
+    end
+
+    test ":lines selects in a file outside every :paths entry", %{root: root} do
+      lines = MapSet.new([{"other/c.ex", 2}])
+      schema = Schema.build(root, mutators: @probe, paths: ["lib"], lines: lines)
+
+      assert {"other/c.ex", 2} in selected(schema)
+      refute {"other/c.ex", 3} in selected(schema)
+      assert {"lib/b.ex", 2} in selected(schema)
+    end
+
+    test ":within_lines filters what either selection selects", %{root: root} do
+      lines = MapSet.new([{"lib/b.ex", 2}, {"lib/b.ex", 3}])
+      within = MapSet.new([{"lib/a.ex", 3}, {"lib/b.ex", 3}])
+
+      schema =
+        Schema.build(root,
+          mutators: @probe,
+          paths: ["lib/a.ex"],
+          lines: lines,
+          within_lines: within
+        )
+
+      assert selected(schema) == [{"lib/a.ex", 3}, {"lib/b.ex", 3}]
+    end
+
+    test ":within_lines leaves a file with no such line unscanned", %{root: root} do
+      within = MapSet.new([{"lib/b.ex", 2}])
+      schema = Schema.build(root, mutators: @probe, within_lines: within)
+
+      assert schema.files == ["lib/b.ex"]
+      assert selected(schema) == [{"lib/b.ex", 2}]
+    end
+
+    test "a line-only file needs a selected changed line to be scanned", %{root: root} do
+      schema =
+        Schema.build(root,
+          mutators: @probe,
+          lines: [{"lib/a.ex", 2}, {"lib/b.ex", 3, 17}],
+          within_lines: [{"lib/a.ex", 3}, {"lib/b.ex", 3}]
+        )
+
+      assert schema.files == ["lib/b.ex"]
+      assert selected(schema) == [{"lib/b.ex", 3}]
+    end
+
+    test "a file filter drops a named line's file", %{root: root} do
+      lines = MapSet.new([{"other/c.ex", 2}, {"lib/b.ex", 2}])
+
+      excluded = Schema.build(root, mutators: @probe, lines: lines, exclude: ["other"])
+      assert selected(excluded) == [{"lib/b.ex", 2}]
+    end
+
+    test "a named line outside every mutated umbrella app is not scanned", %{root: root} do
+      write(root, "apps/core/lib/d.ex", "defmodule D do\n  def p(x), do: x + 7\nend\n")
+      write(root, "apps/web/lib/e.ex", "defmodule E do\n  def q(x), do: x + 8\nend\n")
+
+      project = %Mutare.Project{
+        copy_root: root,
+        umbrella?: true,
+        mutate_scope: [%{app: :core, dir: "apps/core"}]
+      }
+
+      lines = MapSet.new([{"apps/core/lib/d.ex", 2}, {"apps/web/lib/e.ex", 2}])
+      schema = Schema.build(root, project: project, mutators: @probe, lines: lines)
+
+      assert selected(schema) == [{"apps/core/lib/d.ex", 2}]
+    end
+
+    test "a named line spelled with `.` segments or doubled slashes selects as the report's spelling does",
+         %{root: root} do
+      for file <- ["./other/c.ex", "other/./c.ex", "other//c.ex"] do
+        schema = Schema.build(root, mutators: @probe, lines: [{file, 2}])
+
+        assert {file, selected(schema)} == {file, [{"other/c.ex", 2}]}
+      end
+    end
+
+    test "a named line through `..` or an absolute path is refused", %{root: root} do
+      for file <- ["lib/../other/c.ex", "../c.ex", Path.join(root, "other/c.ex")] do
+        assert_raise ArgumentError, ~r/:lines entries name a file relative to the project/, fn ->
+          Schema.build(root, mutators: @probe, lines: [{file, 2}])
+        end
+      end
+    end
+
+    test "a named file the scan also reads under another spelling is refused", %{root: root} do
+      # A hard link stands in for what a case-insensitive filesystem does with `LIB/a.ex`:
+      # two spellings, one file. Scanned under both, one metamutant would overwrite the other.
+      File.ln!(Path.join(root, "lib/a.ex"), Path.join(root, "other/alias.ex"))
+
+      error =
+        assert_raise Schema.AliasedPathError, fn ->
+          Schema.build(root, mutators: @probe, paths: ["lib"], lines: [{"other/alias.ex", 2}])
+        end
+
+      assert error.files == ["lib/a.ex", "other/alias.ex"]
+      assert Exception.message(error) =~ ~s("lib/a.ex" and "other/alias.ex" name the same file)
+
+      assert_raise Schema.AliasedPathError, fn ->
+        Schema.build(root, mutators: @probe, lines: [{"lib/a.ex", 2}, {"other/alias.ex", 3}])
+      end
+    end
+
+    test "two discovered names for one file are left as they were", %{root: root} do
+      File.ln!(Path.join(root, "lib/a.ex"), Path.join(root, "lib/a_link.ex"))
+
+      schema = Schema.build(root, mutators: @probe, paths: ["lib"], lines: [{"other/c.ex", 2}])
+
+      assert schema.files == ["lib/a.ex", "lib/a_link.ex", "lib/b.ex", "other/c.ex"]
+    end
+
+    test "a symlinked file is a file of its own", %{root: root} do
+      # The sandbox writes a real file over a symlink at its own path, so the link's
+      # metamutant never lands on its target's.
+      File.ln_s!("../lib/a.ex", Path.join(root, "other/link.ex"))
+
+      schema =
+        Schema.build(root, mutators: @probe, paths: ["lib"], lines: [{"other/link.ex", 2}])
+
+      assert {"other/link.ex", 2} in selected(schema)
+    end
+
+    test "a named line in other letter case is refused only where it opens a scanned file",
+         %{root: root} do
+      opts = [mutators: @probe, paths: ["lib"], lines: [{"LIB/a.ex", 2}]]
+
+      if File.exists?(Path.join(root, "LIB/a.ex")) do
+        assert_raise Schema.AliasedPathError, fn -> Schema.build(root, opts) end
+      else
+        # On a case-sensitive filesystem the other spelling names nothing.
+        assert Schema.build(root, opts).files == ["lib/a.ex", "lib/b.ex"]
+      end
+    end
+
+    test "a leading tilde names a literal directory under the project", %{root: root} do
+      write(root, "~/a.ex", "defmodule Tilde do\n  def f(x), do: x + 1\nend\n")
+      opts = %Options{mutators: @probe, lines: MapSet.new([{"~/a.ex", 2}])}
+
+      schema = Schema.build(root, %Context{options: opts})
+
+      assert schema.files == ["~/a.ex"]
+      assert selected(schema) == [{"~/a.ex", 2}]
+      assert Schema.missing_paths(root, opts) == []
+    end
+
+    test "a named line in a missing or non-.ex file selects nothing", %{root: root} do
+      write(root, "lib/script.exs", "IO.puts(1 + 2)\n")
+      lines = MapSet.new([{"lib/missing.ex", 2}, {"lib/script.exs", 1}, {"lib/b.ex", 2}])
+      schema = Schema.build(root, mutators: @probe, lines: lines)
+
+      assert schema.files == ["lib/b.ex"]
+    end
+
+    test "from_files/5 selects its files whole and refuses :lines", %{root: root} do
+      files = [Path.join(root, "lib/a.ex")]
+
+      assert_raise ArgumentError, ~r/from_files\/5 selects each given file whole/, fn ->
+        Schema.from_files(files, root, mutators: @probe, lines: [{"lib/a.ex", 2}])
+      end
+    end
   end
 
   test ":paths may name a single .ex file, not just a directory", %{root: root} do
@@ -1099,6 +1335,15 @@ defmodule Mutare.SchemaTest do
 
       assert Schema.missing_paths(root, project: project, paths: ["lib", "priv"]) == ["priv"]
     end
+
+    test "names the files :lines names that do not exist, read from the root", %{root: root} do
+      File.mkdir_p!(Path.join(root, "lib"))
+      File.write!(Path.join(root, "lib/here.ex"), "")
+      lines = [{"lib/here.ex", 1}, {"lib/gone.ex", 2}, {"lib/gone.ex", 3}]
+
+      assert Schema.missing_paths(root, paths: ["lib", "priv"], lines: lines) ==
+               ["priv", "lib/gone.ex"]
+    end
   end
 
   describe "forwards options through to the transform" do
@@ -1277,7 +1522,7 @@ defmodule Mutare.SchemaTest do
                    fn ->
                      Schema.build(root,
                        mutators: [DriftingLineMutator],
-                       only_lines: MapSet.new([{"lib/reported.ex", 4}])
+                       lines: MapSet.new([{"lib/reported.ex", 4}])
                      )
                    end
     end
@@ -1291,7 +1536,7 @@ defmodule Mutare.SchemaTest do
                    fn ->
                      Schema.build(root,
                        mutators: [DriftingLineMutator],
-                       only_lines: MapSet.new([{"lib/emitted.ex", 3}])
+                       lines: MapSet.new([{"lib/emitted.ex", 3}])
                      )
                    end
     end
@@ -1382,6 +1627,30 @@ defmodule Mutare.SchemaTest do
     end)
   end
 
+  test "named lines do not narrow the scan that proves an entry ineffective", %{root: root} do
+    write(root, "lib/a.ex", "defmodule SchemaSkipLiftC do\n  def f(x), do: x + 1\nend\n")
+    write(root, "other/b.ex", "defmodule SchemaSkipLiftD do\n  def f(x), do: x - 1\nend\n")
+    skip_lifting = [{SchemaSkipLift.Nowhere, :g, 1}]
+
+    for lines <- [[{"lib/a.ex", 2}], [{"other/b.ex", 2}]] do
+      schema =
+        Schema.build(root,
+          mutators: @probe,
+          paths: ["lib"],
+          lines: lines,
+          skip_lifting: skip_lifting
+        )
+
+      assert schema.ineffective_skip_lifting == [{SchemaSkipLift.Nowhere, "g", 1}]
+    end
+
+    # Without `paths:`, the named lines are all the scan reads.
+    schema =
+      Schema.build(root, mutators: @probe, lines: [{"lib/a.ex", 2}], skip_lifting: skip_lifting)
+
+    assert schema.ineffective_skip_lifting == []
+  end
+
   test "a narrowed scan records no ineffective :skip_lifting entries", %{root: root} do
     write(root, "lib/a.ex", """
     defmodule SchemaSkipLiftB do
@@ -1390,16 +1659,22 @@ defmodule Mutare.SchemaTest do
     end
     """)
 
-    # `--since`/`--only`/`--line` narrow the file set, so an entry's absence there
-    # proves nothing — the diagnostic must stay silent rather than false-positive.
-    schema =
-      Schema.build(root,
-        mutators: @probe,
-        skip_lifting: [{SchemaSkipLift.Elsewhere, :g, 1}],
-        only_files: ["lib/a.ex"]
-      )
+    # `--since` filters the file set and `--only`/`--line` replace the configured selection, so
+    # an entry's absence there proves nothing — the diagnostic must stay silent rather than
+    # false-positive.
+    for narrowing <- [
+          [selection_from_flags: true],
+          [paths: ["lib/a.ex"], lines: [{"lib/b.ex", 2}], selection_from_flags: true],
+          [within_lines: [{"lib/a.ex", 2}]]
+        ] do
+      schema =
+        Schema.build(
+          root,
+          [mutators: @probe, skip_lifting: [{SchemaSkipLift.Elsewhere, :g, 1}]] ++ narrowing
+        )
 
-    assert schema.ineffective_skip_lifting == []
+      assert schema.ineffective_skip_lifting == []
+    end
   end
 
   test "records :call_routes entries that matched no call (wildcards count as their route)", %{
@@ -1523,7 +1798,7 @@ defmodule Mutare.SchemaTest do
         mutators: @probe,
         call_routes: [{Mixpanel, :track, 3, :skip}],
         argument_marks: [{MyApp.Cache, :put, 3, [2], :timeout}],
-        only_files: ["lib/a.ex"]
+        selection_from_flags: true
       )
 
     assert schema.ineffective_call_routes == []

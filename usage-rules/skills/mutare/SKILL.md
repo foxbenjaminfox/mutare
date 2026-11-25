@@ -98,6 +98,11 @@ selects only the mutants at that position, though nested expressions that start 
 same character share it. The flag can be repeated, and it recompiles only the named files. Finish with an unrestricted run over
 the module to see where it stands.
 
+`--line` and `--only` add up, so you can recheck one module's survivors and start on the
+next module in a single run, with one compile and one baseline:
+
+    mix mutare --line lib/billing/invoice.ex:42 --only lib/billing/payment.ex
+
 ### Surveying a project
 
 `mix mutare --dry-run` lists every mutant without compiling or running anything; its

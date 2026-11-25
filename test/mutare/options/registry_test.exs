@@ -8,11 +8,13 @@ defmodule Mutare.Options.RegistryTest do
     options = Options.new([])
 
     # Each validator is identity on its own default. `:workers` and `:schedulers` default to
-    # `nil` and are then computed together from the scheduler count.
-    for {key, default} <- Registry.defaults(), key not in [:workers, :schedulers] do
+    # `nil` and are then computed together from the scheduler count; `:paths` defaults to `nil`
+    # and is then computed from `:lines`.
+    for {key, default} <- Registry.defaults(), key not in [:workers, :schedulers, :paths] do
       assert Map.fetch!(options, key) == default
     end
 
+    assert options.paths == ["lib"]
     assert is_integer(options.workers) and options.workers > 0
     assert is_integer(options.schedulers) and options.schedulers > 0
   end
@@ -72,7 +74,7 @@ defmodule Mutare.Options.RegistryTest do
   test "display_rows/1 lists every visible option — including the once-silently-omitted ones" do
     labels = Options.new([]) |> Registry.display_rows() |> Enum.map(fn {label, _} -> label end)
 
-    for once_omitted <- ~w(partition_env seed_app_build quiet only_files only_lines) do
+    for once_omitted <- ~w(partition_env seed_app_build quiet lines within_lines) do
       assert once_omitted in labels
     end
 
@@ -94,8 +96,8 @@ defmodule Mutare.Options.RegistryTest do
              {"skip_lifting", "(none)"},
              {"extensions", "(none)"},
              {"expand_uses", "true"},
-             {"only_files", "(all discovered files)"},
-             {"only_lines", "(all lines)"},
+             {"lines", "(none)"},
+             {"within_lines", "(all lines)"},
              {"test_selection", "tests"},
              {"test_paths", "[\"test\"]"},
              {"workers", to_string(System.schedulers_online() |> div(2) |> min(4) |> max(1))},
@@ -143,8 +145,7 @@ defmodule Mutare.Options.RegistryTest do
           Mutare.Test.GettextLikeExtension,
           {Mutare.Test.GettextLikeExtension, domain: "errors"}
         ],
-        only_files: ["lib/a.ex", "lib/b.ex"],
-        only_lines: [{"lib/a.ex", 42}],
+        lines: [{"lib/a.ex", 42}],
         workers: 1,
         partition_env: "MIX_TEST_PARTITION",
         timeout: 1,
@@ -170,8 +171,7 @@ defmodule Mutare.Options.RegistryTest do
              "Mutare.Test.GettextLikeExtension, " <>
                "Mutare.Test.GettextLikeExtension [domain: \"errors\"]"
 
-    assert rows["only_files"] == "MapSet.new([\"lib/a.ex\", \"lib/b.ex\"])"
-    assert rows["only_lines"] == "MapSet.new([{\"lib/a.ex\", 42}])"
+    assert rows["lines"] == "MapSet.new([{\"lib/a.ex\", 42}])"
     assert rows["partition_env"] == "MIX_TEST_PARTITION"
     assert rows["timeout"] == "1"
     assert rows["timeout_multiplier"] == "1"

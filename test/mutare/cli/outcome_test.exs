@@ -52,6 +52,23 @@ defmodule Mutare.CLI.OutcomeTest do
       assert Outcome.scope(flags, Options.new([])) ==
                "--line lib/a.ex:1 --line lib/a.ex:2 --line lib/a.ex:3 (+2 more --line)"
     end
+
+    test "names a configured lines: as the --line flags it stands for, unless --line replaced it" do
+      options = Options.new(lines: [{"lib/b.ex", 9}, {"lib/a.ex", 10}, {"lib/a.ex", 9, 4}])
+
+      assert Outcome.scope([], options) ==
+               "--line lib/a.ex:9:4 --line lib/a.ex:10 --line lib/b.ex:9"
+
+      assert Outcome.scope([line: "lib/c.ex:1"], options) == "--line lib/c.ex:1"
+      assert Outcome.scope([only: "lib/web"], options) == "--only lib/web"
+    end
+
+    test "names a configured paths: beside a configured lines:, as the --only it stands for" do
+      options = Options.new(paths: ["lib/web"], lines: [{"lib/a.ex", 3}])
+
+      assert Outcome.scope([], options) == "--only lib/web --line lib/a.ex:3"
+      assert Outcome.scope([], Options.new(paths: ["lib/web"])) == nil
+    end
   end
 
   test "a finished run's broken partitions reach the reports and fail the score gate", %{

@@ -4,9 +4,8 @@ defmodule Mutare.Changes do
   the CI mode that mutation-tests only what a branch touched.
 
   Scoping is per-line, not per-file: a one-line edit to a large module mutates
-  only that line, not the whole file. The changed lines are fed to `:only_lines`
-  (the same site filter `--line` uses), so a `--since` run and a `--line` run
-  share all the downstream machinery.
+  only that line, not the whole file. The changed lines become `:within_lines`,
+  a filter over whatever `:paths` and `:lines` select.
 
   "Changed" means what the branch changed: lines differing between the working
   tree and the point where `HEAD` forked from the ref (their merge base), plus

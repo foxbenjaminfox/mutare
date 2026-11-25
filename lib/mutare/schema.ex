@@ -8,7 +8,7 @@ defmodule Mutare.Schema do
   `:metamutants` (their originals are used as-is) but never crash the build — a
   single unparseable file should not sink the run. A failure *after* a clean
   parse (transform or render) is a bug in this tool, not bad input, and is left
-  to crash: see `render_one/4`.
+  to crash: see `render_one/3`.
 
   ## Source snapshot
 
@@ -42,7 +42,7 @@ defmodule Mutare.Schema do
   every GC scan the growing live set and inflated a big file's transform
   several-fold (see NOTES "Scan is transform-bound"):
 
-    1. **Count** (`count_files/4`) — `Mutare.Transform.count_report/2` per file,
+    1. **Count** (`count_files/5`) — `Mutare.Transform.count_report/2` per file,
        in parallel. It runs the same analyze → plan → emit pipeline but skips the
        dominant final render, returning each file's mutant count and, for a line
        selection, the matching local ids (without rendering site diffs) — plus the
@@ -58,14 +58,14 @@ defmodule Mutare.Schema do
        the file's `:runtime_namespace`, and the run's report-space `:skip_ids`, its
        `:skip_regions`, and statically selected `:emit_ids`) in parallel. Every
        candidate reserves its id and records its diagnostic site, but only selected
-       candidates emit branches. `render_one/4` re-checks the count
+       candidates emit branches. `render_one/3` re-checks the count
        against the rendered `next_id` and fails loudly on any drift, since id
        stability across files depends on the two passes agreeing.
 
   The two passes agree only because the pipeline they share — parse, `use`-expansion,
   resolution, and every mutator — is a *deterministic* function of the source and opts;
   it runs once per pass, so a nondeterministic custom mutator or extension `expand_use/3`
-  surfaces as that `render_one/4` drift crash rather than a silent id overlap.
+  surfaces as that `render_one/3` drift crash rather than a silent id overlap.
   `from_files/4` also dedups its input by relative path, so a file passed twice is
   rendered once, under one id range — never two overlapping ones.
 
@@ -83,7 +83,7 @@ defmodule Mutare.Schema do
 
   Each sited file's `:start_id` is recorded with its rendered output (and exposed
   under `:start_ids`) — the origin of the
-  file's id range *before* `:only_lines`/`:max_mutants` narrow `:sites`. A
+  file's id range *before* the selection or `:max_mutants` narrows `:sites`. A
   report-time re-render (`render_opts/3`) reads it from that record, never from the
   visible sites: under `--line` the smallest surviving id is not the file's first
   mutant, and a re-render started from it would hand every id another site's code.
@@ -99,7 +99,8 @@ defmodule Mutare.Schema do
   thrown away on every healthy run.
   """
 
-  alias Mutare.{Ignore, Lifting, LineScope, Options, Site}
+  alias Mutare.{Ignore, Lifting, LineScope, Options, Selection, Site}
+  alias Mutare.Schema.AliasedPathError
   alias Mutare.Ignore.Directive
   alias Mutare.Run.Context
   alias Mutare.Transform.{ConfigMatches, CountReport}
@@ -121,6 +122,23 @@ defmodule Mutare.Schema do
           }
     @enforce_keys [:rel, :source, :start_id, :count, :emit_ids]
     defstruct [:rel, :source, :start_id, :count, :emit_ids]
+  end
+
+  # The file module `glob/2` hands `:filelib.wildcard/3`: plain `:file` access, except that a
+  # directory listing hides dot entries, so a wildcard never matches one while a literal
+  # component can still name one. This is what `Path.wildcard/1` does by default.
+  defmodule Glob do
+    @moduledoc false
+
+    def read_link_info(file), do: :file.read_link_info(file)
+    def read_file_info(file), do: :file.read_file_info(file)
+
+    def list_dir(dir) do
+      case :file.list_dir(dir) do
+        {:ok, names} -> {:ok, Enum.reject(names, &match?([?. | _], &1))}
+        error -> error
+      end
+    end
   end
 
   @typedoc """
@@ -171,27 +189,50 @@ defmodule Mutare.Schema do
   Build a schema by discovering files under `root`.
 
   `opts` may be a `Mutare.Run.Context`, a `Mutare.Options` struct, or a keyword
-  list. Discovery uses:
+  list. Two options select what the run tests, and what either selects is tested:
 
-    * `:paths` — directories to scan recursively, or individual `.ex` files.
+    * `:paths` — directories to scan recursively, or individual `.ex` files, each
+      selected whole.
+    * `:lines` — `file:line` and `file:line:column` locations, such as `--line`.
+      Selects mutants at those locations. A file selected only by `:lines` is
+      scanned if at least one named line passes `:within_lines`.
+
+  The rest filter what those select:
+
     * `:exclude` — wildcard patterns to drop.
-    * `:only_files` — an explicit root-relative file set, such as `--since`.
-    * `:only_lines` — `file:line` and `file:line:column` filters, such as `--line`;
-      discovery is narrowed to the named files, then `from_files/4` filters the sites.
-    * `:mutators` — forwarded to `Mutare.Transform`.
+    * `:within_lines` — `{file, line}` pairs, such as `--since`; only the
+      selected mutants on one of those lines are kept.
     * `:max_mutants` — caps the final schema to the first N sites; see
-      `from_files/4`.
+      `from_files/5`.
+
+  In an umbrella, `:paths` are read inside each mutated app and `:lines` from the
+  umbrella root; a file outside every mutated app is not scanned either way.
+  `:mutators` and the other transform options are forwarded to `Mutare.Transform`.
+
+  Paths are compared as spelled. A file `:lines` names that is also scanned under
+  another spelling (in other letter case on a case-insensitive filesystem) raises
+  `Mutare.Schema.AliasedPathError`.
   """
   @spec build(Path.t(), Context.t() | Options.t() | keyword()) :: t()
   def build(root, opts \\ []) do
     context = Context.new(opts)
     options = context.options
+    excluded = excluded_paths(root, options.exclude)
 
-    root
-    |> discover(scoped_paths(context.project, options.paths), options.exclude)
-    |> restrict(root, options.only_files)
-    |> restrict_to_line_files(root, options.only_lines)
-    |> from_files(root, context)
+    whole =
+      root
+      |> discover(scoped_paths(context.project, options.paths), excluded)
+      |> restrict_to_lines(options.within_lines)
+
+    selection = Selection.new(whole, options.lines, options.within_lines)
+    named = line_files(root, context.project, Selection.named_files(selection), excluded)
+    refuse_aliases!(root, whole, named)
+
+    (whole ++ named)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map(&Path.join(root, &1))
+    |> scan(root, context, selection)
   end
 
   # In an umbrella the source roots live under each mutated app
@@ -205,21 +246,33 @@ defmodule Mutare.Schema do
   end
 
   @doc """
-  The configured `:paths` entries that exist under no scope of the target project.
+  The selected paths that do not exist: the `:paths` entries that exist under no
+  scope of the target project, then the files `:lines` names that do not exist
+  under it.
 
-  Paths resolve against the target project (in an umbrella, against each mutated
-  app), not the directory `mix` was invoked from, so a path typed relative to the
-  caller names nothing. A scan that found no sites uses this to tell that mistake
-  apart from a path that exists but holds nothing to mutate.
+  Paths resolve against the target project (in an umbrella, `:paths` against each
+  mutated app and `:lines` against the umbrella root), not the directory `mix` was
+  invoked from, so a path typed relative to the caller names nothing. A scan that
+  found no sites uses this to tell that mistake apart from a path that exists but
+  holds nothing to mutate.
   """
   @spec missing_paths(Path.t(), Context.t() | Options.t() | keyword()) :: [String.t()]
   def missing_paths(root, opts) do
     context = Context.new(opts)
     scopes = scope_dirs(context.project)
 
-    Enum.reject(context.options.paths, fn base ->
-      Enum.any?(scopes, &File.exists?(Path.join(root, join_scope(&1, base))))
-    end)
+    missing =
+      Enum.reject(context.options.paths, fn base ->
+        Enum.any?(scopes, &File.exists?(Path.join(root, join_scope(&1, base))))
+      end)
+
+    missing_line_files =
+      (context.options.lines || MapSet.new())
+      |> LineScope.files()
+      |> Enum.sort()
+      |> Enum.reject(&File.exists?(Path.join(root, &1)))
+
+    missing ++ missing_line_files
   end
 
   defp scope_dirs(nil), do: ["."]
@@ -229,28 +282,43 @@ defmodule Mutare.Schema do
   defp join_scope(".", base), do: base
   defp join_scope(dir, base), do: Path.join(dir, base)
 
-  # Intersect discovered files with an explicit set of root-relative paths
-  # (e.g. `mix mutare --since master` → files a branch changed).
-  defp restrict(files, _root, nil), do: files
-  defp restrict(files, root, only), do: Enum.filter(files, &(relative(&1, root) in only))
+  # The files `:lines` names (root-relative, as the report spells them: `Mutare.Options`
+  # parses them so) when each is a `.ex` file that exists, lies in a mutated app (an umbrella's chosen apps filter a named line as
+  # they filter a path), and no `:exclude` glob drops. Line entries are root-relative, so unlike
+  # `:paths` they are not read inside each app.
+  defp line_files(root, project, files, excluded) do
+    scopes = scope_dirs(project)
 
-  # When `--line` scopes the run to specific `file:line` sites, only those
-  # files need transforming — narrowing discovery to them keeps the metamutant small
-  # and the one compile fast (the same "compile only what we run" the `--only <file>`
-  # form gives). `nil` (no `--line`) leaves the file set untouched. The per-line site
-  # filter still happens later, in `from_files/4`; this only prunes whole files.
-  defp restrict_to_line_files(files, _root, nil), do: files
+    for file <- files,
+        Path.extname(file) == ".ex",
+        Enum.any?(scopes, &in_scope?(file, &1)),
+        not excluded?(file, excluded),
+        File.regular?(Path.join(root, file)),
+        do: file
+  end
 
-  defp restrict_to_line_files(files, root, only_lines) do
-    line_files = LineScope.files(only_lines)
-    Enum.filter(files, &(relative(&1, root) in line_files))
+  defp in_scope?(_file, "."), do: true
+  defp in_scope?(file, dir), do: String.starts_with?(file, dir <> "/")
+
+  # Under `:within_lines` (`--since`), only a file holding one of those lines can hold a selected
+  # mutant, so only those files need transforming — narrowing the scan to them keeps the
+  # metamutant small and the one compile fast. `nil` leaves the file set untouched. The per-line
+  # site filter happens later, in the count pass and `restrict_selection/2`; this only prunes
+  # whole files.
+  defp restrict_to_lines(files, nil), do: files
+
+  defp restrict_to_lines(files, within_lines) do
+    line_files = LineScope.files(within_lines)
+    Enum.filter(files, &(&1 in line_files))
   end
 
   @doc """
   Build a schema from an explicit list of files (paths recorded relative to `root`).
 
-  Duplicate file entries are collapsed by root-relative path so each source file
-  has one stable id range.
+  Each file is selected whole. `:within_lines` and `:max_mutants` filter the
+  selection as they do under `build/2`; `:lines`, a selection, is `build/2`'s to
+  read, and passing it here raises. Duplicate file entries are collapsed by
+  root-relative path so each source file has one stable id range.
 
   `skip_ids` is poison-recovery state: ids to leave out of the emitted
   metamutant while still advancing the id counter. It is passed separately from
@@ -259,9 +327,8 @@ defmodule Mutare.Schema do
   `Mutare.Poison.attribution/4` reports them, whose uninstrumented copy is left out. It
   changes no id and no site.
 
-  `:only_lines` filters the finished sites to the requested `file:line` lines and
-  `file:line:column` positions.
-  `:max_mutants` then caps those sites in source order. Both filters are applied
+  The selection filters the finished sites to the selected files, lines and
+  positions. `:max_mutants` then caps those sites in source order. Both are applied
   here so poison recovery can rebuild from the same inputs and still return the
   same visible slice. Every candidate reserves its id, including skipped ids,
   but only selected candidates that are neither ignored nor poisoned emit code. Poisoned and ignored
@@ -284,7 +351,12 @@ defmodule Mutare.Schema do
         skip_regions \\ MapSet.new()
       ) do
     context = Context.new(opts)
-    options = context.options
+
+    if context.options.lines do
+      raise ArgumentError,
+            "Schema.from_files/5 selects each given file whole; `:lines` is a selection " <>
+              "`Schema.build/2` reads. Filter lines with `:within_lines` instead"
+    end
 
     # Dedup the input by relative path. A file passed more than once would otherwise be
     # rendered twice under different `:start_id`s but collapse to a single relative-path
@@ -294,6 +366,21 @@ defmodule Mutare.Schema do
     # public/`rebuild` entry must too, so each source is rendered once under one id range.
     # By *relative* path, so `lib/a.ex` and `./lib/a.ex` count as one.
     files = Enum.uniq_by(files, &relative(&1, root))
+    rels = Enum.map(files, &relative(&1, root))
+    selection = Selection.new(rels, nil, context.options.within_lines)
+
+    scan(files, root, context, selection, skip_ids, skip_regions)
+  end
+
+  defp scan(
+         files,
+         root,
+         %Context{} = context,
+         %Selection{} = selection,
+         skip_ids \\ MapSet.new(),
+         skip_regions \\ MapSet.new()
+       ) do
+    options = context.options
 
     # Phase 1 — count (parallel, heap-isolated per worker): read each file and count its
     # mutants without rendering, firing `:on_scan` per file with the running mutant tally
@@ -301,12 +388,16 @@ defmodule Mutare.Schema do
     # `Mutare.Report.Live` reads — mutants are discovered here, where they're counted; the
     # render-bound phase 2 shows the spinner). A tool bug raised here (e.g. a custom
     # mutator) is re-raised faithfully.
-    counted = count_files(files, root, options, Context.hook(context, :on_scan))
+    counted = count_files(files, root, options, selection, Context.hook(context, :on_scan))
 
-    render_snapshot(Snapshot.new(counted, context), skip_ids, skip_regions)
+    render_snapshot(Snapshot.new(counted, context, selection), skip_ids, skip_regions)
   end
 
-  defp render_snapshot(%Snapshot{files: counted, context: context}, skip_ids, skip_regions) do
+  defp render_snapshot(
+         %Snapshot{files: counted, context: context, selection: selection},
+         skip_ids,
+         skip_regions
+       ) do
     options = context.options
 
     # Phase 2 — render (parallel, heap-isolated per worker): prefix-sum the counts so
@@ -316,12 +407,12 @@ defmodule Mutare.Schema do
     rendered = render_files(jobs, context, skip_ids, skip_regions)
 
     counted
-    |> assemble(rendered, context)
+    |> assemble(rendered, context, selection)
     |> finalize()
     |> detect_directive_diagnostics(counted)
     |> detect_ineffective_config(counted, options)
     |> record_degraded_uses(counted)
-    |> restrict_lines(options.only_lines)
+    |> restrict_selection(selection)
     |> limit(options.max_mutants)
     |> verify_selection!(jobs)
   end
@@ -374,7 +465,9 @@ defmodule Mutare.Schema do
   end
 
   defp rebuild_inputs(options),
-    do: {transform_opts(options), options.only_lines, options.max_mutants}
+    do:
+      {transform_opts(options), options.paths, options.lines, options.within_lines,
+       options.max_mutants}
 
   @doc false
   @spec source_records(t()) :: %{optional(String.t()) => Source.t()}
@@ -424,12 +517,23 @@ defmodule Mutare.Schema do
   # after it. The heavy short-lived ASTs each `count_string/2` builds die with their
   # worker, off the scan's long-lived heap. A tool bug captured by a worker is re-raised
   # here, faithfully.
-  defp count_files(files, root, options, on_scan) do
+  #
+  # Each worker is handed only what its file needs: a task copies its element and everything
+  # its function captures, so a value captured whole is copied once per file. The selection
+  # holds every file selected whole and the options every line `--since` changed, so each
+  # worker gets its own file's part of the selection (`Selection.by_file/2`), and the transform
+  # options are resolved once, here.
+  defp count_files(files, root, options, selection, on_scan) do
     total = length(files)
+    rels = Enum.map(files, &relative(&1, root))
+    transform_opts = transform_opts(options)
 
     {counted, _progress} =
-      files
-      |> async_stream(&count_one(&1, root, options))
+      [files, rels, Selection.by_file(selection, rels)]
+      |> Enum.zip()
+      |> async_stream(fn {file, rel, file_selection} ->
+        count_one(file, rel, count_opts(transform_opts, rel, file_selection))
+      end)
       |> Enum.map_reduce({0, 0}, fn result, {done, found} ->
         counted = reraise_if_raised(result)
         done = done + 1
@@ -452,12 +556,10 @@ defmodule Mutare.Schema do
   # mutators run during the count, so a `RaisingMutator` surfaces here, not at render.
   # Swallowing such failures as "skipped files" is exactly how the two compile-poisoning
   # bugs hid (see NOTES.md); let them crash so they surface.
-  defp count_one(file, root, %Options{} = options) do
-    rel = relative(file, root)
-
+  defp count_one(file, rel, count_opts) do
     try do
       source = File.read!(file)
-      %Source{rel: rel, source: source, outcome: count_source(source, options, rel)}
+      %Source{rel: rel, source: source, outcome: count_source(source, count_opts)}
     rescue
       other ->
         {:raise, other, __STACKTRACE__}
@@ -467,22 +569,23 @@ defmodule Mutare.Schema do
     end
   end
 
-  defp count_source(source, options, rel) do
-    {:ok, Mutare.Transform.count_report(source, count_opts(options, rel))}
+  defp count_source(source, count_opts) do
+    {:ok, Mutare.Transform.count_report(source, count_opts)}
   rescue
     error in [SyntaxError, TokenMissingError, MismatchedDelimiterError] -> {:error, error}
   end
 
   # Count opts forward the same transform config as a render (`transform_opts/1`) so the
   # two passes count identically; `:start_id`/`:skip_ids` are omitted because the count is
-  # independent of both (a skipped id still advances the counter).
-  defp count_opts(%Options{} = options, rel) do
+  # independent of both (a skipped id still advances the counter). `selection` is the file's
+  # part of the run's (`Mutare.Selection.by_file/2`), `nil` when every mutant there is selected.
+  defp count_opts(transform_opts, rel, selection) do
     # mutare:ignore[operand_swap] equivalent — disjoint keyword keys read by key, so order is irrelevant
-    transform_opts(options) ++ [file: rel, selection: options.only_lines]
+    transform_opts ++ [file: rel, selection: selection]
   end
 
   # The mutant count a file contributes to the running `:on_scan` tally (0 for a skipped
-  # file), summed per file as `count_files/4` consumes the stream.
+  # file), summed per file as `count_files/5` consumes the stream.
   defp mutants_found(%Source{outcome: {:ok, %CountReport{mutants: n}}}), do: n
   defp mutants_found(%Source{outcome: {:error, _reason}}), do: 0
 
@@ -518,7 +621,7 @@ defmodule Mutare.Schema do
   end
 
   # Counts reserve the full file range. Selection consumes the cap in exactly the
-  # same order as restrict_lines/2 then limit/2, including ignored and poisoned
+  # same order as restrict_selection/2 then limit/2, including ignored and poisoned
   # sites; recovery must not replace a selected poisoned site with an unselected one.
   defp select_ids(nil, _count, _start_id, nil), do: {nil, nil}
 
@@ -530,19 +633,34 @@ defmodule Mutare.Schema do
     {emit_ids, remaining}
   end
 
-  # Emit + render every sited file in parallel throwaway workers (`render_one/4`),
+  # Emit + render every sited file in parallel throwaway workers (`render_one/3`),
   # returning `%{rel => {Rendered.t(), sites}}`. The ID origin and dispatch variable
   # stay paired with the rendered source. The dominant `Sourceror.to_string` heap dies with each
   # worker. A tool bug captured by a worker is re-raised here.
+  #
+  # As in `count_files/5`, each worker is handed only what its file needs: the context's options
+  # hold every line `--since` changed, so the render options are resolved once, here, and each
+  # job is paired with its own dropped regions.
   defp render_files(jobs, %Context{} = context, skip_ids, skip_regions) do
     # Each file's dropped regions, by the interval alone: within a file that is the identity.
     regions_by_file =
       Enum.group_by(skip_regions, fn {file, _range} -> file end, fn {_file, range} -> range end)
 
+    render_opts =
+      transform_opts(context.options) ++
+        [
+          skip_ids: skip_ids,
+          render_site_code: not context.defer_site_code,
+          summarize_sites: context.summarize_sites,
+          # The count pass already ran this source through the same pipeline and printed any
+          # advisory warnings (there, so a zero-site file — counted but never rendered — still
+          # warns); re-printing them here would double every warning for sited files.
+          warnings: false
+        ]
+
     jobs
-    |> async_stream(fn job ->
-      render_one(job, context, skip_ids, MapSet.new(Map.get(regions_by_file, job.rel, [])))
-    end)
+    |> Enum.map(&{&1, MapSet.new(Map.get(regions_by_file, &1.rel, []))})
+    |> async_stream(fn {job, job_regions} -> render_one(job, render_opts, job_regions) end)
     |> Enum.map(&reraise_if_raised/1)
     |> Map.new(fn {rel, output, sites} -> {rel, {output, sites}} end)
   end
@@ -560,22 +678,16 @@ defmodule Mutare.Schema do
   # `summary` is built per site when a live reporter will show the in-flight mutant
   # (`context.summarize_sites`, set for animating reporters with deferred code); unlike the diff,
   # the live line can't defer — it shows every mutant as it runs.
-  defp render_one(%Job{} = job, %Context{} = context, skip_ids, skip_regions) do
+  defp render_one(%Job{} = job, render_opts, skip_regions) do
+    # mutare:ignore[operand_swap] equivalent — disjoint keyword keys read by key, so order is irrelevant
     opts =
-      transform_opts(context.options) ++
+      render_opts ++
         [
           file: job.rel,
           start_id: job.start_id,
           runtime_namespace: job.rel,
-          skip_ids: skip_ids,
           skip_regions: skip_regions,
-          emit_ids: job.emit_ids,
-          render_site_code: not context.defer_site_code,
-          summarize_sites: context.summarize_sites,
-          # The count pass already ran this source through the same pipeline and printed any
-          # advisory warnings (there, so a zero-site file — counted but never rendered — still
-          # warns); re-printing them here would double every warning for sited files.
-          warnings: false
+          emit_ids: job.emit_ids
         ]
 
     try do
@@ -604,7 +716,7 @@ defmodule Mutare.Schema do
   # `verify_count!/3` for the *slice*: the sites the report will show must be exactly the ids
   # `render_jobs/2` handed the renderer to emit. Both narrow the same `--line`/`--max-mutants`
   # selection, from different material — emission from the count pass's matching local ids and a
-  # running cap remainder, the report from `restrict_lines/2` + `limit/2` over the finished sites —
+  # running cap remainder, the report from `restrict_selection/2` + `limit/2` over the finished sites —
   # and they land on the same slice only because files and ids reach both in one order. No
   # structure enforces that order, so a plausible tidy-up (sorting `:sites`, reordering
   # `assemble/3`, moving a filter) slides the two apart silently, and a reported site whose mutant
@@ -624,7 +736,7 @@ defmodule Mutare.Schema do
               "disagree. " <>
               unemitted_clause(sites, unemitted) <>
               unreported_clause(unreported) <>
-              "`render_jobs/2` picks the ids the metamutant emits and `restrict_lines/2` + " <>
+              "`render_jobs/2` picks the ids the metamutant emits and `restrict_selection/2` + " <>
               "`limit/2` pick the sites the report shows; the two derive one slice separately and " <>
               "agree only while sites stay in file/id order. A reported site with no emitted " <>
               "mutant runs the suite unmutated and is scored a survivor."
@@ -676,7 +788,7 @@ defmodule Mutare.Schema do
   # We store the rendered metamutant (and the name its generated code reads) but no precomputed
   # manifest — that's read only on a failed compile, so `Mutare.Poison` re-derives it lazily
   # (see `Mutare.Poison.ids/4`).
-  defp assemble(counted, rendered, context) do
+  defp assemble(counted, rendered, context, selection) do
     # The public maps are compatibility views derived alongside the canonical file
     # records. A sited file must have an output; a missing render is an internal error.
     {files, schema} =
@@ -704,14 +816,18 @@ defmodule Mutare.Schema do
           {%{file | rendered: nil}, %{schema | skipped: [{rel, reason} | schema.skipped]}}
       end)
 
-    %{schema | snapshot: Snapshot.new(files, context), files: Enum.map(files, & &1.rel)}
+    %{
+      schema
+      | snapshot: Snapshot.new(files, context, selection),
+        files: Enum.map(files, & &1.rel)
+    }
   end
 
   # === shared worker plumbing ================================================
 
   # Run `fun` over `enum` in parallel throwaway workers, **ordered** (so callers see input
   # order for id threading, scan progress, and site assembly) and untimed (a big file can
-  # take seconds). Returns a **lazy** stream the caller forces — `count_files/4` via
+  # take seconds). Returns a **lazy** stream the caller forces — `count_files/5` via
   # `Enum.map_reduce` (so it can fire `:on_scan` per file *as results arrive*, not in one
   # end-of-phase burst), `render_files/4` via `Enum.map`. Each worker classifies its own
   # outcome — a result tuple or a captured `{:raise, error, stacktrace}` — so it never
@@ -794,7 +910,7 @@ defmodule Mutare.Schema do
 
   The `:start_id` must be the schema's recorded `:start_ids` entry for `file` —
   the pre-filter origin of its id range — so the re-rendered sites line up with
-  the original scan even when `:only_lines`/`:max_mutants` narrowed `:sites`. `:skip_ids` and
+  the original scan even when the selection or `:max_mutants` narrowed `:sites`. `:skip_ids` and
   `:render_site_code` are intentionally left to `Mutare.Transform.render_sites/2`;
   neither changes the id-to-code mapping.
   """
@@ -881,8 +997,9 @@ defmodule Mutare.Schema do
   # contributes nothing, but it also yields no metamutant, so an entry aimed at it really is
   # without effect).
   #
-  # Only a *full* scan can prove an entry ineffective (`full_scan?/1`): `--since`/`--only`/`--line`
-  # narrow the file set, so absence there proves nothing and the diagnostic is suppressed. A
+  # Only a *full* scan can prove an entry ineffective (`full_scan?/1`): `--since` and a `--line`
+  # run without `--only` narrow the file set, so absence there proves nothing and the
+  # diagnostic is suppressed. A
   # poison rebuild re-records the same (deterministic) result; the Mix task warns once, after the
   # initial build.
   defp detect_ineffective_config(schema, counted, %Options{} = options) do
@@ -912,11 +1029,16 @@ defmodule Mutare.Schema do
     end
   end
 
-  # Whether the scan covered the whole configured file set — no `--since`/`--only` file
-  # restriction and no `--line` narrowing — so an entry absent from every file's matches is
-  # provably ineffective.
-  defp full_scan?(%Options{only_files: only_files, only_lines: only_lines}),
-    do: is_nil(only_files) and is_nil(only_lines)
+  # Whether the scan covered the whole configured file set, so an entry absent from every
+  # file's matches is provably ineffective: the selection is the configured one, not one
+  # `--only`/`--line` put in its place; no `--since` line filter applies; and `:paths` selects
+  # something (`lines:` alone only adds the files it names).
+  defp full_scan?(%Options{
+         selection_from_flags: from_flags,
+         within_lines: within_lines,
+         paths: paths
+       }),
+       do: not from_flags and is_nil(within_lines) and paths != []
 
   # The configured entries reached anywhere in the scan: every parsed file's matches, unioned.
   defp union_matches(counted) do
@@ -954,34 +1076,34 @@ defmodule Mutare.Schema do
   defp limit(%__MODULE__{sites: sites} = schema, max) when is_integer(max) and max > 0,
     do: %{schema | sites: Enum.take(sites, max)}
 
-  # Keep only the sites on an explicitly named `file:line` or `file:line:column` (`--line`).
-  # `nil` keeps every site. Applied here — inside *every* `from_files/4` — so a poison rebuild
-  # reapplies it, exactly like `limit/2` (`--max-mutants`). The count pass records matching
-  # local ids by the same `LineScope.selects?/4`, so emission applies the same selection
-  # before rendering. A site's line and column are its recorded original location (as the
-  # report prints it), so a filter copied from a survivor header matches.
-  defp restrict_lines(%__MODULE__{} = schema, nil), do: schema
-
-  defp restrict_lines(%__MODULE__{sites: sites} = schema, only_lines),
+  # Keep only the sites the run's `Mutare.Selection` selects: those in a file selected whole, or
+  # on a named `file:line` or `file:line:column`, and on a `--since` line when that filter is set.
+  # Applied here — inside *every* render of a snapshot — so a poison rebuild reapplies it,
+  # exactly like `limit/2` (`--max-mutants`). The count pass records matching local ids through
+  # the same `Selection.selects?/4`, so emission applies the same selection before rendering. A
+  # site's line and column are its recorded original location (as the report prints it), so a
+  # location copied from a survivor header matches.
+  defp restrict_selection(%__MODULE__{sites: sites} = schema, %Selection{} = selection),
     do: %{
       schema
-      | sites: Enum.filter(sites, &LineScope.selects?(only_lines, &1.file, &1.line, &1.column))
+      | sites: Enum.filter(sites, &Selection.selects?(selection, &1.file, &1.line, &1.column))
     }
 
-  defp discover(root, paths, exclude) do
-    excluded = Enum.flat_map(exclude, &Path.wildcard(Path.join(root, &1)))
+  # The root-relative paths each `:exclude` glob matches.
+  defp excluded_paths(root, exclude), do: Enum.flat_map(exclude, &glob(root, [&1]))
 
+  # The root-relative files the `:paths` entries select that no `:exclude` glob drops.
+  defp discover(root, paths, excluded) do
     paths
     |> Enum.flat_map(&expand(root, &1))
     |> Enum.uniq()
     |> Enum.reject(&excluded?(&1, excluded))
-    |> Enum.sort()
   end
 
   # An `:exclude` glob drops each file it matches and everything under each directory it
   # matches, so `lib/legacy` excludes what `--only lib/legacy` would include.
   defp excluded?(file, excluded),
-    do: Enum.any?(excluded, &(file == &1 or String.starts_with?(file, &1 <> "/")))
+    do: Enum.any?(excluded, &(&1 == "." or file == &1 or String.starts_with?(file, &1 <> "/")))
 
   # A `:paths` entry (`--only`) is either a directory to scan recursively for
   # `.ex` sources or a single `.ex` file (a glob in either position is honoured
@@ -991,9 +1113,59 @@ defmodule Mutare.Schema do
   # is now taken verbatim. A non-existent entry yields nothing either way.
   defp expand(root, path) do
     if Path.extname(path) == ".ex" do
-      Path.wildcard(Path.join(root, path))
+      glob(root, [path])
     else
-      Path.wildcard(Path.join([root, path, "**", "*.ex"]))
+      glob(root, [path, "**", "*.ex"])
+    end
+  end
+
+  # The root is a directory, not a pattern: a checkout at `~/src/app[old]` must not read as a
+  # character class, and no escape spells every directory name (`:filelib` decodes an escaped
+  # backslash wrongly). So only the user's pattern is globbed, relative to the root as its
+  # literal base directory, and the matches come back root-relative (`.`-free, as a site spells
+  # its file). `Path.wildcard/1` takes no base directory, so this calls `:filelib.wildcard/3`
+  # with the same file module it uses (`Glob`, hiding dot entries from wildcard matches). A
+  # pattern joins onto `.` as `Path.join/2` joined it onto the root, so an empty pattern names
+  # the root.
+  defp glob(root, pattern) do
+    ["." | pattern]
+    |> Path.join()
+    |> String.to_charlist()
+    |> :filelib.wildcard(String.to_charlist(root), Glob)
+    |> Enum.map(&List.to_string/1)
+  end
+
+  # Paths are compared as spelled, but a case-insensitive filesystem (macOS's and Windows'
+  # default) opens a file under any letter case, and a hard link under another name: a named
+  # line's file spelled `LIB/a.ex` beside a discovered `lib/a.ex` would be scanned twice, and
+  # the sandbox would write one metamutant over the other, leaving the first one's mutants to
+  # run unmutated and survive. Only a named file the user spelled, beyond the files selected
+  # whole, is checked: with none, nothing is stat'ed, and two discovered names for one file
+  # (a hard link under `lib`) are left as they were before `:lines` could add files. `lstat`,
+  # since the sandbox writes a real file over a symlink at its own path, so a symlinked source
+  # is a file of its own. Where `stat` reports no inode (Windows reports 0 for every file),
+  # nothing is compared.
+  defp refuse_aliases!(root, whole, named) do
+    whole_set = MapSet.new(whole)
+    added = named |> Enum.reject(&MapSet.member?(whole_set, &1)) |> MapSet.new()
+
+    if MapSet.size(added) > 0 do
+      (whole ++ Enum.to_list(added))
+      |> Enum.group_by(&identity(Path.join(root, &1)), & &1)
+      |> Enum.each(fn {identity, files} ->
+        if identity != nil and length(files) > 1 and Enum.any?(files, &(&1 in added)),
+          do: raise(AliasedPathError, files: Enum.sort(files))
+      end)
+    end
+  end
+
+  defp identity(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{inode: inode, major_device: major, minor_device: minor}} when inode != 0 ->
+        {major, minor, inode}
+
+      _ ->
+        nil
     end
   end
 

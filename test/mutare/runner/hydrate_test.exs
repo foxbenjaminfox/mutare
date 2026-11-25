@@ -51,7 +51,7 @@ defmodule Mutare.Runner.HydrateTest do
   end
 
   # Regression: the file's `:start_id` used to be reconstructed as the smallest id among
-  # `schema.sites` — but `:only_lines` filters those sites *after* ids are assigned, so a
+  # `schema.sites` — but `:lines` filters those sites *after* ids are assigned, so a
   # `--line` run on anything but the file's first mutant re-rendered from the wrong start
   # and hydrated a survivor with an unrelated mutation's diff.
   test "hydrates the right mutant when --line drops the file's earlier sites", %{root: root} do
@@ -62,7 +62,7 @@ defmodule Mutare.Runner.HydrateTest do
     )
 
     only = MapSet.new([{"lib/a.ex", 4}])
-    context = Run.Context.new(mutators: @probe, defer_site_code: true, only_lines: only)
+    context = Run.Context.new(mutators: @probe, defer_site_code: true, lines: only)
     schema = Schema.build(root, context)
     hydrate = Hydrate.maybe_new(schema, context)
 
@@ -104,7 +104,7 @@ defmodule Mutare.Runner.HydrateTest do
       Run.Context.new(
         mutators: @probe,
         defer_site_code: true,
-        only_lines: MapSet.new([{"lib/a.ex", 3}, {"lib/a.ex", 4}]),
+        lines: MapSet.new([{"lib/a.ex", 3}, {"lib/a.ex", 4}]),
         max_mutants: 2
       )
 

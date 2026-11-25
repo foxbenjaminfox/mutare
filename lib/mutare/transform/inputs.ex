@@ -20,7 +20,7 @@ defmodule Mutare.Transform.Inputs do
   @type t :: %__MODULE__{
           config: Config.t(),
           sink: ClaimState.sink(),
-          selection: Mutare.LineScope.t() | nil,
+          selection: Mutare.Selection.t() | nil,
           expand_uses: boolean(),
           extensions: [Extension.Spec.t()],
           call_routes: Registry.registry(),

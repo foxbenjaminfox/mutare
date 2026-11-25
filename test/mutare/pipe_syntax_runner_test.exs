@@ -39,7 +39,7 @@ defmodule Mutare.PipeSyntaxRunnerTest do
     assert {:ok, run} =
              Mutare.run(project,
                sandbox: sandbox,
-               only_files: ["lib/usage.ex"],
+               paths: ["lib/usage.ex"],
                mutators: [Mutare.Test.PipeSyntaxMutator],
                verify_invariants: true
              )
@@ -108,7 +108,7 @@ defmodule Mutare.PipeSyntaxRunnerTest do
     assert {:ok, run} =
              Mutare.run(project,
                sandbox: sandbox,
-               only_files: ["lib/usage.ex"],
+               paths: ["lib/usage.ex"],
                mutators: [Mutare.Test.PipeSyntaxMutator],
                verify_invariants: true
              )

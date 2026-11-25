@@ -12,8 +12,9 @@ defmodule Mutare.Transform.ClaimState do
   #     Retained only by the `:render` sink.
   #   * `count` — a running mutant tally, the `:count` sink's cheap stand-in for `length(sites)`.
   #   * `emitted` — the artifacts actually delivered into the tree.
-  #   * `selection` / `selected_ids` — under a `--line` selection, the `Mutare.LineScope` asked
-  #     for and the local ids whose site it selects (`collect_selected_id/5`).
+  #   * `selection` / `selected_ids` — under a narrowed selection (`--line`, `--since`), the
+  #     file's `Mutare.Selection` and the local ids whose site it selects
+  #     (`collect_selected_id/5`).
   #
   # (The count pass's diagnostic facts — which `:skip_lifting`/route/mark entries the source
   # reached, and its degraded `use`s — are not claim state; they live on `Mutare.Transform.Ctx`'s
@@ -59,7 +60,7 @@ defmodule Mutare.Transform.ClaimState do
           sites: [Site.t()],
           count: non_neg_integer(),
           emitted: non_neg_integer(),
-          selection: Mutare.LineScope.t() | nil,
+          selection: Mutare.Selection.t() | nil,
           selected_ids: [pos_integer()]
         }
 
@@ -195,7 +196,7 @@ defmodule Mutare.Transform.ClaimState do
   defp collect_selected_id(claim, config, id, item, position_fn) do
     case position_fn.(item) do
       {line, column} ->
-        if Mutare.LineScope.selects?(claim.selection, config.file, line, column),
+        if Mutare.Selection.selects?(claim.selection, config.file, line, column),
           do: %{claim | selected_ids: [id | claim.selected_ids]},
           else: claim
 

@@ -15888,3 +15888,144 @@ The same `main` rejects a quote option list holding a non-pair element
 (`quote([{:line, 1} | []], do: …)`; elixir-lang/elixir@f252b070a). `parts/1` still reads that
 element `:inert` for older versions; on 1.21 such a quote never compiles, so the reading is
 moot, and the oracle test accepts the rejection for that one expression only.
+
+### Selections add up; filters narrow (2026-10-09)
+
+The scoping options used to be filters, every one of them: a mutant ran when it was under an
+`--only` path *and* on a `--line` location *and* on a `--since` line. For `--since` the
+intersection with `--only` is the point ("what my branch changed in `lib/billing`"). For
+`--line` it did nothing anyone would choose. A `--line` already names its file, so an
+`--only` beside it either covered that file (and added nothing) or did not (and silently
+emptied the entry). Meanwhile, the case that was actually wanted could not be expressed in
+one run: recheck a few survivors' lines and move on to the next module. A union looked
+ad hoc until the options were split by what each one is.
+
+- **Selections** (`:paths`/`--only`, `:lines`/`--line`) say what the run covers and add up.
+  A directory stands for its files, and a file for its lines, so a union across granularities
+  is the same rule that already made several `--only` paths add up.
+- **Filters** (`:exclude`, an umbrella's chosen apps, `:within_lines`/
+  `--since`, `--mutators`, `--max-mutants`) narrow whatever was selected, from whichever
+  selection.
+
+`--since` used to write its changed lines into `:only_lines`, the field `--line` filled,
+narrowing an explicit `--line` set by intersection. It now has its own field,
+`:within_lines`, because it is the other kind of option. `only_lines:` became `lines:`: the
+old name said "only" about a set that now adds to `paths:`, and a `.mutare.exs` that kept the
+old key fails as an unknown option instead of quietly changing meaning.
+
+**The default needs care.** If `paths:` defaulted to `["lib"]` unconditionally, a bare
+`--line` would select its line *and* all of `lib`. So `:paths` defaults to `nil`, and
+`Options.new/1` resolves it with `:lines`: `["lib"]` when neither is set, `[]` when only
+`:lines` is. The command line replaces the configured selection as a whole (`Config`'s
+`put_selection/2`): given either `--only` or `--line`, neither `paths:` nor `lines:` from the
+file applies. A run that names any path or line tests what it names.
+
+A `nil` `:paths` is unresolved, not empty, and only `Options.new/1` resolves it. That is a
+sharp edge for callers that build the struct directly: a bare `%Options{}` reached `Schema`
+with no paths at all and discovered nothing. `Run.Context.new/1`, the boundary every `Schema`
+entry point goes through, therefore sends a struct whose `:paths` is still `nil` through
+`Options.new/1`.
+
+Two empty values would otherwise make that rule bite. A `lines: []` left in `.mutare.exs`
+after rechecking the last survivor names no line, but as a non-`nil` value it would have
+turned the default `lib` off and emptied the run; the registry normalises it to `nil`. And
+`paths: []` beside no line selects nothing at all, which `Options.new/1` refuses, so a
+resolved `Options` always selects something. `paths: []` stays legal beside lines, since it is
+what a `--line` run resolves to.
+
+`:within_lines` is refused in `.mutare.exs` (the registry's `flag_only:` facet, read by
+`Config.merge/3`). It holds the lines `--since` computed against one ref on one day, so a
+value in the file would be stale by the next commit, and `--since` would overwrite it on some
+runs and not others. The renamed `only_lines:` fails as an unknown option, with an error that
+names `lines:` (`Options`' `@renamed`), so the change of meaning is never silent and never
+unexplained.
+
+**Where the union lives.** `Schema.build/2` scans the files discovered under `:paths` plus
+the `.ex` files `:lines` names, after the file filters, and resolves the options into one
+`Mutare.Selection` (whole files, line entries, the `within` filter). The count pass gets each
+file's part of it (`Selection.by_file/2`, `nil` for a file that is selected whole with no
+line filter, so that file's metamutant does not depend on the rest of the selection), and
+`restrict_selection/2` filters the finished sites through the same `selects?/4`. That keeps
+the reported slice and the emitted slice equal, which `verify_selection!/2` already checks.
+The selection rides on the `Snapshot`, so a poison rebuild keeps it.
+
+A file that only `:lines` names is scanned only when one of its named lines passes
+`:within_lines` (`Selection.named_files/1`). Otherwise `--since master --line lib/a.ex:3`, with
+line 3 unchanged, would scan `lib/a.ex` for no selectable site, and the scan reports on every
+file it reads: a typo'd `# mutare:` directive there would warn, or abort the run under
+`--strict-ignores`, and the no-sites message would not be the `--since` one.
+
+Each count worker is handed its part, never the whole selection. A `Task.async_stream`
+worker copies whatever its function captures, and `whole` names every file selected whole,
+so capturing it copied n paths into each of n workers. The first version did, and a plain
+run's scan paid for it quadratically: on 16 cores, 3.3 s extra at 5,000 files and 71 s at
+20,000, where handing out parts costs 64 ms and 253 ms. `by_file/2` groups the line entries
+by file once for the same reason; filtering them per file was quadratic under `--since`.
+The render workers follow the same rule: they get render options resolved once, never the
+`Context`, whose options hold every line `--since` changed. Before `--since` became a filter
+of its own, `--since` with `--line` kept only the changed lines that were also named, so
+capturing the context was cheap there. As a filter, it keeps every changed line: selecting
+500 sites in 50 files, 200,000 changed lines elsewhere added about 1.5 s to the build when the
+workers captured the context, and well under that once they no longer did.
+`Schema.from_files/5` takes an explicit file list, which it selects whole. It raises on
+`:lines` rather than guessing which of its files a path "would have" covered, and narrows by
+line only through the `:within_lines` filter.
+
+The ineffective-configuration diagnostics (`skip_lifting:`, `call_routes:`,
+`argument_marks:` entries that match nothing) speak only after a full scan: one over the file
+set `.mutare.exs` configures. Under the old `only_lines:` filter, any named line made a scan
+partial. Now `:lines` only adds files, so a named line cannot narrow the scan, but
+`--only`/`--line` *replace* the configured selection, and `--only lib/a.ex` scans a part of
+`lib` that `:paths` alone cannot tell from the configured `lib`. So `Mutare.Config` records the
+replacement as `:selection_from_flags` (a flag-only option), and `full_scan?/1` asks that,
+whether `--since` filtered the lines, and whether `:paths` selects anything.
+
+`:only_files` was removed in the same change. It was the filter `--since` set before
+`:within_lines`, a fixed list of files, and afterwards nothing set it. In `.mutare.exs` it was
+`paths:` with fewer features (no directories, no globs) and one hazard: as a filter, it
+silently narrowed every `--only` and `--line` to its list.
+
+Named lines are root-relative, as the report prints them, so in an umbrella they are not
+read inside each app as `:paths` are. The chosen apps still filter them: a `--line` in an app
+not chosen is not scanned, as an `--exclude`d file is not. That keeps "filters narrow every
+selection" uniform. The cost is that a `--line` the filters drop still selects nothing
+silently. Only the zero-sites abort names it, through `missing_paths/2`, and only when the
+file does not exist.
+
+**One spelling per file.** A site's file is root-relative, and every set the selection
+compares against it — discovered files, `:exclude` matches, named lines, and the filter
+`:within_lines` — has to be spelled the same way, or a membership test quietly fails. Kept
+as typed, `--line ./lib/a.ex:42` would scan the file and match none of its sites.
+
+The fix is to parse, not to respell. The registry parses each `:lines` file into the
+report's spelling: it drops `.` segments and doubled slashes, which never change the file
+named, and refuses an absolute path or a `..` segment, with an error that says to spell the
+file as the report prints it. `:paths` refuses the same two, since an entry is read under
+the project (or each app) and a `..` match would give a rel of `../…`, which the sandbox,
+joining rels onto its own root with no guard, would write outside itself. Discovery globs
+only the user's pattern, with the root as `:filelib.wildcard/3`'s literal base directory, so
+its matches come back root-relative and `.`-free, and a checkout at `app[old]` is not read
+as a character class (`Path.wildcard/1` takes no base directory, so `Schema.Glob` re-creates
+the file module it passes, the one that hides dot entries from wildcards). `:within_lines`
+is `git diff --relative` output, already in that spelling.
+
+A first version of this branch accepted every spelling instead: it resolved `..` through
+symlinks as the OS does, recognised the root by device and inode so an absolute path through
+a symlinked root's real directory matched, and read directory listings to catch a path in
+other letter case, with special cases for a `Lib/` directory that Mix compiles through its
+default `"lib"` and for a glob's escaped literal prefix. Every layer was a fix for a case
+the one before got wrong, it came to about 250 lines of path semantics in `Schema`, and none
+of it was needed once the input had one accepted spelling. A path the user typed in another
+spelling deserves an error, not a repair.
+
+What parsing cannot see is a file reachable under two spellings that both pass: on a
+case-insensitive filesystem (macOS's and Windows' defaults), `--line LIB/a.ex:3` beside a
+discovered `lib/a.ex`, or a hard link. Scanned twice, the sandbox would write one metamutant
+over the other, and the overwritten one's mutants would run unmutated and survive. So
+`refuse_aliases!/3` `lstat`s the scanned files, only when some named file is not already
+among the files selected whole (discovery spells each file once, so only a named file can
+alias another), and raises `Mutare.Schema.AliasedPathError` on two names for one inode.
+`lstat`, because `Sandbox.Mirror` writes a real file over a symlink at its own path, so a
+symlinked source is a file of its own. Where `stat` reports no inode (Windows reports 0),
+nothing is compared. A `--since` file after a case-only rename git never recorded
+(`core.ignorecase`) still selects nothing, as it did before this branch.

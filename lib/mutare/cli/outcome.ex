@@ -35,15 +35,21 @@ defmodule Mutare.CLI.Outcome do
   # The flags that chose which of the project's mutants a run tests, as the user wrote them, for
   # the human report to set beside its score — a scoped run's score is over those mutants alone.
   # `nil` for a run over the whole project. `--max-mutants` is read from `options`, since
-  # `.mutare.exs` may set it too; a repeatable flag lists its first values, then counts the rest.
+  # `.mutare.exs` may set it too, and so is a selection the file set with `lines:` (no `--only`
+  # or `--line` given, which would replace it): spelled as the `--only` and `--line` flags that
+  # select the same, so a configured `paths:` beside it is named too — `--line` alone would
+  # select the lines without it. A configured `paths:` alone is the project's own scope, and is
+  # not named. A repeatable flag lists its first values, then counts the rest.
   @doc false
   @spec scope(keyword(), Options.t()) :: String.t() | nil
   def scope(flags, %Options{} = options) do
+    selection = selection_flags(flags, options)
+
     [
       Enum.map(List.wrap(flags[:since]), &"--since #{&1}"),
-      repeated(flags, :only),
+      repeated(selection, :only),
       repeated(flags, :exclude),
-      repeated(flags, :line),
+      repeated(selection, :line),
       Enum.map(List.wrap(options.max_mutants), &"--max-mutants #{&1}")
     ]
     |> List.flatten()
@@ -54,6 +60,22 @@ defmodule Mutare.CLI.Outcome do
   end
 
   @listed_values 3
+
+  defp selection_flags(flags, %Options{paths: paths, lines: lines}) do
+    given? = Keyword.has_key?(flags, :only) or Keyword.has_key?(flags, :line)
+
+    case lines do
+      %MapSet{} when not given? ->
+        Enum.map(paths, &{:only, &1}) ++
+          (lines |> Enum.sort_by(&Tuple.to_list/1) |> Enum.map(&{:line, line_location(&1)}))
+
+      _ ->
+        flags
+    end
+  end
+
+  defp line_location({file, line}), do: "#{file}:#{line}"
+  defp line_location({file, line, column}), do: "#{file}:#{line}:#{column}"
 
   defp repeated(flags, key) do
     flag = "--#{key}"

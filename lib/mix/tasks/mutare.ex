@@ -126,6 +126,9 @@ defmodule Mix.Tasks.Mutare do
                                           # only the mutants at that position, as
                                           #   the report prints it (expressions that
                                           #   start there share it)
+      mix mutare --only lib/web --line lib/billing/invoice.ex:42
+                                          # all of lib/web, and that line besides:
+                                          #   recheck a survivor while moving on
       mix mutare --mutators relational,arithmetic   # only some families (see above)
       mix mutare --skip-lifting MyApp.Mod.fun/2
                                           # keep one function in-place; no guard,
@@ -143,16 +146,25 @@ defmodule Mix.Tasks.Mutare do
 
   ### How the scoping flags combine
 
-  A run tests the mutants that pass every one of its filters:
+  A run tests what its selection flags select, narrowed by its filter flags.
 
-    * **Files** — under an `--only` path and matched by no `--exclude` glob. Several `--only` paths add up; several `--exclude` globs each remove more. In both, a directory stands for every file beneath it.
-    * **Lines** — on a `--line` location (several add up), and on a line changed since the `--since` ref. Given both, a `--line` entry survives only on a changed line. A `--line` in a file the file filter dropped selects nothing; it does not add the file back.
+  The **selection** says what the run covers, and its parts add up:
+
+    * `--only PATH` selects every mutant in the files under it; a directory stands for every file beneath it.
+    * `--line FILE:LINE` selects the mutants on that line, and `--line FILE:LINE:COLUMN` those at that position, in any `.ex` file of the project.
+
+  Several of either add up, and so do the two: `--only lib/web --line lib/billing/invoice.ex:42` tests all of `lib/web` and that one line. A `--line` in a file an `--only` path covers selects nothing more.
+
+  The **filters** narrow the selection, whichever flag selected each mutant:
+
+    * **Files** — matched by no `--exclude` glob (several each remove more; a directory stands for everything beneath it) and, in an umbrella, in a chosen app. A `--line` in an excluded file selects nothing.
+    * **Lines** — under `--since`, on a line changed since the ref.
     * **Families** — produced by a `--mutators` family.
     * **Count** — `--max-mutants N` applies last: it keeps the first N mutants that passed the filters, ordered by file path, then as each file numbers its mutants. That numbering puts an expression's operands before the expression itself, so it does not run strictly top to bottom: in a call spanning several lines, its arguments' mutants come before the call's own. Ignored and poisoned mutants take places within the N.
 
-  Each of these flags but `--since` replaces its `.mutare.exs` counterpart rather than adding to it, so it can widen a run as well as narrow it: `--only` replaces `paths:`, `--exclude` replaces `exclude:` (the file's excludes no longer apply), `--mutators` replaces `mutators:`, `--line` replaces `only_lines:`, and `--max-mutants` replaces `max_mutants:`. `--since` narrows instead: it keeps the configured `only_lines:` entries on changed lines, as it does `--line` entries. `--dry-run` lists what a combination selects without running anything. The human report's score line names the scoping flags given — `--since`, `--only`, `--exclude`, `--line`, and `--max-mutants`, the last also when `.mutare.exs` set it — since its score covers those mutants alone: `— scoped by --since master --only lib/billing`.
+  The selection flags replace the configured selection together: given either, `--only` and `--line` stand in for both `paths:` and `lines:` from `.mutare.exs`, so `--line` alone tests those lines and not the configured `paths:` besides. With neither flag, `paths:` and `lines:` stand, and `paths:` defaults to `["lib"]` only when `lines:` names no line. A run must select something: `paths: []` is refused unless `lines:` names a line. Of the filters, `--exclude` replaces `exclude:` (the file's excludes no longer apply), `--mutators` replaces `mutators:`, and `--max-mutants` replaces `max_mutants:`, so each can widen a run as well as narrow it; `--since` has no counterpart in the file, which may not set the `within_lines:` it computes. `--dry-run` lists what a combination selects without running anything. The human report's score line names the scoping flags given — `--since`, `--only`, `--exclude`, `--line`, and `--max-mutants` — and, as the flags they stand for, a `max_mutants:` that `.mutare.exs` set and a `lines:` it set (with the `paths:` beside it, as `--only`), since its score covers those mutants alone: `— scoped by --since master --only lib/billing`.
 
-  Paths are resolved relative to the **target project**, not the directory `mix` was invoked from: targeting another checkout is `mix mutare ./phoenix --only lib/phoenix/naming.ex` — not `--only phoenix/lib/...`. In an umbrella, the project is the whole umbrella, even when the target is `apps/billing`, and the apps chosen (see "Umbrella projects") come first: `--only` paths (and `paths:`) are read inside each chosen app, so `--only lib/billing` means `apps/<app>/lib/billing` in each. `--exclude` and `--line` take paths from the umbrella root, as does `--since`'s diff. Those are the paths the report prints, so a survivor's location can be pasted into `--line` as it stands.
+  Paths are resolved relative to the **target project**, not the directory `mix` was invoked from: targeting another checkout is `mix mutare ./phoenix --only lib/phoenix/naming.ex` — not `--only phoenix/lib/...`. In an umbrella, the project is the whole umbrella, even when the target is `apps/billing`, and the apps chosen (see "Umbrella projects") come first: `--only` paths (and `paths:`) are read inside each chosen app, so `--only lib/billing` means `apps/<app>/lib/billing` in each. `--exclude` and `--line` take paths from the umbrella root, as does `--since`'s diff. Those are the paths the report prints, so a survivor's location can be pasted into `--line` as it stands. An `--only` or `--line` path given as an absolute path or through a `..` segment is refused: paths are read inside the project, spelled as the report prints them.
 
   A path that matches nothing aborts with `no mutation sites found`. Under `--since`, a scope that exists but whose changed lines hold no mutation site is not an error: the run reports `nothing to test`, writes empty reports, and exits 0.
 
@@ -334,6 +346,9 @@ defmodule Mix.Tasks.Mutare do
       [
         # --- what to mutate ---
         paths: ["lib"],
+        # file:line and file:line:column locations, tested besides the files
+        # under paths: (as --line); with lines: set and paths: unset, only these
+        lines: [{"lib/billing/invoice.ex", 42}, {"lib/billing/invoice.ex", 57, 9}],
         exclude: ["lib/generated/**"],
         # built-in family atoms and/or your own Mutare.Mutator modules. The
         # `:builtins` token means "all built-ins", so `[:builtins, MyMutator]`
@@ -541,7 +556,9 @@ defmodule Mix.Tasks.Mutare do
   #   * `Mutare.InvariantError` — a `--verify-invariants` violation: the message names every
   #     violation and its site, which is what a mutator author needs; the checker's stacktrace
   #     is not.
-  @clean_aborts [Mutare.Ignore.SpecError, Mutare.InvariantError]
+  #   * `Mutare.Schema.AliasedPathError` — a `--line` file the scan also reads under another
+  #     spelling (letter case, on a case-insensitive filesystem); the message names both.
+  @clean_aborts [Mutare.Ignore.SpecError, Mutare.InvariantError, Mutare.Schema.AliasedPathError]
   @event_log_aborts [Mix.Error | @clean_aborts]
 
   # Everything past the no-config flags resolves the project + options first; the

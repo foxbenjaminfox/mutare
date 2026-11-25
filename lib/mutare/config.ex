@@ -13,7 +13,7 @@ defmodule Mutare.Config do
   translations in `merge/2`).
   """
 
-  alias Mutare.{Changes, Lifting, LineScope}
+  alias Mutare.{Changes, Lifting}
   alias Mutare.Options.Registry
 
   @doc "Load `.mutare.exs` from `root`, or `[]` when it is absent."
@@ -42,9 +42,11 @@ defmodule Mutare.Config do
   The recognised flags and what they mean are documented for users in the
   `Mix.Tasks.Mutare` moduledoc — this is the translation layer, so it records only the
   mappings that aren't a 1:1 rename: a repeatable `--only` accumulates into `:paths`
-  (each a directory or single `.ex` file, in order), `--line FILE:LINE[:COLUMN]` into
-  `:only_lines`, which `--since REF` then narrows to the lines changed versus that git
-  ref (intersecting an explicit `--line` or file filter rather than replacing it),
+  (each a directory or single `.ex` file, in order) and a repeatable
+  `--line FILE:LINE[:COLUMN]` into `:lines` — the two selections, so either flag replaces
+  the file's `paths:` and `lines:` together, and the two flags add up —
+  `--since REF` sets `:within_lines`, the lines changed versus that git ref, which filters
+  whatever is selected,
   `--skip-lifting Module.fun/arity` into `:skip_lifting`, `--skip-call
   Module.fun/arity` (or `Module.fun` for any arity, `Module.*` for a whole module) *appends* a
   `{Module, :fun, arity, :skip}` route to `:call_routes` (the one flag that extends the file value
@@ -61,19 +63,23 @@ defmodule Mutare.Config do
       iex> {opts[:paths], opts[:min_score], opts[:test_selection]}
       {["lib/billing"], 70, :full}
 
+      iex> opts = Mutare.Config.merge([paths: ["lib"]], line: "lib/a.ex:3")
+      iex> {opts[:paths], opts[:lines]}
+      {nil, [{"lib/a.ex", 3}]}
+
       iex> Mutare.Config.merge([], report: "json:mutare.json")[:reporters]
       [{:human, nil}, {:json, "mutare.json"}]
   """
   @spec merge(keyword(), keyword(), Path.t()) :: keyword()
   def merge(file_config, flags, root \\ ".") do
+    reject_flag_only!(file_config)
+
     # Only the flags that need *translating* are spelled out here; the 1:1 pass-throughs are
-    # folded in by `put_passthrough_flags/2` (the order is immaterial — distinct keys, each
-    # `Keyword.put`, except that `--since` narrows whatever `:only_lines` `--line` or the file
-    # put first). Keeping them apart makes the translations the only thing to read.
+    # folded in by `put_passthrough_flags/2` (the order is immaterial — each step writes its own
+    # keys). Keeping them apart makes the translations the only thing to read.
     file_config
-    |> put_unless_nil(:paths, only_paths(flags))
+    |> put_selection(flags)
     |> put_unless_nil(:exclude, exclude_globs(flags))
-    |> put_unless_nil(:only_lines, parse_lines(flags))
     |> scope_to_changes(flags, root)
     |> put_unless_nil(:skip_lifting, parse_skip_lifting(flags))
     |> append_skip_calls(flags)
@@ -210,12 +216,52 @@ defmodule Mutare.Config do
     Enum.find([:builtins | Mutare.Mutators.families()], &(Atom.to_string(&1) == name))
   end
 
-  # `--line FILE:LINE[:COLUMN]` scopes the run to the mutants on specific `file:line` or
+  # An option only a flag sets (`Registry.flag_only/0`) holds what that flag computes per run, so
+  # a value written into `.mutare.exs` would be stale on the next commit; refuse it rather than
+  # let the flag overwrite it on some runs and not others.
+  defp reject_flag_only!(file_config) do
+    flag_only = Registry.flag_only()
+
+    case for {key, _} <- file_config, Map.has_key?(flag_only, key), uniq: true, do: key do
+      [] ->
+        :ok
+
+      keys ->
+        detail = Enum.map_join(keys, "; ", &"`#{&1}:` is set by `#{flag_only[&1]}`")
+
+        raise ArgumentError,
+              ".mutare.exs may not set #{inspect(keys)}: #{detail}, on the command line"
+    end
+  end
+
+  # `--only` and `--line` are the CLI counterparts of the two selections, `paths:` and `lines:`
+  # (`Mutare.Selection`). The selections add up, so the command line replaces them together: a
+  # run that names any path or line tests what it names, never that plus the file's selection.
+  # The key a flag leaves unset stays unset, so `Mutare.Options` resolves `:paths` against the
+  # `:lines` given — a `--line` run selects no whole file. With neither flag the file's
+  # selection (or the default `lib`) stands. `:selection_from_flags` records the replacement, so
+  # the scan's ineffective-configuration warnings (`Mutare.Schema`) hold back on a run that may
+  # cover only part of the file's selection.
+  defp put_selection(config, flags) do
+    case {only_paths(flags), parse_lines(flags)} do
+      {nil, nil} ->
+        config
+
+      {paths, lines} ->
+        config
+        |> Keyword.drop([:paths, :lines])
+        |> put_unless_nil(:paths, paths)
+        |> put_unless_nil(:lines, lines)
+        |> Keyword.put(:selection_from_flags, true)
+    end
+  end
+
+  # `--line FILE:LINE[:COLUMN]` selects the mutants on specific `file:line` or
   # `file:line:column` locations — a narrow rerun (e.g. to recheck one survivor, whose
   # location the report prints verbatim). It is a **repeatable** flag (parsed `:keep`): each
   # `--line` contributes one `{file, line}` or `{file, line, column}` entry, accumulated into
-  # `:only_lines`. Absent leaves the key unset (no line filter). `Mutare.Options` then
-  # validates the entries; `Mutare.Schema` applies them.
+  # `:lines`. Absent is `nil`. `Mutare.Options` then validates the entries; `Mutare.Schema`
+  # applies them.
   defp parse_lines(flags) do
     case Keyword.get_values(flags, :line) do
       [] -> nil
@@ -277,13 +323,12 @@ defmodule Mutare.Config do
     end
   end
 
-  # `--since <ref>` restricts mutation to the lines changed versus that git ref — the same
-  # `:only_lines` site filter `--line` uses — so a one-line edit to a large module mutates
-  # only that line, not the whole file. An `:only_lines` filter already present (a `--line`,
-  # or the file's) is *narrowed* rather than replaced: it keeps the entries on a changed line,
-  # a `file:line:column` one included. The registry validates it first, so a malformed entry
-  # fails with the registry's message rather than a crash here. A ref git can't resolve is a
-  # usage error, raised as an `ArgumentError` like the other flag mistakes.
+  # `--since <ref>` restricts mutation to the lines changed versus that git ref, so a one-line
+  # edit to a large module mutates only that line, not the whole file. It is a filter, not a
+  # selection: `:within_lines` narrows what `--only`/`--line` or the file's `paths:`/`lines:`
+  # select to the changed lines, a `file:line:column` entry included when its line changed. A
+  # ref git can't resolve is a usage error, raised as an `ArgumentError` like the other flag
+  # mistakes.
   defp scope_to_changes(config, flags, root) do
     case flags[:since] do
       nil ->
@@ -291,17 +336,8 @@ defmodule Mutare.Config do
 
       ref ->
         case Changes.since(root, ref) do
-          {:ok, changed} ->
-            only_lines =
-              case Registry.validate!(:only_lines, config[:only_lines]) do
-                nil -> changed
-                requested -> LineScope.within_lines(requested, changed)
-              end
-
-            Keyword.put(config, :only_lines, only_lines)
-
-          {:error, detail} ->
-            raise ArgumentError, "`--since #{ref}` failed:\n#{detail}"
+          {:ok, changed} -> Keyword.put(config, :within_lines, changed)
+          {:error, detail} -> raise ArgumentError, "`--since #{ref}` failed:\n#{detail}"
         end
     end
   end
@@ -450,8 +486,7 @@ defmodule Mutare.Config do
   # `--only` is the CLI counterpart of a `.mutare.exs` `paths:` list (which is
   # inherently multi-valued). It is a **repeatable** flag (parsed `:keep`): each
   # `--only <path>` contributes one directory or single `.ex` file, accumulated in
-  # source order into `:paths`. Absent (`[]`) leaves the key unset so the file config
-  # / default (`["lib"]`) stands.
+  # source order into `:paths`. Absent is `nil` (`put_selection/2`).
   defp only_paths(flags) do
     case Keyword.get_values(flags, :only) do
       [] -> nil

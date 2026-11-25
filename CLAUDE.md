@@ -137,8 +137,10 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   report ids via a two-phase parallel build (count → prefix-sum → render). `Mutare.RuntimeId`
   separates those numbers from stable per-file runtime identities; see NOTES "Stable per-file
   runtime identities". Honors
-  `:paths`/`:exclude`/`:only_files`/`:only_lines` (`--line` and `--since`, which both scope by
-  changed *lines*)/`:max_mutants`/`:skip_ids`
+  the two selections, which add up — `:paths` (whole files) and `:lines` (`--line`) — narrowed by
+  the filters `:exclude`/`:within_lines` (`--since`)/`:max_mutants`, resolved into one
+  `Mutare.Selection` the count pass and the site filter share (NOTES "Selections add up; filters
+  narrow"); and `:skip_ids`
   (poison recovery; the id counter advances even for skipped ids, so ids stay stable across rebuilds).
 - **`Mutare.Manifest` / `Mutare.Metamutant`** — the lazily-built map from a metamutant line range
   back to the local mutant id(s) living there, so **Poison** can attribute a compile error and
@@ -204,7 +206,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   compiler's `expanding macro:` name through `Manifest.ids_in_named_calls/2`, and drops the
   macro's argument mutants wholesale. That attribution takes priority over line attribution:
   the macro-call line may belong to an innocent enclosing selector. The runner takes both
-  attributions from one `Poison.attribution/4` (one manifest per file per round), and the `expanding macro:` frames are
+  attributions from one `Poison.attribution/2` (one manifest per file per round), and the `expanding macro:` frames are
   read once, by `Sandbox.Command.Output.macro_expansion_stacks/1`, for `Hint` and `Poison` alike.
   Recovery stops when no new mutant or clean region can be dropped, or the retry bound is
   reached — `Hint` then renders a copy-pasteable `call_routes:` snippet for named macros.

@@ -42,13 +42,13 @@ defmodule Mutare.CoverageRunnerTest do
         })
 
       for lines <- [[3], nil, [2, 3]] do
-        only_lines = if lines, do: MapSet.new(lines, &{"lib/nc.ex", &1})
+        selected = if lines, do: MapSet.new(lines, &{"lib/nc.ex", &1})
 
         assert {:ok, run} =
                  Mutare.run(project,
                    sandbox: sandbox,
                    mutators: [Mutare.Mutators.Arithmetic],
-                   only_lines: only_lines
+                   lines: selected
                  )
 
         assert %Result{status: :no_coverage, duration_ms: 0, output: nil, exit_status: nil} =

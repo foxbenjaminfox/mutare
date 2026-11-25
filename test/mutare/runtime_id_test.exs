@@ -25,7 +25,7 @@ defmodule Mutare.RuntimeIdTest do
     before = Schema.build(root)
     File.write!(a, "defmodule StableA do\n def f(x), do: x + 2 + 3\nend\n")
     after_edit = Schema.build(root)
-    alone = Schema.build(root, only_files: MapSet.new(["lib/b.ex"]))
+    alone = Schema.build(root, paths: ["lib/b.ex"])
 
     assert before.metamutants["lib/b.ex"] == after_edit.metamutants["lib/b.ex"]
     assert before.metamutants["lib/b.ex"] == alone.metamutants["lib/b.ex"]

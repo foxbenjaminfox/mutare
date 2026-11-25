@@ -20,7 +20,7 @@ defmodule Mutare.Options do
   alias Mutare.Options.Registry
 
   @type t :: %__MODULE__{
-          paths: [String.t()],
+          paths: [String.t()] | nil,
           exclude: [String.t()],
           mutators: [Mutare.Mutator.Spec.t()] | nil,
           call_routes: [Mutare.CallRouting.Registry.resolved_entry()],
@@ -28,10 +28,9 @@ defmodule Mutare.Options do
           skip_lifting: MapSet.t(Mutare.Lifting.skip_entry()),
           extensions: [Mutare.Extension.Spec.t()],
           expand_uses: boolean(),
-          only_files: MapSet.t() | nil,
-          only_lines:
-            MapSet.t({String.t(), pos_integer()} | {String.t(), pos_integer(), pos_integer()})
-            | nil,
+          lines: Mutare.LineScope.t() | nil,
+          within_lines: MapSet.t({String.t(), pos_integer()}) | nil,
+          selection_from_flags: boolean(),
           test_selection: :tests | :coverage | :full,
           test_paths: [String.t()],
           workers: pos_integer(),
@@ -119,6 +118,17 @@ defmodule Mutare.Options do
   every run every scheduler. Both are resolved here, so the struct carries
   concrete values.
 
+  `:paths` (whole files) and `:lines` (lines and positions) are the two
+  selections, and a run tests what either selects. `:paths` defaults to
+  `["lib"]` only when neither is given, so `lines:` alone selects just those
+  lines.
+
+      iex> Mutare.Options.new([]).paths
+      ["lib"]
+
+      iex> Mutare.Options.new(lines: [{"lib/a.ex", 3}]).paths
+      []
+
       iex> opts = Mutare.Options.new(
       ...>   paths: ["lib/billing"],
       ...>   workers: 2,
@@ -154,10 +164,28 @@ defmodule Mutare.Options do
     Registry.specs()
     |> Enum.map(fn %{key: key, validate: validate} -> {key, validate.(opt(opts, key))} end)
     |> then(&struct(__MODULE__, &1))
+    |> resolve_paths()
     |> resolve_parallelism()
     |> validate_argument_mark_labels!()
     |> validate_events_destination!()
   end
+
+  # `:paths` and `:lines` are the two selections, and they add up, so the default tree (`lib`)
+  # stands only when neither is set: a run that names lines tests those lines, not those lines
+  # and the whole of `lib` besides. A struct always selects something: an empty `:paths` is
+  # refused unless `:lines` names a line (an empty `:lines` was already normalised to `nil`).
+  defp resolve_paths(%__MODULE__{paths: nil, lines: nil} = options),
+    do: %{options | paths: ["lib"]}
+
+  defp resolve_paths(%__MODULE__{paths: nil} = options), do: %{options | paths: []}
+
+  defp resolve_paths(%__MODULE__{paths: [], lines: nil}) do
+    raise ArgumentError,
+          ":paths is empty and :lines names no line, so the run would select nothing. " <>
+            "Omit :paths to mutate lib, or name what to mutate"
+  end
+
+  defp resolve_paths(%__MODULE__{} = options), do: options
 
   # `:workers` and `:schedulers` share one budget, so they are defaulted together rather than
   # by their own validators — the one computed default.
@@ -223,13 +251,24 @@ defmodule Mutare.Options do
   # default to `nil` there and are computed afterwards, by `resolve_parallelism/1`.)
   defp opt(opts, key), do: Keyword.get(opts, key, Keyword.fetch!(@field_defaults, key))
 
+  # Options a release renamed or removed, by old key: the error for the old key names its
+  # successor, since a config file written for the old name otherwise meets only the list of
+  # every valid key.
+  @renamed %{
+    only_lines: "`only_lines:` is now `lines:`, which adds to `paths:` rather than narrowing it",
+    only_files: "`only_files:` is removed; list the files in `paths:`"
+  }
+
   defp reject_unknown!(opts) do
     case Enum.uniq(Keyword.keys(opts)) -- @keys do
       [] ->
         :ok
 
       unknown ->
-        raise ArgumentError, "unknown option(s) #{inspect(unknown)}; valid: #{inspect(@keys)}"
+        renames = for key <- unknown, hint = @renamed[key], do: hint <> "; "
+
+        raise ArgumentError,
+              "unknown option(s) #{inspect(unknown)}; #{renames}valid: #{inspect(@keys)}"
     end
   end
 

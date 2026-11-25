@@ -13,7 +13,6 @@ defmodule Mutare.OptionsTest do
       assert options.exclude == []
       assert options.mutators == nil
       assert options.extensions == []
-      assert options.only_files == nil
       assert options.test_selection == :tests
       assert options.timeout == nil
       assert options.timeout_multiplier == 3.0
@@ -66,6 +65,13 @@ defmodule Mutare.OptionsTest do
       error = assert_raise ArgumentError, fn -> Options.new(worker: 4, worker: 8) end
       assert Exception.message(error) =~ "unknown option(s) [:worker];"
     end
+
+    test "names the successor of a renamed option" do
+      error = assert_raise ArgumentError, fn -> Options.new(only_lines: [{"lib/a.ex", 1}]) end
+
+      assert Exception.message(error) =~
+               "unknown option(s) [:only_lines]; `only_lines:` is now `lines:`"
+    end
   end
 
   describe "formats" do
@@ -84,14 +90,37 @@ defmodule Mutare.OptionsTest do
   end
 
   describe ":paths" do
-    test "accepts a non-empty list of strings" do
+    test "accepts a list of strings" do
       assert Options.new(paths: ["lib", "src"]).paths == ["lib", "src"]
     end
 
-    test "rejects an empty list" do
-      assert_raise ArgumentError, ~r/:paths must be a non-empty list/, fn ->
-        Options.new(paths: [])
+    test "an empty list selects no whole file, so it needs :lines to name a line" do
+      assert Options.new(paths: [], lines: [{"lib/a.ex", 3}]).paths == []
+
+      for lines <- [nil, []] do
+        assert_raise ArgumentError, ~r/:paths is empty and :lines names no line/, fn ->
+          Options.new(paths: [], lines: lines)
+        end
       end
+    end
+
+    test "refuses an absolute entry or one with a `..` segment" do
+      for path <- ["/abs/lib", "../shared/lib", "lib/link/../*.ex"] do
+        assert_raise ArgumentError, ~r/:paths entries are read relative to the project/, fn ->
+          Options.new(paths: ["lib", path])
+        end
+      end
+    end
+
+    test "defaults to lib only when :lines is not given either" do
+      assert Options.new([]).paths == ["lib"]
+      assert Options.new(lines: [{"lib/a.ex", 3}]).paths == []
+      assert Options.new(paths: ["src"], lines: [{"lib/a.ex", 3}]).paths == ["src"]
+    end
+
+    test "a resolved struct keeps its paths" do
+      options = Options.new(lines: [{"lib/a.ex", 3}])
+      assert Options.new(options).paths == []
     end
 
     test "rejects a non-list and non-string elements" do
@@ -100,7 +129,7 @@ defmodule Mutare.OptionsTest do
     end
 
     test "rejects a mixed list even when at least one entry is a valid path string" do
-      assert_raise ArgumentError, ~r/:paths must be a non-empty list of path strings/, fn ->
+      assert_raise ArgumentError, ~r/:paths must be a list of path strings/, fn ->
         Options.new(paths: ["lib", :src])
       end
     end
@@ -642,37 +671,58 @@ defmodule Mutare.OptionsTest do
     end
   end
 
-  describe ":only_files" do
-    test "accepts nil, a MapSet, or a list (normalised to a MapSet)" do
-      assert Options.new(only_files: nil).only_files == nil
-
-      set = MapSet.new(["lib/a.ex"])
-      assert Options.new(only_files: set).only_files == set
-      assert Options.new(only_files: ["lib/a.ex"]).only_files == set
-    end
-
-    test "rejects other shapes" do
-      assert_raise ArgumentError, ~r/:only_files/, fn -> Options.new(only_files: "lib/a.ex") end
+  describe "removed :only_files" do
+    test "fails as an unknown option whose error names paths:" do
+      assert_raise ArgumentError, ~r/`only_files:` is removed; list the files in `paths:`/, fn ->
+        Options.new(only_files: ["lib/a.ex"])
+      end
     end
   end
 
-  describe ":only_lines" do
+  describe ":lines" do
     test "accepts nil, a MapSet, or a list of {file, line} (normalised to a MapSet)" do
-      assert Options.new(only_lines: nil).only_lines == nil
+      assert Options.new(lines: nil).lines == nil
 
       set = MapSet.new([{"lib/a.ex", 42}])
-      assert Options.new(only_lines: set).only_lines == set
-      assert Options.new(only_lines: [{"lib/a.ex", 42}]).only_lines == set
+      assert Options.new(lines: set).lines == set
+      assert Options.new(lines: [{"lib/a.ex", 42}]).lines == set
+    end
+
+    test "an empty set names no line, so the default paths stand" do
+      for empty <- [[], MapSet.new()] do
+        options = Options.new(lines: empty)
+        assert {options.lines, options.paths} == {nil, ["lib"]}
+      end
     end
 
     test "accepts {file, line, column} entries beside {file, line} ones" do
       entries = [{"lib/a.ex", 42}, {"lib/a.ex", 43, 7}]
-      assert Options.new(only_lines: entries).only_lines == MapSet.new(entries)
+      assert Options.new(lines: entries).lines == MapSet.new(entries)
+    end
+
+    test "spells an entry's file as the report does" do
+      lines = [{"./lib/a.ex", 42}, {"lib/./b.ex", 1, 2}, {"lib//c.ex", 3}, {"lib/d.ex/", 4}]
+
+      assert Options.new(lines: lines).lines ==
+               MapSet.new([
+                 {"lib/a.ex", 42},
+                 {"lib/b.ex", 1, 2},
+                 {"lib/c.ex", 3},
+                 {"lib/d.ex", 4}
+               ])
+    end
+
+    test "refuses a file named through `..`, an absolute path, or no file at all" do
+      for file <- ["lib/../a.ex", "../a.ex", "/abs/lib/a.ex", ".", "./"] do
+        assert_raise ArgumentError, ~r/:lines entries name a file relative to the project/, fn ->
+          Options.new(lines: [{file, 1}])
+        end
+      end
     end
 
     test "rejects a non-list/non-MapSet shape" do
-      assert_raise ArgumentError, ~r/:only_lines must be a MapSet/, fn ->
-        Options.new(only_lines: "lib/a.ex:42")
+      assert_raise ArgumentError, ~r/:lines must be a MapSet/, fn ->
+        Options.new(lines: "lib/a.ex:42")
       end
     end
 
@@ -690,20 +740,46 @@ defmodule Mutare.OptionsTest do
             {"", 1, 1},
             {"lib/a.ex", 1, 2, 3}
           ] do
-        assert_raise ArgumentError, ~r/:only_lines entries must be/, fn ->
-          Options.new(only_lines: [bad])
+        assert_raise ArgumentError, ~r/:lines entries must be/, fn ->
+          Options.new(lines: [bad])
         end
       end
     end
 
     test "entry errors state both path and line requirements in order" do
       assert_raise ArgumentError,
-                   ":only_lines entries must be {file, line} or {file, line, column} with a " <>
+                   ":lines entries must be {file, line} or {file, line, column} with a " <>
                      "non-empty path string and a positive integer line and column, got: " <>
                      "{\"lib/a.ex\", 0}",
                    fn ->
-                     Options.new(only_lines: [{"lib/a.ex", 0}])
+                     Options.new(lines: [{"lib/a.ex", 0}])
                    end
+    end
+  end
+
+  describe ":within_lines" do
+    test "accepts nil, a MapSet, or a list of {file, line} (normalised to a MapSet)" do
+      assert Options.new(within_lines: nil).within_lines == nil
+
+      set = MapSet.new([{"lib/a.ex", 42}])
+      assert Options.new(within_lines: set).within_lines == set
+      assert Options.new(within_lines: [{"lib/a.ex", 42}]).within_lines == set
+    end
+
+    test "is a filter, so it leaves the default selection in place" do
+      assert Options.new(within_lines: [{"lib/a.ex", 42}]).paths == ["lib"]
+    end
+
+    test "rejects a position, a bad entry, or another shape" do
+      for bad <- [{"lib/a.ex", 1, 2}, {"lib/a.ex", 0}, {"", 1}, :nope] do
+        assert_raise ArgumentError, ~r/:within_lines entries must be/, fn ->
+          Options.new(within_lines: [bad])
+        end
+      end
+
+      assert_raise ArgumentError, ~r/:within_lines must be/, fn ->
+        Options.new(within_lines: "lib/a.ex:42")
+      end
     end
   end
 

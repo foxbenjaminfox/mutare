@@ -34,7 +34,7 @@ defmodule Mutare.Poison do
   compiler output (via `Mutare.Manifest.ids_in_named_calls/2`). The runner gives
   that inline attribution priority: line attribution may map nothing, or may blame
   a valid outer selector surrounding the call. The runner obtains both results
-  through `attribution/4`, which builds each file's manifest once for the round;
+  through `attribution/2`, which builds each file's manifest once for the round;
   `ids/4` and `macro_poison/4` are the two halves on their own.
 
   An error can also land in a **clean region's uninstrumented copy**

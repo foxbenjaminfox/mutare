@@ -1191,7 +1191,8 @@ defmodule Mutare.SandboxTest do
 
     test "seeds a `--only`/`paths:`-narrowed run (not just `--line`/`--since`)", context do
       project = context.project
-      # `--only` narrows discovery via `:paths` (no `:only_files`/`:only_lines` set), so a
+
+      # `--only` narrows discovery via `:paths` (no `:lines`/`:within_lines` set), so a
       # flag-based gate would miss it — the outcome-based gate sees 1 of 3 modules mutated.
       put_app_beam(project, "myapp", "lib/foo.ex", "Foo#{uniq()}")
       put_app_beam(project, "myapp", "lib/bar.ex", "Bar#{uniq()}")

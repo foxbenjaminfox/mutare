@@ -252,7 +252,7 @@ defmodule Mutare.MacroPoisonTest do
              Mutare.run(project,
                sandbox: sandbox,
                mutators: [Mutare.Mutators.Arithmetic, Mutare.Mutators.Relational],
-               only_lines: [{"lib/report.ex", 5}]
+               lines: [{"lib/report.ex", 5}]
              )
 
     assert run.recovery == nil

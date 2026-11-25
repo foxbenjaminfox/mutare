@@ -17,7 +17,7 @@ defmodule Mutare.Runner.Hydrate do
   #
   # Re-derivation is a per-file re-render (`Mutare.Transform.render_sites/2`) at the file's
   # original `:start_id` — read from its source snapshot, the origin the scan recorded *before*
-  # `:only_lines`/`:max_mutants` narrowed `schema.sites` — **memoised once per file** (an
+  # the selection or `:max_mutants` narrowed `schema.sites` — **memoised once per file** (an
   # `Agent`): the pipeline is deterministic for one source, so the re-rendered ids and code
   # line up with the schema's exactly. Building sites without code never changed any
   # id/tree/count, so this re-render reproduces the eager result byte-for-byte. A miss renders

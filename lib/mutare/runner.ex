@@ -259,7 +259,7 @@ defmodule Mutare.Runner do
   # looks right from where they're standing. Existing-but-siteless paths (an empty
   # dir, an excluded glob) keep the plain message — the hint would mislead there.
   defp nothing_to_mutate_detail(root, %Context{} = context) do
-    base = "no mutation sites found under #{inspect(context.options.paths)}"
+    base = "no mutation sites found " <> selection_phrase(context.options)
 
     case Schema.missing_paths(root, context) do
       [] ->
@@ -267,8 +267,21 @@ defmodule Mutare.Runner do
 
       _missing ->
         base <>
-          " — note that paths (--only/:paths) are resolved relative to the target " <>
-          "project being mutated, not the directory mix was invoked from"
+          " — note that paths (--only/:paths, --line/:lines) are resolved relative to the " <>
+          "target project being mutated, not the directory mix was invoked from"
+    end
+  end
+
+  # What the run selected, in the abort's words: the `:paths` it scanned and the files its
+  # `:lines` named.
+  defp selection_phrase(%Options{paths: paths, lines: nil}), do: "under #{inspect(paths)}"
+
+  defp selection_phrase(%Options{paths: paths, lines: lines}) do
+    on_lines = "on the lines named in #{inspect(Enum.sort(Mutare.LineScope.files(lines)))}"
+
+    case paths do
+      [] -> on_lines
+      paths -> "under #{inspect(paths)} or " <> on_lines
     end
   end
 

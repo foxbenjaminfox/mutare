@@ -265,7 +265,7 @@ defmodule Mutare.MutationOriginTest do
     focused =
       Schema.build(root,
         mutators: @mutators,
-        only_lines: MapSet.new([{"lib/fixture.ex", second.line}])
+        lines: MapSet.new([{"lib/fixture.ex", second.line}])
       )
 
     assert focused.sites == [second]

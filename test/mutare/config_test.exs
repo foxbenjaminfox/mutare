@@ -57,33 +57,61 @@ defmodule Mutare.ConfigTest do
       assert Config.merge([paths: ["lib"]], only: "lib/only")[:paths] == ["lib/only"]
     end
 
-    test "--line FILE:LINE becomes :only_lines; repeatable; absent leaves it unset" do
-      assert Config.merge([], line: "lib/billing/invoice.ex:42")[:only_lines] ==
+    test "--only and --line replace the file's paths: and lines: together" do
+      file = [paths: ["lib/a"], lines: [{"lib/b.ex", 3}]]
+
+      only = Config.merge(file, only: "lib/c")
+      assert {only[:paths], Keyword.has_key?(only, :lines)} == {["lib/c"], false}
+
+      line = Config.merge(file, line: "lib/d.ex:4")
+      assert {Keyword.has_key?(line, :paths), line[:lines]} == {false, [{"lib/d.ex", 4}]}
+
+      both = Config.merge(file, only: "lib/c", line: "lib/d.ex:4")
+      assert {both[:paths], both[:lines]} == {["lib/c"], [{"lib/d.ex", 4}]}
+
+      neither = Config.merge(file, [])
+      assert {neither[:paths], neither[:lines]} == {["lib/a"], [{"lib/b.ex", 3}]}
+
+      # The replacement is recorded, so the scan may hold back its ineffective-config warnings.
+      assert Enum.map([only, line, both], & &1[:selection_from_flags]) == [true, true, true]
+      refute Keyword.has_key?(neither, :selection_from_flags)
+    end
+
+    test ".mutare.exs may not set :selection_from_flags" do
+      assert_raise ArgumentError,
+                   ~r/`selection_from_flags:` is set by `--only PATH or --line/,
+                   fn ->
+                     Config.merge([selection_from_flags: true], [])
+                   end
+    end
+
+    test "--line FILE:LINE becomes :lines; repeatable; absent leaves it unset" do
+      assert Config.merge([], line: "lib/billing/invoice.ex:42")[:lines] ==
                [{"lib/billing/invoice.ex", 42}]
 
-      assert Config.merge([], line: "lib/a.ex:1", line: "lib/b.ex:9")[:only_lines] ==
+      assert Config.merge([], line: "lib/a.ex:1", line: "lib/b.ex:9")[:lines] ==
                [{"lib/a.ex", 1}, {"lib/b.ex", 9}]
 
-      refute Keyword.has_key?(Config.merge([], []), :only_lines)
+      refute Keyword.has_key?(Config.merge([], []), :lines)
     end
 
     test "--line splits on the last colon, so a path may contain one" do
-      assert Config.merge([], line: "weird:name.ex:9")[:only_lines] == [{"weird:name.ex", 9}]
+      assert Config.merge([], line: "weird:name.ex:9")[:lines] == [{"weird:name.ex", 9}]
     end
 
     test "--line takes the report's FILE:LINE:COLUMN as a position on the line" do
-      assert Config.merge([], line: "lib/billing/invoice.ex:42:7")[:only_lines] ==
+      assert Config.merge([], line: "lib/billing/invoice.ex:42:7")[:lines] ==
                [{"lib/billing/invoice.ex", 42, 7}]
 
-      assert Config.merge([], line: "weird:name.ex:9:3")[:only_lines] ==
+      assert Config.merge([], line: "weird:name.ex:9:3")[:lines] ==
                [{"weird:name.ex", 9, 3}]
 
-      assert Config.merge([], line: "weird:7:9")[:only_lines] == [{"weird", 7, 9}]
+      assert Config.merge([], line: "weird:7:9")[:lines] == [{"weird", 7, 9}]
 
       # A non-numeric segment before the last makes the last the line, not a column.
-      assert Config.merge([], line: "weird:x:9")[:only_lines] == [{"weird:x", 9}]
+      assert Config.merge([], line: "weird:x:9")[:lines] == [{"weird:x", 9}]
 
-      assert Config.merge([], line: "lib/a.ex:3", line: "lib/a.ex:4:5")[:only_lines] ==
+      assert Config.merge([], line: "lib/a.ex:3", line: "lib/a.ex:4:5")[:lines] ==
                [{"lib/a.ex", 3}, {"lib/a.ex", 4, 5}]
     end
 
@@ -577,38 +605,26 @@ defmodule Mutare.ConfigTest do
       %{repo: repo}
     end
 
-    test "scopes :only_lines to the lines changed since the ref", %{repo: repo} do
-      assert Config.merge([], [since: "HEAD"], repo)[:only_lines] == MapSet.new([{"lib/a.ex", 2}])
-    end
-
-    test "narrows an explicit --line filter by intersection rather than replacing it", %{
-      repo: repo
-    } do
-      assert Config.merge([], [since: "HEAD", line: "lib/a.ex:3"], repo)[:only_lines] ==
-               MapSet.new()
-
-      assert Config.merge([], [since: "HEAD", line: "lib/a.ex:2"], repo)[:only_lines] ==
+    test "sets :within_lines to the lines changed since the ref", %{repo: repo} do
+      assert Config.merge([], [since: "HEAD"], repo)[:within_lines] ==
                MapSet.new([{"lib/a.ex", 2}])
     end
 
-    test "keeps a FILE:LINE:COLUMN entry whose line changed, column and all", %{repo: repo} do
-      flags = [since: "HEAD", line: "lib/a.ex:2:14", line: "lib/a.ex:3:14"]
-
-      assert Config.merge([], flags, repo)[:only_lines] == MapSet.new([{"lib/a.ex", 2, 14}])
-    end
-
-    test "narrows a .mutare.exs only_lines: filter the same way", %{repo: repo} do
-      file = [only_lines: [{"lib/a.ex", 2}, {"lib/a.ex", 3}]]
-
-      assert Config.merge(file, [since: "HEAD"], repo)[:only_lines] ==
-               MapSet.new([{"lib/a.ex", 2}])
-    end
-
-    test "a malformed file only_lines: fails with the registry's message, not a crash", %{
+    test "filters rather than selects: the selection it narrows is left as given", %{
       repo: repo
     } do
-      assert_raise ArgumentError, ~r/:only_lines entries must be \{file, line\}/, fn ->
-        Config.merge([only_lines: [:bogus]], [since: "HEAD"], repo)
+      config = Config.merge([], [since: "HEAD", line: "lib/a.ex:3", only: "lib/b"], repo)
+
+      assert {config[:paths], config[:lines], config[:within_lines]} ==
+               {["lib/b"], [{"lib/a.ex", 3}], MapSet.new([{"lib/a.ex", 2}])}
+
+      file = [lines: [{"lib/a.ex", 3}]]
+      assert Config.merge(file, [since: "HEAD"], repo)[:lines] == [{"lib/a.ex", 3}]
+    end
+
+    test ".mutare.exs may not set the :within_lines it computes" do
+      assert_raise ArgumentError, ~r/`within_lines:` is set by `--since REF`/, fn ->
+        Config.merge([within_lines: [{"lib/a.ex", 2}]], [])
       end
     end
 
@@ -619,7 +635,7 @@ defmodule Mutare.ConfigTest do
     end
 
     test "without --since the root is never consulted" do
-      assert Config.merge([], [line: "lib/a.ex:3"], "/nonexistent")[:only_lines] ==
+      assert Config.merge([], [line: "lib/a.ex:3"], "/nonexistent")[:lines] ==
                [{"lib/a.ex", 3}]
     end
   end

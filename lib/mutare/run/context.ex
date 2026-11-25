@@ -25,8 +25,9 @@ defmodule Mutare.Run.Context do
   ## Wrap-at-boundary
 
   `new/1` is the normalization boundary, mirroring `Mutare.Options.new/1`: it
-  accepts an existing `Run.Context` (idempotent), a bare `Mutare.Options` (no
-  wiring), or a keyword list. For a keyword list it **splits** the wiring keys
+  accepts an existing `Run.Context`, a bare `Mutare.Options` (no wiring), or a
+  keyword list. Structs with unresolved defaults go through `Options.new/1`.
+  For a keyword list it **splits** the wiring keys
   (`:project` + the hooks) from the configuration keys, validating the former here
   and routing the latter through `Mutare.Options.new/1`. So an existing
   keyword-list call site — `Schema.build(root, project: p, mutators: m)` — keeps
@@ -91,9 +92,9 @@ defmodule Mutare.Run.Context do
   @doc """
   Normalize an input into a `Run.Context`.
 
-  Accepts an existing `Run.Context` (returned as-is), a `Mutare.Options` (wrapped
-  with no wiring), or a keyword list (wiring keys split out and validated, the
-  rest validated through `Mutare.Options.new/1`).
+  Accepts an existing `Run.Context`, a `Mutare.Options` (wrapped with no wiring),
+  or a keyword list (wiring keys split out and validated, the rest validated
+  through `Mutare.Options.new/1`). Resolves options when `:paths` is still unset.
 
       iex> ctx = Mutare.Run.Context.new(mutators: [:arithmetic], on_scan: fn _ -> :ok end)
       iex> {Enum.map(ctx.options.mutators, & &1.name), is_function(ctx.on_scan, 1)}
@@ -104,8 +105,11 @@ defmodule Mutare.Run.Context do
       true
   """
   @spec new(t() | Options.t() | keyword()) :: t()
+  def new(%__MODULE__{options: %Options{paths: nil} = options} = context),
+    do: %{context | options: Options.new(options)}
+
   def new(%__MODULE__{} = context), do: context
-  def new(%Options{} = options), do: %__MODULE__{options: options}
+  def new(%Options{} = options), do: new(%__MODULE__{options: options})
 
   def new(opts) when is_list(opts) do
     {wiring, config} = Keyword.split(opts, @context_keys)
@@ -117,7 +121,7 @@ defmodule Mutare.Run.Context do
   list) plus a keyword list of wiring (`:project` and/or the hooks).
   """
   @spec new(Options.t() | keyword(), keyword()) :: t()
-  def new(%Options{} = options, wiring) when is_list(wiring), do: build(options, wiring)
+  def new(%Options{} = options, wiring) when is_list(wiring), do: new(build(options, wiring))
 
   def new(opts, wiring) when is_list(opts) and is_list(wiring),
     do: build(Options.new(opts), wiring)

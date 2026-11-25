@@ -33,6 +33,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A call route's module can no longer be written as an atom path (`[:Ecto, :Query]` for
   `Ecto.Query`). That spelling was never documented, and a list in the module slot now
   means a list of modules; write the module itself.
+- `--only` and `--line` now add up instead of intersecting:
+  `mix mutare --only lib/web --line lib/billing/invoice.ex:42` tests all of `lib/web` and
+  that line, so you can recheck survivors while moving on to the next module. Before, a
+  `--line` outside every `--only` path selected nothing. `--line` also works in a project
+  file outside the configured `paths:`; a missing file selects nothing, and the no-sites
+  abort names it. The score line names a `.mutare.exs` `lines:` as the `--line`
+  flags it stands for, with any `paths:` beside it as `--only`, as it names `max_mutants:`.
+  `--exclude`, `--since`, `--mutators`, `--max-mutants` and an umbrella's chosen apps
+  still filter whatever is selected. Given either flag, the
+  command line replaces the configured `paths:` and `lines:` together.
+- **Breaking:** the `.mutare.exs` key `only_lines:` is now `lines:`, because it adds to
+  `paths:` rather than narrowing it. `lines:` without `paths:` selects only those lines;
+  the default `paths: ["lib"]` applies only when neither key is set. An `only_lines:` key
+  fails, and its error names `lines:`. `lines: []` names no line, so `paths:` keeps its
+  default; `paths: []` is refused unless `lines:` names a line, because the run would
+  select nothing. `--since` no longer writes `only_lines`: it sets `within_lines`, a
+  filter, which `--show-config` lists and `.mutare.exs` may not set.
+- **Breaking:** the `only_files:` option is removed. It narrowed the selection to an exact
+  file list, which `paths:` can name directly, and in `.mutare.exs` it also silently
+  narrowed every `--only` and `--line`. Nothing sets it since `--since` moved to
+  `within_lines`. An `only_files:` key fails, and its error says to list the files in
+  `paths:`.
 - OperandSwap no longer produces a swap that the expression around it cannot observe:
   a calendar or `Version` `compare/2` tested against `:eq` (or any atom except `:lt`/`:gt`),
   or `Date.diff/2` or `a - b` tested for equality with zero, never changes its result when
@@ -57,6 +79,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including inside `if` or `for`), or when `Kernel` also provides the sibling
   (`import Float; ceil(x, 2)` → `Elixir.Float.round(x)`). Such a mutant used to fail to
   compile, cost a recovery rebuild, and be reported as poisoned.
+- `--line ./lib/a.ex:42` (and a `lines:` entry spelled with `.` segments or doubled
+  slashes) selects that line. It used to select nothing, silently: the report spells the
+  file `lib/a.ex`, and an entry matched only that exact spelling. A `--line` file given as
+  an absolute path or through a `..` segment is now refused with an error that says to
+  spell it as the report does, rather than selecting nothing, and so is an absolute or
+  `..` entry in `--only`/`paths:`, which named nothing or wrote outside the sandbox.
+- A `--line` file that the scan also reads under another spelling (`--line LIB/a.ex:3`
+  beside a discovered `lib/a.ex`, on a case-insensitive filesystem) aborts the run with an
+  error naming both. It used to be scanned twice, and one metamutant overwrote the other
+  in the sandbox, so the overwritten one's mutants ran unmutated and survived.
+- A project whose path holds glob metacharacters (a checkout at `app[old]`) is scanned.
+  Discovery used to read the project's own path as a pattern and find nothing.
+- `--only` no longer makes a configured `skip_lifting:`, `call_routes:` or
+  `argument_marks:` entry that matches only outside the `--only` paths warn as matching
+  nothing.
 - On Elixir 1.18 and 1.19, a kept sandbox rebuilds a dependency whose `mix.lock` entry
   changed. It used to keep its old build: after an upgrade that moved the version
   requirement, the compile failed with `does not match the requirement`, and after one

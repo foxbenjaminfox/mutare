@@ -13,11 +13,13 @@ defmodule Mutare.Options.Registry do
   #   * `:show`     — a `value -> String.t()` formatter for that `--show-config` row; a 2-arity
   #                   `value, options -> String.t()` when the rendering depends on another option
   #   * `:validate` — a 1-arity validator returning the canonical value or raising `ArgumentError`
+  #   * `:flag_only` — `nil`, or the flag that alone sets it (`"--since REF"`): `Mutare.Config`
+  #                   refuses the key in `.mutare.exs`, where a fixed value has no meaning
   #
   # Adding a typical option is then a *single* entry here (plus its validator), instead of the old
   # four synchronized edits across `options.ex`, the Mix task, `config.ex`, and `cli/info.ex` — which
   # is exactly how `--show-config` came to silently omit `partition_env`/`seed_app_build`/`quiet`/
-  # `only_files`/`only_lines`.
+  # `only_files` and the line filter.
   #
   # Only *configuration* lives here. The runtime-wiring fields (`project` + the live-progress hooks)
   # are **not** options — they live on `Mutare.Run.Context`, validated there.
@@ -51,13 +53,33 @@ defmodule Mutare.Options.Registry do
 
   # --- per-field validators ------------------------------------------------
 
-  defp validate_paths!(paths),
-    do:
-      validate!(
-        paths,
-        fn p -> is_list(p) and p != [] and Enum.all?(p, &is_binary/1) end,
-        ":paths must be a non-empty list of path strings"
-      )
+  # `:paths` selects whole files: each entry a directory (every `.ex` beneath it) or a `.ex` file.
+  # `nil` is the unset value, which `Mutare.Options` resolves together with `:lines` — `["lib"]`
+  # when neither selection is set, `[]` when only `:lines` is — so a run that names lines does not
+  # also select the whole default tree. An empty list selects no whole file, which `Mutare.Options`
+  # accepts only beside a `:lines` that names a line. An entry is read relative to the project
+  # (or each mutated app), so an absolute one or one with a `..` segment is refused: it names
+  # nothing in the project or, through `..`, files whose metamutants would be written outside
+  # the sandbox.
+  defp validate_paths!(nil), do: nil
+
+  defp validate_paths!(paths) do
+    validate!(
+      paths,
+      fn p -> is_list(p) and Enum.all?(p, &is_binary/1) end,
+      ":paths must be a list of path strings"
+    )
+
+    case Enum.find(paths, &(Path.type(&1) != :relative or ".." in Path.split(&1))) do
+      nil ->
+        paths
+
+      bad ->
+        raise ArgumentError,
+              ":paths entries are read relative to the project, so an absolute path or a " <>
+                "`..` segment is refused, got: " <> inspect(bad)
+    end
+  end
 
   defp validate_test_paths!(test_paths),
     do:
@@ -142,50 +164,92 @@ defmodule Mutare.Options.Registry do
   # freezes the pre-expansion behaviour (e.g. to debug or pin mutant counts).
   defp validate_expand_uses!(value), do: validate_boolean!(:expand_uses, value)
 
-  defp validate_only_files!(nil), do: nil
-  defp validate_only_files!(%MapSet{} = set), do: set
-  defp validate_only_files!(list) when is_list(list), do: MapSet.new(list)
-
-  defp validate_only_files!(other) do
-    raise ArgumentError,
-          ":only_files must be a MapSet, a list of paths, or nil, got: #{inspect(other)}"
-  end
-
-  # `:only_lines` (the `--line` filter) scopes the *run* to the mutants on specific
-  # `file:line` or `file:line:column` locations — a narrow rerun, e.g. to recheck one
-  # survivor the report named. A `MapSet`/list of `{file, line}` and `{file, line, column}`
-  # entries (`Mutare.LineScope`), normalised to a `MapSet`; `nil` means no line filter.
+  # `:lines` (`--line`) selects the mutants on specific `file:line` or `file:line:column`
+  # locations — a narrow rerun, e.g. to recheck the survivors the report named — in addition to
+  # the whole files `:paths` selects. A `MapSet`/list of `{file, line}` and `{file, line, column}`
+  # entries (`Mutare.LineScope`), normalised to a `MapSet`; `nil` selects no line. An empty set
+  # names no line either, so it is normalised to `nil`: `lines: []` left behind once every
+  # survivor is rechecked must not turn the default `paths:` off (`Mutare.Options` defaults
+  # `:paths` only while `:lines` is `nil`).
   # The `file` is a root-relative path (as shown in the report) and `line`/`column` positive
   # integers, validated per entry so a bad one fails at the edge rather than silently
-  # matching nothing deep in `Mutare.Schema`.
-  defp validate_only_lines!(nil), do: nil
-  defp validate_only_lines!(%MapSet{} = set), do: validate_line_entries!(set)
-  defp validate_only_lines!(list) when is_list(list), do: validate_line_entries!(MapSet.new(list))
+  # matching nothing deep in `Mutare.Schema`, which compares the file to a site's as a string.
+  # So the file is parsed into the report's spelling here: `.` segments and doubled slashes are
+  # dropped, which never changes the file named, and an absolute path or a `..` segment is
+  # refused, since only the filesystem could say which project file it names (NOTES
+  # "Selections add up; filters narrow", its "One spelling per file").
+  defp validate_lines!(nil), do: nil
+  defp validate_lines!(%MapSet{} = set), do: validate_line_entries!(set)
+  defp validate_lines!(list) when is_list(list), do: validate_line_entries!(MapSet.new(list))
 
-  defp validate_only_lines!(other) do
+  defp validate_lines!(other) do
     raise ArgumentError,
-          ":only_lines must be a MapSet, a list of {file, line} or {file, line, column} " <>
+          ":lines must be a MapSet, a list of {file, line} or {file, line, column} " <>
             "tuples, or nil, got: #{inspect(other)}"
   end
 
-  defp validate_line_entries!(set) do
-    Enum.each(set, fn
-      {file, line} when is_binary(file) and file != "" and is_integer(line) and line > 0 ->
-        :ok
+  # `:within_lines` (`--since`) is a filter, not a selection: of the mutants `:paths` and `:lines`
+  # select, it keeps those on one of these `{file, line}` pairs. `nil` keeps them all.
+  defp validate_within_lines!(nil), do: nil
 
-      {file, line, column}
-      when is_binary(file) and file != "" and is_integer(line) and line > 0 and
-             is_integer(column) and column > 0 ->
+  defp validate_within_lines!(lines) when is_list(lines) or is_struct(lines, MapSet) do
+    Enum.each(lines, fn
+      {file, line} when is_binary(file) and file != "" and is_integer(line) and line > 0 ->
         :ok
 
       bad ->
         raise ArgumentError,
-              ":only_lines entries must be {file, line} or {file, line, column} with a " <>
-                "non-empty path string and a positive integer line and column, got: " <>
-                inspect(bad)
+              ":within_lines entries must be {file, line} with a non-empty path string and " <>
+                "a positive integer line, got: " <> inspect(bad)
     end)
 
-    set
+    MapSet.new(lines)
+  end
+
+  defp validate_within_lines!(other) do
+    raise ArgumentError,
+          ":within_lines must be a MapSet or a list of {file, line} tuples, or nil, got: " <>
+            inspect(other)
+  end
+
+  # `:selection_from_flags` records that `--only`/`--line` replaced the configured selection
+  # (`Mutare.Config`), so the scan may cover only part of what `.mutare.exs` configures and
+  # `Mutare.Schema` does not call a configured entry ineffective for matching nothing in it.
+  defp validate_selection_from_flags!(value), do: validate_boolean!(:selection_from_flags, value)
+
+  defp validate_line_entries!(set) do
+    set =
+      MapSet.new(set, fn
+        {file, line} = entry
+        when is_binary(file) and file != "" and is_integer(line) and line > 0 ->
+          put_elem(entry, 0, report_spelling!(file))
+
+        {file, line, column} = entry
+        when is_binary(file) and file != "" and is_integer(line) and line > 0 and
+               is_integer(column) and column > 0 ->
+          put_elem(entry, 0, report_spelling!(file))
+
+        bad ->
+          raise ArgumentError,
+                ":lines entries must be {file, line} or {file, line, column} with a " <>
+                  "non-empty path string and a positive integer line and column, got: " <>
+                  inspect(bad)
+      end)
+
+    if MapSet.size(set) == 0, do: nil, else: set
+  end
+
+  defp report_spelling!(file) do
+    parts = file |> Path.split() |> Enum.reject(&(&1 == "."))
+
+    if Path.type(file) != :relative or ".." in parts or parts == [] do
+      raise ArgumentError,
+            ":lines entries name a file relative to the project root, as the report prints " <>
+              "it (lib/my_app/a.ex), so an absolute path or a `..` segment is refused, got: " <>
+              inspect(file)
+    end
+
+    Path.join(parts)
   end
 
   defp validate_test_selection!(mode),
@@ -659,11 +723,11 @@ defmodule Mutare.Options.Registry do
   defp show_partition_env(nil), do: "(off)"
   defp show_partition_env(name), do: name
 
-  defp show_only_files(nil), do: "(all discovered files)"
-  defp show_only_files(set), do: inspect(set)
+  defp show_lines(nil), do: "(none)"
+  defp show_lines(set), do: inspect(set)
 
-  defp show_only_lines(nil), do: "(all lines)"
-  defp show_only_lines(set), do: inspect(set)
+  defp show_within_lines(nil), do: "(all lines)"
+  defp show_within_lines(set), do: inspect(set)
 
   defp show_skip_lifting(set) do
     if MapSet.size(set) == 0, do: "(none)", else: Lifting.format(set)
@@ -695,11 +759,12 @@ defmodule Mutare.Options.Registry do
   Each entry is built by `spec/1` from a keyword list: `:key`, `:default`, and `:validate` are
   required; `:cli` defaults to `nil` (not a 1:1 passthrough flag — the exceptional ones live in
   `Mutare.Config`), `:visible` to `true` (every option currently shows in `--show-config`; the field
-  is the declarative knob to hide one), and `:show` to the generic `show_value/1` formatter.
+  is the declarative knob to hide one), `:show` to the generic `show_value/1` formatter, and
+  `:flag_only` to `nil` (settable in `.mutare.exs`).
   """
   def specs do
     [
-      spec(key: :paths, default: ["lib"], validate: &validate_paths!/1),
+      spec(key: :paths, default: nil, validate: &validate_paths!/1),
       spec(key: :exclude, default: [], validate: &validate_exclude!/1),
       spec(key: :mutators, default: nil, show: &show_mutators/1, validate: &validate_mutators!/1),
       spec(key: :call_routes, default: [], validate: &validate_call_routes!/1),
@@ -723,16 +788,24 @@ defmodule Mutare.Options.Registry do
       ),
       spec(key: :expand_uses, default: true, cli: :boolean, validate: &validate_expand_uses!/1),
       spec(
-        key: :only_files,
+        key: :lines,
         default: nil,
-        show: &show_only_files/1,
-        validate: &validate_only_files!/1
+        show: &show_lines/1,
+        validate: &validate_lines!/1
       ),
       spec(
-        key: :only_lines,
+        key: :within_lines,
         default: nil,
-        show: &show_only_lines/1,
-        validate: &validate_only_lines!/1
+        flag_only: "--since REF",
+        show: &show_within_lines/1,
+        validate: &validate_within_lines!/1
+      ),
+      spec(
+        key: :selection_from_flags,
+        default: false,
+        flag_only: "--only PATH or --line FILE:LINE",
+        visible: false,
+        validate: &validate_selection_from_flags!/1
       ),
       spec(key: :test_selection, default: :tests, validate: &validate_test_selection!/1),
       spec(key: :test_paths, default: ["test"], validate: &validate_test_paths!/1),
@@ -913,7 +986,8 @@ defmodule Mutare.Options.Registry do
       validate: Keyword.fetch!(fields, :validate),
       cli: Keyword.get(fields, :cli, nil),
       visible: Keyword.get(fields, :visible, true),
-      show: Keyword.get(fields, :show, &show_value/1)
+      show: Keyword.get(fields, :show, &show_value/1),
+      flag_only: Keyword.get(fields, :flag_only, nil)
     }
   end
 
@@ -926,25 +1000,18 @@ defmodule Mutare.Options.Registry do
   def defaults, do: for(spec <- specs(), do: {spec.key, spec.default})
 
   @doc """
-  Validate and normalise one option's `value` by its `key`, exactly as `Mutare.Options.new/1`
-  will — for a caller that must read a value in its canonical shape before the whole option
-  set is built (`Mutare.Config`'s `--since` narrowing of `:only_lines`). Raises
-  `ArgumentError` on a value the option rejects, with the option's own message.
-  """
-  @spec validate!(atom(), term()) :: term()
-  def validate!(key, value) do
-    case Enum.find(specs(), &(&1.key == key)) do
-      %{validate: validate} -> validate.(value)
-      nil -> raise ArgumentError, "unknown option #{inspect(key)}"
-    end
-  end
-
-  @doc """
   The 1:1 passthrough CLI switches as an `OptionParser` keyword list — the options whose flag is a
   plain `--key`/`--no-key` rename. Composed into the Mix task's `@switches` alongside `Config`'s
   exceptional flags and the task's own project/inspect flags.
   """
   def cli_switches, do: for(%{key: k, cli: cli} <- specs(), cli != nil, do: {k, cli})
+
+  @doc """
+  The options only a flag sets, as `key -> flag`: `.mutare.exs` may not set them, because each
+  holds what its flag computes per run (`--since REF`'s changed lines).
+  """
+  def flag_only,
+    do: for(%{key: k, flag_only: flag} <- specs(), flag != nil, into: %{}, do: {k, flag})
 
   @doc """
   The keys of the 1:1 passthrough flags — what `Mutare.Config` folds straight from parsed flags

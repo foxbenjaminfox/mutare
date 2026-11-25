@@ -95,6 +95,26 @@ defmodule Mix.Tasks.MutareTest do
       end)
     end
 
+    test "the no-sites abort names what the selection flags selected" do
+      root = Project.tmp_dir(:task)
+      File.mkdir_p!(Path.join(root, "lib"))
+      File.write!(Path.join(root, "lib/a.ex"), "defmodule A do\n  def f(x), do: x + 1\nend\n")
+      File.write!(Path.join(root, "lib/empty.ex"), "defmodule Empty do\n  def f, do: nil\nend\n")
+      on_exit(fn -> File.rm_rf!(root) end)
+
+      for {flags, phrase} <- [
+            {["--only", "lib/empty.ex"], ~s(under ["lib/empty.ex"])},
+            {["--line", "lib/a.ex:1"], ~s(on the lines named in ["lib/a.ex"])},
+            {["--only", "lib/empty.ex", "--line", "lib/a.ex:1"],
+             ~s(under ["lib/empty.ex"] or on the lines named in ["lib/a.ex"])}
+          ] do
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          error = assert_raise Mix.Error, fn -> Mix.Tasks.Mutare.run([root | flags]) end
+          assert {flags, error.message} == {flags, "no mutation sites found " <> phrase}
+        end)
+      end
+    end
+
     test "--quiet suppresses the live stderr progress" do
       root = Project.tmp_dir(:task)
       File.mkdir_p!(Path.join(root, "lib"))
@@ -455,12 +475,12 @@ defmodule Mix.Tasks.MutareTest do
       refute output =~ ~r/target\s+#{Regex.escape(second)}/
     end
 
-    test "--since intersects an explicit --line filter" do
+    test "--since filters an explicit --line selection" do
       root =
         bare_project("""
         defmodule A do
           def f(x), do: x + 1
-          def g(x), do: x + 2
+          def g(x), do: x + 2 # mutare:ingore
         end
         """)
 
@@ -483,24 +503,63 @@ defmodule Mix.Tasks.MutareTest do
         """
         defmodule A do
           def f(x), do: x + 9
-          def g(x), do: x + 2
+          def g(x), do: x + 2 # mutare:ingore
         end
         """
       )
 
+      Mix.Tasks.Mutare.run([root, "--show-config", "--since", "HEAD", "--line", "lib/a.ex:3"])
+      output = drain_shell_info()
+
+      assert output =~ ~r/\blines\s+MapSet\.new\(\[\{"lib\/a\.ex", 3\}\]\)/
+      assert output =~ ~r/within_lines\s+MapSet\.new\(\[\{"lib\/a\.ex", 2\}\]\)/
+
+      Mix.Tasks.Mutare.run([root, "--dry-run", "--since", "HEAD", "--line", "lib/a.ex:3"])
+      assert drain_shell_info() =~ "No mutants would be generated"
+
       Mix.Tasks.Mutare.run([
         root,
-        "--show-config",
+        "--quiet",
+        "--strict-ignores",
         "--since",
         "HEAD",
         "--line",
         "lib/a.ex:3"
       ])
 
+      assert drain_shell_info() =~ "no mutation sites on lines changed since HEAD"
+
+      Mix.Tasks.Mutare.run([root, "--dry-run", "--since", "HEAD", "--line", "lib/a.ex:2"])
+      output = drain_shell_info()
+      assert output =~ ~r/across 1 file/
+      assert output =~ ~r/^  2:/m
+      refute output =~ ~r/^  3:/m
+    end
+
+    test "--only and --line add up" do
+      root = bare_project("defmodule A do\n  def f(x), do: x + 1\n  def g(x), do: x - 2\nend\n")
+
+      File.write!(
+        Path.join(root, "lib/b.ex"),
+        "defmodule B do\n  def h(x), do: x * 3\n  def k(x), do: x + 4\nend\n"
+      )
+
+      args = ["--dry-run", "--mutators", "arithmetic"]
+      Mix.Tasks.Mutare.run([root, "--only", "lib/a.ex", "--line", "lib/b.ex:3" | args])
       output = drain_shell_info()
 
-      assert output =~ ~r/only_lines\s+MapSet\.new\(\[\]\)/
-      refute output =~ ~s({"lib/a.ex", 2})
+      # Each file's block lists its mutants' `line:column` positions.
+      lines_in = fn file ->
+        Regex.run(~r/^#{Regex.escape(file)}  \(\d+\)\n((?:  .*\n?)+)/m, output)
+        |> List.last()
+        |> then(&Regex.scan(~r/^  (\d+):/m, &1, capture: :all_but_first))
+        |> List.flatten()
+        |> Enum.uniq()
+      end
+
+      assert output =~ ~r/across 2 files/
+      assert lines_in.("lib/a.ex") == ["2", "3"]
+      assert lines_in.("lib/b.ex") == ["3"]
     end
 
     test "--since succeeds, writing empty reports, when no changed line holds a site" do
