@@ -28,6 +28,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
   use ExUnit.Case, async: true
   use PropCheck
 
+  alias Mutare.AST
   alias Mutare.CallRouting.Registry
   alias Mutare.Test.BindingOracleGenerators, as: Gen
   alias Mutare.Test.Compile
@@ -170,12 +171,12 @@ defmodule Mutare.BindingsOraclePropertyTest do
 
           {:error, message} ->
             if message =~ ~s(undefined variable "#{x}"),
-              do: {:unreadable, x, Macro.to_string(node)},
-              else: {:readable_probe_artifact, x, Macro.to_string(node), message}
+              do: {:unreadable, x, node_source(node)},
+              else: {:readable_probe_artifact, x, node_source(node), message}
         end
 
       {_, count} ->
-        {:ambiguous_node, count, Macro.to_string(node)}
+        {:ambiguous_node, count, node_source(node)}
     end
   end
 
@@ -246,7 +247,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
         body =
           before <>
             break <>
-            "#{x} =\n(\n#{@unread} =\n(\n" <> Macro.to_string(node) <> "\n))" <> rest
+            "#{x} =\n(\n#{@unread} =\n(\n" <> node_source(node) <> "\n))" <> rest
 
         # The body's first line is offset 0; the binding is on the last line of `before`, or
         # the one after it, and the never-read binding two lines below.
@@ -268,7 +269,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
         line = body_line + probe.binding_offset,
         unused_warnings(diagnostics, probe.x, line) <
           unused_warnings(diagnostics, @unread, line + 2),
-        do: {:read_after, probe.x, Macro.to_string(probe.node)}
+        do: {:read_after, probe.x, node_source(probe.node)}
   end
 
   defp unused_warnings(diagnostics, x, line) do
@@ -336,7 +337,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
       |> Bindings.annotate()
       |> body_statements()
 
-    node = resolved |> Enum.flat_map(&stamped/1) |> Enum.find(&(Macro.to_string(&1) == "p = 1"))
+    node = resolved |> Enum.flat_map(&stamped/1) |> Enum.find(&(node_source(&1) == "p = 1"))
     assert node != nil
     {_bound, _conflicts, _uncertain, later} = Meta.bindings(node)
     assert MapSet.member?(later, :p), "the stamp itself reads `p` after the node"
@@ -427,4 +428,8 @@ defmodule Mutare.BindingsOraclePropertyTest do
 
   # Rendering a resolved tree: the stamps are meta, which `Macro.to_string/1` ignores.
   defp render(statements), do: Gen.render_body(statements)
+
+  # A parsed node carries Sourceror's comment keys, which Elixir ≥ 1.21's `Macro.to_string/1`
+  # reads (an empty `:leading_comments` breaks a binary operator's line), so strip them first.
+  defp node_source(node), do: node |> AST.strip_comments() |> Macro.to_string()
 end

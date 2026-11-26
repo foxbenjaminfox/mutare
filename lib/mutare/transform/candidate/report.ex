@@ -14,6 +14,7 @@ defmodule Mutare.Transform.Candidate.Report do
   # an adapter's attribution once and falls back to the offered edit if it cannot place it, and
   # a written pipe stage is reported as written but classified as the complete call the mutator
   # saw. Deletions never ask a replacement classifier.
+  alias Mutare.AST
   alias Mutare.Mutator.Mutation
   alias Mutare.Mutator.Mutation.Attribution
   alias Mutare.Transform.{Diagnostics, NodeRange, WrittenPipe}
@@ -165,7 +166,7 @@ defmodule Mutare.Transform.Candidate.Report do
   defp warn(original, why) do
     Diagnostics.warn(fn ->
       "ignoring a mutation :attribution because #{why}; the site will be reported at " <>
-        "`#{Macro.to_string(original)}` instead. Point Mutation.at/2 (or at_drop/1) at a " <>
+        "`#{AST.to_string(original)}` instead. Point Mutation.at/2 (or at_drop/1) at a " <>
         "clause inside the returned node."
     end)
   end

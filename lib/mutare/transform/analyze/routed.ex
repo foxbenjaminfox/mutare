@@ -13,6 +13,7 @@ defmodule Mutare.Transform.Analyze.Routed do
   # arrives as the direct call it is sugar for). It drives the descent back through `Analyze.annotate/2` /
   # `Analyze.pattern/2`, with the whole-node offer on `Attach`.
 
+  alias Mutare.AST
   alias Mutare.Mutator.Dispatch
   alias Mutare.Transform.{Candidate, KeywordRouting, Meta, NodeRange, Resolve}
   alias Mutare.Transform.Analyze
@@ -315,7 +316,7 @@ defmodule Mutare.Transform.Analyze.Routed do
     if descendant_inplace_candidate?(analyzed) do
       raise ArgumentError,
             "an :interpolated macro-routing treatment requires a scalar value (its " <>
-              "mutation must pin in place), but `#{Macro.to_string(original)}` is compound — its " <>
+              "mutation must pin in place), but `#{AST.to_string(original)}` is compound — its " <>
               "inner mutations cannot be ^-pinned and would poison the DSL. Route a compound " <>
               "value :raw, or split it into scalar pairs. (A value the source already " <>
               "^-interpolates is fine: it is descended as plain Elixir.)"

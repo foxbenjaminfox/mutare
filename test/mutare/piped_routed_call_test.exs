@@ -10,6 +10,7 @@ defmodule Mutare.PipedRoutedCallTest do
   use ExUnit.Case, async: true
   import Mutare.Test
 
+  alias Mutare.AST
   alias Mutare.CallRouting.Call
   alias Mutare.Test.PipedCallProbe
 
@@ -34,6 +35,11 @@ defmodule Mutare.PipedRoutedCallTest do
     )
   end
 
+  # A parsed node carries Sourceror's comment keys, which Elixir ≥ 1.21's `Macro.to_string/1`
+  # reads (an empty `:leading_comments` breaks a binary operator's line), so strip them first.
+  # Public for the fixture modules below.
+  def node_source(node), do: node |> AST.strip_comments() |> Macro.to_string()
+
   # Every `Call` the probe reported during the transform, by seam, as its rendered arguments.
   defp reported do
     Stream.repeatedly(fn ->
@@ -45,7 +51,7 @@ defmodule Mutare.PipedRoutedCallTest do
     end)
     |> Enum.take_while(& &1)
     |> Enum.group_by(&elem(&1, 0), fn {_seam, call} ->
-      Enum.map(call.arguments, &Macro.to_string/1)
+      Enum.map(call.arguments, &node_source/1)
     end)
   end
 
@@ -91,7 +97,7 @@ defmodule Mutare.PipedRoutedCallTest do
       def call_routes, do: [{Mutare.Test.PipedCallDSL, :stage, 2, :routing}]
 
       def route_arguments(%Call{arguments: [source, _condition]} = call) do
-        send(self(), {:source_written, Macro.to_string(source)})
+        send(self(), {:source_written, Mutare.PipedRoutedCallTest.node_source(source)})
         Mutare.CallRouting.ArgumentRoutes.new(call, [:expression, :expression])
       end
     end
@@ -112,7 +118,12 @@ defmodule Mutare.PipedRoutedCallTest do
       def call_routes, do: [{Mutare.Test.PipedCallDSL, :stage, 2, :routing}]
 
       def route_arguments(%Call{arguments: [source, _condition]} = call) do
-        send(self(), {:module_name, Macro.to_string(source), Call.resolved_module(call, source)})
+        send(
+          self(),
+          {:module_name, Mutare.PipedRoutedCallTest.node_source(source),
+           Call.resolved_module(call, source)}
+        )
+
         Mutare.CallRouting.ArgumentRoutes.new(call, [:raw, :expression])
       end
     end
@@ -180,7 +191,8 @@ defmodule Mutare.PipedRoutedCallTest do
       def route_arguments(%Call{arguments: [source, {:__block__, _, [label]}]} = call) do
         send(
           self(),
-          {:enclosing, label, Macro.to_string(source), Call.resolved_module(call, source)}
+          {:enclosing, label, Mutare.PipedRoutedCallTest.node_source(source),
+           Call.resolved_module(call, source)}
         )
 
         Mutare.CallRouting.ArgumentRoutes.new(call, [:raw, :raw])
@@ -340,7 +352,10 @@ defmodule Mutare.PipedRoutedCallTest do
                Mutare.Calls.resolved_routed_call(node),
              %Call{name: :stage, arguments: arguments} <-
                Mutare.Calls.resolved_routed_call(upstream) do
-          send(self(), {:nested, Enum.map(arguments, &Macro.to_string/1)})
+          send(
+            self(),
+            {:nested, Enum.map(arguments, &Mutare.PipedRoutedCallTest.node_source/1)}
+          )
         end
 
         :skip
@@ -523,7 +538,7 @@ defmodule Mutare.PipedRoutedCallTest do
       def hosted_macros, do: [{Mutare.Test.PipedCallDSL, :stage, 2}]
 
       def host(%Call{arguments: [source, _condition]}, _context) do
-        send(self(), {:hosted_source, Macro.to_string(source)})
+        send(self(), {:hosted_source, Mutare.PipedRoutedCallTest.node_source(source)})
         []
       end
     end

@@ -1,7 +1,7 @@
 defmodule Mutare.MutationOriginTest do
   use ExUnit.Case, async: true
 
-  alias Mutare.{Analyze, Schema}
+  alias Mutare.{Analyze, AST, Schema}
   alias Mutare.Mutator.Mutation
   alias Mutare.Test.SourcePatch
 
@@ -111,11 +111,11 @@ defmodule Mutare.MutationOriginTest do
     assert length(mutations) == 2
 
     multiplication =
-      Enum.find(mutations, &(Macro.to_string(&1.attribution.original) == "right * 2"))
+      Enum.find(mutations, &(node_source(&1.attribution.original) == "right * 2"))
 
     assert multiplication.producer.name == :arithmetic
     assert multiplication.variant == ["/"]
-    assert Macro.to_string(multiplication.attribution.mutated) == "right / 2"
+    assert node_source(multiplication.attribution.mutated) == "right / 2"
     mapped = Mutation.map_node(multiplication, &{:box, [], [&1]})
     assert %{mapped | node: multiplication.node} == multiplication
 
@@ -271,4 +271,8 @@ defmodule Mutare.MutationOriginTest do
     assert focused.sites == [second]
     assert first.line != second.line
   end
+
+  # A parsed node carries Sourceror's comment keys, which Elixir ≥ 1.21's `Macro.to_string/1`
+  # reads (an empty `:leading_comments` breaks a binary operator's line), so strip them first.
+  defp node_source(node), do: node |> AST.strip_comments() |> Macro.to_string()
 end

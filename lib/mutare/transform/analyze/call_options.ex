@@ -11,6 +11,7 @@ defmodule Mutare.Transform.Analyze.CallOptions do
   # and over a known macro's offered node; `keyword_list_shaped?/1` is the generic
   # keyword-list predicate also shared by the known-macro keyword routing.
 
+  alias Mutare.AST
   alias Mutare.Transform.Candidate
 
   # Data/structural forms that reach the generic runtime clause but are *not* calls,
@@ -111,7 +112,7 @@ defmodule Mutare.Transform.Analyze.CallOptions do
       raise ArgumentError,
             "a {:keyword, value_treatments} macro routing must name exactly one treatment per " <>
               "pair, but #{length(value_treatments)} treatment(s) were declared for the " <>
-              "#{length(pairs)}-pair `#{Macro.to_string(pairs)}`. Name every pair (use :raw to " <>
+              "#{length(pairs)}-pair `#{AST.to_string(pairs)}`. Name every pair (use :raw to " <>
               "leave a value as written); when call sites vary in pair count, register the macro with " <>
               ":routing and classify each call's shape in route_arguments/1."
     end

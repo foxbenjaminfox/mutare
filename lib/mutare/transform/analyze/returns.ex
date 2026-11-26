@@ -204,7 +204,7 @@ defmodule Mutare.Transform.Analyze.Returns do
     tails =
       Enum.map_join(candidate_lists, "; ", fn [%Candidate.Return{report: report} | _] ->
         {:replace, tail, _constant} = report.edit
-        "line #{report.range.start[:line]}: #{Macro.to_string(tail)}"
+        "line #{report.range.start[:line]}: #{AST.to_string(tail)}"
       end)
 
     raise "internal error: return-value candidates found no host node in the analyzed tree " <>
