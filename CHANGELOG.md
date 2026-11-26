@@ -51,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A mutator's renamed sibling of a bare imported call is written `Elixir.Mod.fun(…)`
+  instead of bare when a bare call would not compile: when the module defines a function,
+  macro or guard with a name/arity the import also provides (anywhere in the module,
+  including inside `if` or `for`), or when `Kernel` also provides the sibling
+  (`import Float; ceil(x, 2)` → `Elixir.Float.round(x)`). Such a mutant used to fail to
+  compile, cost a recovery rebuild, and be reported as poisoned.
 - On Elixir 1.18 and 1.19, a kept sandbox rebuilds a dependency whose `mix.lock` entry
   changed. It used to keep its old build: after an upgrade that moved the version
   requirement, the compile failed with `does not match the requirement`, and after one

@@ -2137,7 +2137,9 @@ moved there.
 - **bare vs qualified diff — and why bare is *narrow*.** The stamp carries the rebuild kind.
   `:bare` keeps the clean diff (`reject`→`filter`) but is only sound when the swap's *sibling*
   is unambiguously bare-callable to the same module, so it is used **only for a sole whole
-  import with an unmanipulated Kernel** (`rebuild_kind/3`). Everything else qualifies
+  import with an unmanipulated Kernel, in a module that defines none of its names**
+  (`rebuild_kind/5`), and even then a sibling `Kernel` or a special form also answers is
+  qualified by the rebuild (`Imports.bare_sibling?/2`). Everything else qualifies
   (`reject`→`Elixir.Enum.filter`): a selective import's sibling may not be in scope, and — the
   subtle one — a *second* import can make a bare sibling ambiguous or wrong even though the
   original call was unambiguous. Two cases that motivated the narrowing (both verified):
@@ -2150,8 +2152,29 @@ moved there.
       silently poisoned the mutant.)
   A bare sibling is never *wrong-but-surviving*: the mutator's sibling is always an export of the
   resolved module, so an unambiguous bare call resolves to that module (correct), and an
-  ambiguous/Kernel-colliding one fails to compile (poison) — the residual under a sole import is
-  a custom mutator swapping to a `Kernel`-colliding name, backstopped by poison.
+  ambiguous one fails to compile (poison). Under a sole whole import the other bare providers
+  are the module's own definitions, `Kernel`, and the special forms; all three are now checked,
+  so the residual is a definition no static reading sees (below).
+- **Local definitions and `Kernel` names qualify a sole whole import's sibling.** A bare call
+  that an import and a local definition both answer does not compile — verified for a `def`
+  after the call, `defp`, `defmacro`/`defmacrop`, `defguard`, `defdelegate`, a default reaching
+  the arity, and a `def` inside `if`/`for`/`Enum.each` — and neither does one `Kernel` also
+  answers (`import Enum; max(xs, 1)`: "conflicting max/2 import"). The original call compiled, so
+  only a *renamed* sibling can hit either; under the old rule it was left bare and poisoned (a
+  recovery rebuild and a lost mutant). `Resolve` now reads what the module body may define
+  before walking it (`ModulePlan.definitions/1`, on `Environment.Inputs.definitions`), and
+  `rebuild_kind/5` qualifies when any of it is a name/arity the import provides. That decision is
+  per module, not per sibling, because the stamp is made before any mutator names a sibling: a
+  module that defines `filter/2` beside `import Enum` qualifies its `map`→`flat_map` swap too,
+  which costs only the prefix. `Kernel` and the special forms are checked per sibling in the
+  rebuild (`Imports.bare_sibling?/2`), where the sibling is known. The reading leans to
+  over-reading, the opposite bias from the lifting walk it shares `definition_form/1` and
+  `name_arity/1` with: an extra name only qualifies a mutant that could have stayed bare, a
+  missed one leaves today's poison. So it reads the top-level clauses as well as nested
+  statements, records macro and guard heads, expands defaults, and answers `:any` for a head
+  whose name is spliced in (`def unquote(name)(…)`); a spliced *argument list* blocks its name at
+  every arity. A definition minted by an opaque macro (`use SomeLib`) stays invisible, and its
+  collisions still poison.
 - **The qualifier is alias-proof.** The import captured a specific module, but the generated
   qualifier names it at the *call site*, where a later `alias` may rebind that name — so
   `{:__aliases__, [], [:Enum]}` would compile under `alias String, as: Enum` as `String.filter`,
@@ -2201,9 +2224,10 @@ moved there.
   Given that, for a swap `fun`→`sibling` resolved to `M`:
     - **Qualified** rebuild (`Elixir.M.sibling` / `:m.sibling`) names `M` unambiguously, immune
       to imports/aliases/locals — correct if it exists, else a compile error.
-    - **Bare** rebuild (sole whole import + default Kernel): `M` always provides `sibling`, so a
-      bare call resolves to `M` (correct) or hits a second provider and won't compile (poison) —
-      never silently a *different* module.
+    - **Bare** rebuild (sole whole import + default Kernel, no local definition the reading
+      sees sharing `M`'s names, a sibling neither `Kernel` nor a special form answers): `M`
+      always provides `sibling`, so a bare call resolves to `M` (correct) or hits a provider the
+      reading missed and won't compile (poison) — never silently a *different* module.
 - **The `use`/macro hole is fail-loud now.** We don't expand macros, so a `use` injecting
   `import Enum, except: [filter: 2]; import Hidden, only: [filter: 2]` defeats us: it
   *re-imports Enum to remove filter* and supplies filter from `Hidden`. We still see only
@@ -2335,8 +2359,9 @@ is the worked `macro_routes/0` example (with a piped `where/2` stage).
 (`Calls.macro_rebuild/5`). `resolved_macro_call/1` hands a `:routing`/`:hosted` mutator a `rebuild`
 closure to re-emit a swap in the written form. For a *bare* macro the safety of leaving a **renamed**
 (or re-aritied) sibling bare hinges on the import shape, and the three sources diverge: a `:bare`
-import stamp is the `rebuild_kind`-guaranteed **sole whole import** with an unmanipulated `Kernel`, so
-the sibling is unambiguously bare-callable (stay bare); a `:qualify` stamp already requalifies. But a
+import stamp is the `rebuild_kind`-guaranteed **sole whole import** with an unmanipulated `Kernel` and
+no local definition sharing its names, so the sibling stays bare unless `Kernel` or a special form
+also answers it (`Imports.bare_sibling?/2`); a `:qualify` stamp already requalifies. But a
 **`nil` import stamp** has *two* origins that look identical and are **both unsafe** to leave bare on a
 rename: a `Kernel` macro (`match?`, auto-imported — the renamed sibling might be displaced by
 `import Kernel, except: [destructure: 2]`, so a bare `destructure` is a compile error) and the

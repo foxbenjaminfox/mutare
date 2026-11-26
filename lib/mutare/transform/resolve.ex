@@ -38,7 +38,7 @@ defmodule Mutare.Transform.Resolve do
   alias Mutare.CallRouting.Registry.Entry
   alias Mutare.CallRouting.Spec
   alias Mutare.Transform.{Aliases, Imports, KeywordRouting, Meta, MetaKeys, ModuleScope}
-  alias Mutare.Transform.{QuoteStructure, Uses}
+  alias Mutare.Transform.{ModulePlan, QuoteStructure, Uses}
   alias Mutare.Transform.Meta.Lifecycle
   alias Mutare.Transform.Resolve.Environment
   alias Mutare.Transform.WrittenPipe
@@ -244,7 +244,7 @@ defmodule Mutare.Transform.Resolve do
   end
 
   defp preserved_identity(fun, meta, args, env) when is_atom(fun) do
-    meta = Imports.stamp(fun, meta, args, env.inputs.imports, env.inputs.kernel)
+    meta = stamp_import(fun, meta, args, env)
     {bare_module_key(fun, length(args), meta, env), fun}
   end
 
@@ -462,13 +462,7 @@ defmodule Mutare.Transform.Resolve do
     case capture_arity(right) do
       {:ok, arity} ->
         ref_meta =
-          Imports.stamp(
-            fun,
-            ref_meta,
-            placeholder_args(arity),
-            env.inputs.imports,
-            env.inputs.kernel
-          )
+          stamp_import(fun, ref_meta, placeholder_args(arity), env)
 
         amp_meta = copy_import_witness(amp_meta, ref_meta)
         {:&, amp_meta, [{:/, slash_meta, [{fun, ref_meta, context}, right]}]}
@@ -562,7 +556,8 @@ defmodule Mutare.Transform.Resolve do
     {meta, module_key} = stamp_bare_call(:defmodule, meta, args, env)
 
     if kernel_module_definer?(:defmodule, meta, args, env) do
-      {:defmodule, meta, [defmodule_head(head, env), walk(body, module_body_env(head, env))]}
+      {:defmodule, meta,
+       [defmodule_head(head, env), walk(body, module_body_env(head, body, env))]}
     else
       {:defmodule, meta, descend_marked(args, module_key, :defmodule, meta, env)}
     end
@@ -595,7 +590,12 @@ defmodule Mutare.Transform.Resolve do
 
       walked =
         Enum.map(lead, &walk(&1, env)) ++
-          [walk(last, %{env | inputs: %{env.inputs | module: impl}})]
+          [
+            walk(last, %{
+              env
+              | inputs: %{env.inputs | module: impl, definitions: ModulePlan.definitions(last)}
+            })
+          ]
 
       {:defimpl, Keyword.put(meta, MetaKeys.impl_module_key(), impl), walked}
     else
@@ -640,8 +640,13 @@ defmodule Mutare.Transform.Resolve do
   end
 
   defp resolve_bare_call(fun, meta, args, env) do
-    meta = Imports.stamp(fun, meta, args, env.inputs.imports, env.inputs.kernel)
+    meta = stamp_import(fun, meta, args, env)
     {meta, bare_module_key(fun, length(args), meta, env)}
+  end
+
+  defp stamp_import(fun, meta, args, env) do
+    %{imports: imports, kernel: kernel, definitions: definitions} = env.inputs
+    Imports.stamp(fun, meta, args, imports, kernel, definitions)
   end
 
   # A macro can inject a custom operator without exposing its imports to this walk. A winning
@@ -684,9 +689,10 @@ defmodule Mutare.Transform.Resolve do
   defp defmodule_head(head, env), do: walk(head, env)
 
   # The env a genuine `Kernel.defmodule` body is walked under: the enclosing env plus the module it
-  # enters (`child_module/3` — the unresolved sentinel for a non-static head) and the in-body
-  # self-alias the head introduces.
-  defp module_body_env(head, env) do
+  # enters (`child_module/3` — the unresolved sentinel for a non-static head), the in-body
+  # self-alias the head introduces, and what the body may define (read ahead of the walk, since a
+  # call may precede the definition it collides with).
+  defp module_body_env(head, body, env) do
     child = ModuleScope.child_module(head, env.inputs.module, env.inputs.aliases)
 
     aliases =
@@ -696,7 +702,15 @@ defmodule Mutare.Transform.Resolve do
         env.inputs.aliases
       )
 
-    %{env | inputs: %{env.inputs | module: child, aliases: aliases}}
+    %{
+      env
+      | inputs: %{
+          env.inputs
+          | module: child,
+            aliases: aliases,
+            definitions: ModulePlan.definitions(body)
+        }
+    }
   end
 
   # `descend/2`, preceded by stamping any argument marks the resolved `{module_key, fun}` carries
@@ -792,7 +806,7 @@ defmodule Mutare.Transform.Resolve do
   # resolve later siblings to a module that needn't exist. Every other statement passes through.
   defp maybe_register_defined_module(aliases, {form, meta, args} = stmt, env)
        when form in [:defmodule, :defprotocol] and is_list(args) do
-    stamped = Imports.stamp(form, meta, args, env.inputs.imports, env.inputs.kernel)
+    stamped = stamp_import(form, meta, args, env)
 
     if kernel_module_definer?(form, stamped, args, env),
       do: ModuleScope.register_defined_module(stmt, env.inputs.module, aliases),

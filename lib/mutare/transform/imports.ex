@@ -39,11 +39,15 @@ defmodule Mutare.Transform.Imports do
   #
   # The stamp carries a `rebuild_kind`. `:bare` keeps the clean diff (`reject`→`filter`) but is
   # only sound when the swap's sibling is unambiguously bare-callable to the same module — so
-  # it is used only for the **sole whole import** with an unmanipulated `Kernel` (`rebuild_kind/3`).
-  # Otherwise (`:only`/`:except`/`only: :functions`, *or* a whole import that isn't the only one
-  # in scope) the mutant is `:qualify`'d (`reject`→`Elixir.Enum.filter(...)`): a selective
-  # import's sibling may not be imported, and a second import can make a bare sibling ambiguous
-  # or point it at the wrong module. `Mutare.Transform.Calls` builds the matching rebuild closure
+  # it is used only for the **sole whole import** with an unmanipulated `Kernel`, in a module
+  # that defines nothing the import also provides (`rebuild_kind/5`). Otherwise
+  # (`:only`/`:except`/`only: :functions`, a whole import that isn't the only one in scope, or a
+  # local definition sharing one of the import's names) the mutant is `:qualify`'d
+  # (`reject`→`Elixir.Enum.filter(...)`): a selective import's sibling may not be imported, a
+  # second import can make a bare sibling ambiguous or point it at the wrong module, and a local
+  # definition of the sibling's name/arity makes the bare call a compile error. Even under
+  # `:bare`, a sibling `Kernel` or a special form answers is qualified by the rebuild itself
+  # (`bare_sibling?/2`), since the stamp is made before the sibling is known. `Mutare.Transform.Calls` builds the matching rebuild closure
   # and makes the qualifier **alias-proof** (the `Elixir.` prefix / Erlang atom), so it always
   # names the captured module regardless of aliases or imports at the call site.
   #
@@ -71,7 +75,7 @@ defmodule Mutare.Transform.Imports do
   #     compile error instead of a wrong surviving mutant.
 
   alias Mutare.AST
-  alias Mutare.Transform.{Aliases, MetaKeys}
+  alias Mutare.Transform.{Aliases, MetaKeys, ModulePlan, StructuralForms}
 
   @import_key MetaKeys.import_key()
   @import_witness_key MetaKeys.import_witness_key()
@@ -113,15 +117,20 @@ defmodule Mutare.Transform.Imports do
   longer in `Kernel`, so the bare-`Kernel` families skip it), or returned unchanged for a
   local/default-`Kernel` call. A `|>` stage is stamped through its direct form
   (`Mutare.Transform.Resolve`), so `args` are always the call's whole argument list.
+  `definitions` is what the enclosing module may define (`Mutare.Transform.ModulePlan.definitions/1`),
+  which decides whether a renamed sibling may stay bare.
   """
-  @spec stamp(atom(), keyword(), [Macro.t()], map(), selector()) :: keyword()
-  def stamp(fun, meta, args, imports, kernel) do
+  @spec stamp(atom(), keyword(), [Macro.t()], map(), selector(), ModulePlan.definitions()) ::
+          keyword()
+  def stamp(fun, meta, args, imports, kernel, definitions) do
     arity = length(args)
 
     case resolve_import(imports, fun, arity) do
       {module_key, selector} ->
+        kind = rebuild_kind(module_key, selector, imports, kernel, definitions)
+
         [
-          {@import_key, {module_key, rebuild_kind(selector, imports, kernel)}},
+          {@import_key, {module_key, kind}},
           {@import_witness_key, {module_key, fun, arity}}
           | meta
         ]
@@ -134,19 +143,58 @@ defmodule Mutare.Transform.Imports do
   end
 
   # A **bare** rebuild (the clean diff `reject`→`filter`) is safe only when the swap's sibling
-  # is unambiguously bare-callable to the *same* module. That holds exactly when the resolved
-  # module is the **sole whole import** and `Kernel` is unmanipulated: the only other in-scope
-  # provider is then `Kernel`, and since a mutator's sibling is always an export of the
-  # resolved module, a bare sibling either resolves to that module (correct) or clashes with
-  # `Kernel` and won't compile (poison — never a wrong result). With *any other* import in
-  # scope a sibling can be ambiguous (`import Stream, except: [filter: 2]; import Enum` makes a
-  # bare `reject` both Stream's and Enum's) or resolve to the wrong module, so **qualify**
-  # instead — `Calls` makes the qualifier alias-proof, so it always names the resolved module.
-  defp rebuild_kind(selector, imports, kernel) do
-    if whole?(selector) and map_size(imports) == 1 and whole?(kernel),
-      do: :bare,
-      else: :qualify
+  # is unambiguously bare-callable to the *same* module. With *any other* import in scope a
+  # sibling can be ambiguous (`import Stream, except: [filter: 2]; import Enum` makes a bare
+  # `reject` both Stream's and Enum's) or resolve to the wrong module, so **qualify** instead —
+  # `Calls` makes the qualifier alias-proof, so it always names the resolved module. For the
+  # **sole whole import** with an unmanipulated `Kernel`, the remaining bare providers are the
+  # module's own definitions, `Kernel`, and the special forms; a sibling that one of them also
+  # answers fails to compile. The module's definitions are known here, so a module that defines
+  # any name/arity the import provides qualifies all its renamed siblings. A `:any` reading (a
+  # head whose name is spliced in) counts as such a definition. The sibling itself is known
+  # only to the rebuild, which checks `Kernel` and the special forms (`bare_sibling?/2`).
+  #
+  # A definition the reading misses (one minted by an opaque macro) leaves the rebuild bare;
+  # a sibling that collides with it fails to compile and is recovered as poison, never a wrong
+  # result.
+  defp rebuild_kind(module_key, selector, imports, kernel, definitions) do
+    if whole?(selector) and map_size(imports) == 1 and whole?(kernel) and
+         not defines_export?(definitions, module_key),
+       do: :bare,
+       else: :qualify
   end
+
+  defp defines_export?(:any, _module_key), do: true
+
+  defp defines_export?({exact, wildcard}, module_key) do
+    Enum.any?(exact, fn {fun, arity} -> exports?(module_key, fun, arity, :any) end) or
+      Enum.any?(wildcard, &exports_name?(module_key, &1))
+  end
+
+  # A name defined at an arity the source does not show (`def f(unquote_splicing(args))`)
+  # collides with an export of that name at any arity. `module_info(:exports)` lists an
+  # Elixir macro as `:"MACRO-name"`.
+  defp exports_name?(module_key, name) do
+    module = Aliases.to_module(module_key)
+    names = [Atom.to_string(name), "MACRO-#{name}"]
+
+    module != nil and Code.ensure_loaded?(module) and
+      Enum.any?(module.module_info(:exports), fn {export, _arity} ->
+        Atom.to_string(export) in names
+      end)
+  end
+
+  @doc """
+  Whether a renamed sibling `fun/arity` of a `:bare`-stamped call may itself be written bare.
+
+  `:bare` leaves `Kernel` (unmanipulated) and the special forms as the only providers besides
+  the import and the module's own definitions, and the stamp has already ruled out the
+  definitions. A bare sibling that `Kernel` also provides is ambiguous (`import Enum` with a
+  bare `max(xs, 1)` does not compile), and one named like a special form is the special form.
+  """
+  @spec bare_sibling?(atom(), arity()) :: boolean()
+  def bare_sibling?(fun, arity),
+    do: not kernel_function?(fun, arity) and not StructuralForms.special_form?(fun)
 
   @doc """
   Strip the import **witness** stamp from `meta`, keeping the `:mutare_import` resolution stamp.

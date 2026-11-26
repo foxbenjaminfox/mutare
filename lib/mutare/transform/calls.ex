@@ -22,9 +22,9 @@ defmodule Mutare.Transform.Calls do
   #     shape above, resolving to the atom via the `:mutare_alias` stamp.)
   #   * a **bare** call `fun(args)` carrying an `import` stamp (`Mutare.Transform.Imports`) —
   #     `rebuild` produces a **bare** call for a whole-module import (`:bare` — the sibling is
-  #     importable too). For a selective import (`:qualify`), value-only replacements stay bare;
-  #     renamed or re-aritied siblings become qualified `Mod.fun(...)` calls because the sibling
-  #     may not be in scope.
+  #     importable too, and nothing else in scope answers it). For a selective import
+  #     (`:qualify`), value-only replacements stay bare; renamed or re-aritied siblings become
+  #     qualified `Mod.fun(...)` calls because the sibling may not be in scope.
   #
   # `module` is the resolved key — an Elixir path (`[:String]`, `[:Enum]`) or an Erlang atom
   # (`:binary`, `:string`). A family matches it against its swap table and calls
@@ -109,7 +109,13 @@ defmodule Mutare.Transform.Calls do
     case Imports.resolved_import(meta) do
       {module, :bare} ->
         rebuild = fn new_fun, new_args ->
-          {new_fun, rewitness_bare_rebuild(meta, module, args, new_fun, new_args), new_args}
+          # The stamp vouches for every sibling the import alone provides; one `Kernel` or a
+          # special form also answers is qualified, as a `:qualify` rebuild would be.
+          if Imports.bare_sibling?(new_fun, length(new_args)) do
+            {new_fun, rewitness_bare_rebuild(meta, module, args, new_fun, new_args), new_args}
+          else
+            {{:., [], [qualifier(module), new_fun]}, meta, new_args}
+          end
         end
 
         {module, fun, args, rebuild}
@@ -297,9 +303,10 @@ defmodule Mutare.Transform.Calls do
   # sources of a bare macro call differ in whether a *renamed* (or re-aritied) sibling is safe to
   # leave bare:
   #
-  #   * `:bare` — a **sole whole import** with an unmanipulated `Kernel` (`Imports.rebuild_kind/3`
-  #     guarantees it): the only other in-scope provider is `Kernel`, so the renamed sibling is
-  #     unambiguously bare-callable to the same module. Stays **bare** even on a rename.
+  #   * `:bare` — a **sole whole import** with an unmanipulated `Kernel`, in a module defining
+  #     none of its names (`Imports.rebuild_kind/5` guarantees it): the only other in-scope
+  #     providers are `Kernel` and the special forms, so a renamed sibling neither answers
+  #     (`Imports.bare_sibling?/2`) stays **bare**; one they answer is requalified.
   #   * `:qualify` — a **selective or overlapping** import: the new name may not be imported, or a
   #     second import could make a bare sibling ambiguous / point it elsewhere. Requalify a
   #     renamed/re-aritied sibling with the alias-proof module.
@@ -318,7 +325,7 @@ defmodule Mutare.Transform.Calls do
   defp macro_rebuild(fun, meta, module, args) when is_atom(fun) do
     case Imports.resolved_import(meta) do
       {import_module, :qualify} -> bare_macro_rebuild(import_module, meta, fun, args)
-      {_import_module, :bare} -> fn new_name, new_args -> {new_name, meta, new_args} end
+      {import_module, :bare} -> bare_import_macro_rebuild(import_module, meta)
       nil -> bare_macro_rebuild(module, meta, fun, args)
     end
   end
@@ -326,6 +333,16 @@ defmodule Mutare.Transform.Calls do
   # An unexpected head shape (never produced by `Mutare.Transform.Resolve`): no rebuild — the `nil`
   # makes `resolved_routed_call/1` degrade to `nil` instead of raising a `FunctionClauseError`.
   defp macro_rebuild(_head, _meta, _module, _args), do: nil
+
+  # A `:bare` stamp's rebuild: the sibling stays bare unless `Kernel` or a special form
+  # also answers it (`Imports.bare_sibling?/2`).
+  defp bare_import_macro_rebuild(import_module, meta) do
+    fn new_name, new_args ->
+      if Imports.bare_sibling?(new_name, length(new_args)),
+        do: {new_name, meta, new_args},
+        else: {{:., [], [qualifier(import_module), new_name]}, meta, new_args}
+    end
+  end
 
   # The bare rebuild closure: a value-only swap (same name *and* arity as the written head `fun`)
   # stays bare; a renamed/re-aritied sibling requalifies with `module` (alias-proof), unless

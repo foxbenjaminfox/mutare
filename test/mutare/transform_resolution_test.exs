@@ -847,6 +847,63 @@ defmodule Mutare.TransformResolutionTest do
       assert_compiles(meta)
     end
 
+    test "a local definition of the sibling qualifies the swap, which compiles" do
+      # A bare `filter(xs, fun)` would conflict with the local `filter/2` (defined after the
+      # call, and only by a `for`), so the swap names Enum's.
+      %{metamutant: meta, sites: sites} =
+        Mutare.Transform.transform_string_with_sites(
+          """
+          defmodule ImpLocalSibling do
+            import Enum
+            def f(xs, fun), do: reject(xs, fun)
+
+            for name <- [:filter] do
+              def unquote(name)(_a, _b), do: :local
+            end
+          end
+          """,
+          mutators: [Mutare.Mutators.Collection]
+        )
+
+      pairs = for s <- sites, s.mutator == :collection, do: {s.original_code, s.mutated_code}
+      assert {"reject(xs, fun)", "Elixir.Enum.filter(xs, fun)"} in pairs
+      assert_compiles(meta)
+    end
+
+    defmodule CeilToRound do
+      @behaviour Mutare.Mutator
+
+      @impl Mutare.Mutator
+      def name, do: :ceil_to_round
+
+      @impl Mutare.Mutator
+      def mutate(node) do
+        case Mutare.Calls.resolved_call_to(node, Float, :ceil) do
+          {:ok, :ceil, [x, _precision], rebuild} -> [rebuild.(:round, [x])]
+          _other -> :skip
+        end
+      end
+    end
+
+    test "a sibling Kernel also provides is qualified under a sole whole import, and compiles" do
+      # `Float.round/1` and `Kernel.round/1` would both answer a bare `round(x)`.
+      %{metamutant: meta, sites: sites} =
+        Mutare.Transform.transform_string_with_sites(
+          """
+          defmodule ImpKernelSibling do
+            import Float
+            def f(x), do: ceil(x, 2)
+          end
+          """,
+          mutators: [CeilToRound]
+        )
+
+      assert [{"ceil(x, 2)", "Elixir.Float.round(x)"}] =
+               for(s <- sites, do: {s.original_code, s.mutated_code})
+
+      assert_compiles(meta)
+    end
+
     test "a bare imported guard macro mutates via lifting and compiles" do
       %{metamutant: meta, sites: sites} =
         Mutare.Transform.transform_string_with_sites(

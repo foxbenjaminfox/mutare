@@ -112,6 +112,95 @@ defmodule Mutare.ImportsTest do
     end
   end
 
+  describe "a whole import beside local definitions" do
+    # A bare call that both a local definition and an import answer does not compile, so a
+    # module defining any name/arity the import provides qualifies its renamed siblings. Each
+    # spelling below defines `filter/2` (or might), the sibling a `reject` swap would write.
+    for {label, definition} <- [
+          {"a def after the call", "def filter(_a, _b), do: :local"},
+          {"a defp", "defp filter(_a, _b), do: :local"},
+          {"a defmacro", "defmacro filter(_a, _b), do: :local"},
+          {"a defguard", "defguard filter(a, b) when a == b"},
+          {"a defdelegate", "defdelegate filter(a, b), to: Map, as: :drop"},
+          {"defaults reaching the arity", "def filter(_a, _b \\\\ 1, _c \\\\ 2), do: :local"},
+          {"a def inside an if", "if true do\n  def filter(_a, _b), do: :local\nend"},
+          {"a spliced name",
+           "for name <- [:filter] do\n  def unquote(name)(_a, _b), do: :local\nend"},
+          {"a spliced argument list",
+           "args = Macro.generate_arguments(2, __MODULE__)\n" <>
+             "def filter(unquote_splicing(args)), do: :local"}
+        ] do
+      test "#{label} sharing the import's names qualifies" do
+        calls =
+          resolved("""
+          defmodule M do
+            import Enum
+            def f(xs, fun), do: reject(xs, fun)
+            #{unquote(definition)}
+          end
+          """)
+
+        assert calls[:reject] == {[:Enum], :qualify}
+      end
+    end
+
+    test "a local the import does not provide at that arity leaves it bare" do
+      calls =
+        resolved("""
+        defmodule M do
+          import Enum
+          def f(xs, fun), do: reject(xs, fun)
+          def filter(xs), do: xs
+          def unrelated(a, b), do: {a, b}
+        end
+        """)
+
+      assert calls[:reject] == {[:Enum], :bare}
+    end
+
+    test "definitions belong to their own module, not to an enclosing or nested one" do
+      calls =
+        resolved("""
+        defmodule Outer do
+          import Enum
+          def f(xs, fun), do: reject(xs, fun)
+
+          defmodule Inner do
+            def filter(_a, _b), do: :local
+          end
+
+          defimpl String.Chars do
+            def filter(_a, _b), do: :local
+            def to_string(_), do: ""
+          end
+        end
+
+        defmodule Sibling do
+          import Enum
+          def filter(_a, _b), do: :local
+
+          defmodule Nested do
+            def g(xs, fun), do: map(xs, fun)
+          end
+        end
+        """)
+
+      assert calls[:reject] == {[:Enum], :bare}
+      assert calls[:map] == {[:Enum], :bare}
+    end
+  end
+
+  describe "bare_sibling?/2" do
+    test "a sibling Kernel provides or a special form names is not bare-callable" do
+      assert Imports.bare_sibling?(:filter, 2)
+      assert Imports.bare_sibling?(:round, 2)
+      refute Imports.bare_sibling?(:round, 1)
+      refute Imports.bare_sibling?(:max, 2)
+      refute Imports.bare_sibling?(:is_integer, 1)
+      refute Imports.bare_sibling?(:case, 2)
+    end
+  end
+
   describe "selective import (only/except — qualified rebuild)" do
     test "only: lists exact name/arity, resolving them (and only them)" do
       calls =

@@ -10,7 +10,7 @@ defmodule Mutare.Transform.Resolve.Environment do
   # describes one replacement walk, and retaining it would retain its ASTs too.
 
   alias Mutare.CallRouting.Registry
-  alias Mutare.Transform.{Aliases, Imports}
+  alias Mutare.Transform.{Aliases, Imports, ModulePlan}
   alias Mutare.Transform.Resolve.ArgumentMarks
 
   defmodule Inputs do
@@ -22,7 +22,8 @@ defmodule Mutare.Transform.Resolve.Environment do
       aliases: %{},
       imports: %{},
       kernel: Imports.default_selector(),
-      module: nil
+      module: nil,
+      definitions: {MapSet.new(), MapSet.new()}
     ]
 
     @type t :: %__MODULE__{
@@ -30,6 +31,7 @@ defmodule Mutare.Transform.Resolve.Environment do
             imports: map(),
             kernel: Imports.selector(),
             module: Aliases.enclosing(),
+            definitions: ModulePlan.definitions(),
             call_routes: Registry.registry(),
             marks: ArgumentMarks.t()
           }

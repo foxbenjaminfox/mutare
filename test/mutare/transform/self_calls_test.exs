@@ -63,7 +63,8 @@ defmodule Mutare.Transform.SelfCallsTest do
         meta,
         args,
         %{},
-        {:all, MapSet.new([{:defmodule, 2}])}
+        {:all, MapSet.new([{:defmodule, 2}])},
+        {MapSet.new(), MapSet.new()}
       )
 
     assert {redirected, true} =

@@ -541,4 +541,93 @@ defmodule Mutare.Transform.ModulePlan do
     do: Enum.any?(args, &match?({:unquote_splicing, _, _}, &1))
 
   def spliced?(_head), do: false
+
+  # --- local definitions, for import rebuilds ----------------------------------
+
+  @typedoc """
+  What a module body may define: the exact `{name, arity}` pairs, the names defined at an
+  arity the source does not show, or `:any` when a head's name is spliced in.
+  """
+  @type definitions :: {MapSet.t({atom(), arity()}), MapSet.t(atom())} | :any
+
+  @doc false
+  # Every function, macro and guard `body` may define, for `Mutare.Transform.Imports`: a
+  # renamed bare call to an import stays bare only when no local definition shares the
+  # import's names, since a bare call that both answer does not compile. That reader needs the
+  # opposite bias from the lifting walk above. Over-reading here only qualifies a mutant that
+  # could have stayed bare; missing a definition leaves a mutant that fails to compile and is
+  # recovered as poison. So this walk:
+  #
+  #   * reads every statement, the top-level clauses included;
+  #   * records `defmacro`/`defmacrop`/`defguard`/`defguardp` heads beside `def`/`defp` and
+  #     `defdelegate`;
+  #   * expands a head's defaults to every arity it defines;
+  #   * answers `:any` for a head whose name it cannot read (`def unquote(name)(…)`, the
+  #     whole-head `def unquote(head)`), since that could be any name.
+  #
+  # A definition's body is pruned (it defines nothing in this module, bar the definition-time
+  # `unquote` hole the lifting walk describes), and so is a nested module, whose definitions
+  # are its own. A module-level `quote` is read, as the lifting walk reads it. What stays
+  # invisible is what no static reading sees: a definition minted by an opaque macro call
+  # (`use SomeLib`, a custom `defthing`) or by `Module.eval_quoted` over an AST held in a
+  # variable.
+  #
+  # `Mutare.Transform.Resolve` calls this before it walks the body, so `definition_form/1` sees
+  # no displacement stamps yet and reads every bare definition head as `Kernel`'s. A displaced
+  # one is therefore over-read, which is the safe direction.
+  @spec definitions(Macro.t()) :: definitions()
+  def definitions(body) do
+    {_ast, definitions} =
+      Macro.prewalk(body, {MapSet.new(), MapSet.new()}, &collect_definition/2)
+
+    definitions
+  end
+
+  @own_definitions [:def, :defp, :defmacro, :defmacrop, :defguard, :defguardp]
+  @nested_scopes [:defmodule, :defimpl, :defprotocol]
+
+  # Once some name is unreadable, nothing further can narrow the answer.
+  defp collect_definition(_node, :any), do: {:__mutare_pruned__, :any}
+
+  defp collect_definition({_form, _meta, [head | _rest]} = node, acc) do
+    case definition_form(node) do
+      form when form in @own_definitions ->
+        {:__mutare_pruned__, add_head(head, acc)}
+
+      :defdelegate ->
+        {:__mutare_pruned__, head |> delegate_heads() |> Enum.reduce(acc, &add_head/2)}
+
+      form when form in @nested_scopes ->
+        {:__mutare_pruned__, acc}
+
+      _other ->
+        {node, acc}
+    end
+  end
+
+  defp collect_definition(node, acc), do: {node, acc}
+
+  defp add_head(_head, :any), do: :any
+
+  defp add_head(head, {exact, wildcard}) do
+    case name_arity(head) do
+      :error ->
+        :any
+
+      {name, arity} ->
+        if spliced?(head) do
+          {exact, MapSet.put(wildcard, name)}
+        else
+          {Enum.into((arity - default_count(head))..arity, exact, &{name, &1}), wildcard}
+        end
+    end
+  end
+
+  # `def f(a, b \\ 1)` defines `f/1` as well as `f/2`.
+  defp default_count({:when, _, [call | _guards]}), do: default_count(call)
+
+  defp default_count({_name, _, args}) when is_list(args),
+    do: Enum.count(args, &match?({:\\, _, _}, &1))
+
+  defp default_count(_head), do: 0
 end
