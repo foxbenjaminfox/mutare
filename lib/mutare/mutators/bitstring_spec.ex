@@ -220,9 +220,9 @@ defmodule Mutare.Mutators.BitstringSpec do
     end
   end
 
-  # The Unicode codepoints of a literal value: a bare integer is one codepoint; a
-  # binary string is its codepoints in order. Anything else (an invalid-UTF-8
-  # binary, a float) is not a utf value we can encode.
+  # The Unicode codepoints of a decoded literal (`decoded_value/1` admits only an
+  # integer or a binary): a bare integer is one codepoint; a binary string is its
+  # codepoints in order. An invalid-UTF-8 binary is not a utf value we can encode.
   defp codepoints(value) when is_integer(value), do: [value]
 
   defp codepoints(value) when is_binary(value) do
@@ -230,8 +230,6 @@ defmodule Mutare.Mutators.BitstringSpec do
   rescue
     _ -> :error
   end
-
-  defp codepoints(_value), do: :error
 
   defp encode_all(points, enc, order) do
     {:ok, points |> Enum.map(&encode(&1, enc, order)) |> IO.iodata_to_binary()}
