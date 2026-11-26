@@ -60,7 +60,7 @@ jobs:
 
   # Test matrix. The `~> 1.18` requirement admits every stable Elixir 1.x release
   # from 1.18 onward, so each current release line gets a blocking entry. The
-  # matrix also spans OTP 25-28 across compatible pairings. The development tip
+  # matrix also spans OTP 25-29 across compatible pairings. The development tip
   # is informational only (continue-on-error) so upstream churn never reds the
   # run.
   test:
@@ -77,11 +77,13 @@ jobs:
           # Elixir 1.19 — supported Erlang/OTP 26-28 (tested at both ends).
           - { elixir: "1.19", otp: "26" }
           - { elixir: "1.19", otp: "28" }
-          # Elixir 1.20 — current stable release, tested on OTP 28.
-          - { elixir: "1.20", otp: "28" }
+          # Elixir 1.20 — current stable release, supported Erlang/OTP 27-29
+          # (tested at both ends).
+          - { elixir: "1.20", otp: "27" }
+          - { elixir: "1.20", otp: "29" }
           # Elixir's development tip (main). Non-blocking: an early-warning signal
           # for upcoming breakage, not a gate.
-          - { elixir: "main", otp: "28", allow-failure: true }
+          - { elixir: "main", otp: "29", allow-failure: true }
     env:
       MIX_ENV: test
     steps:
