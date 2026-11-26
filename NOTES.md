@@ -14883,7 +14883,8 @@ live exactly the probes that ran, in both AST shapes). A nested quote's body is 
 unquoting off, so `unquote(unquote(f()))` two quotes deep never steps back out. Its options
 depend on the argument count: written as two arguments (`quote opts do … end`), the options
 are quoted with escapes still on and an `unquote` there runs; written as one list holding
-`do:` too, the whole quote is inert. No walk had both halves:
+`do:` too, the whole quote is inert. (Elixir 1.21 changes the one-list form: NOTES "A one-list
+nested quote's options run on Elixir 1.21".) No walk had both halves:
 
 - `Super` lowered the level per unquote, so it rewrote `super` in a stacked unquote, in a
   one-list nested option, and under `unquote: false` or `bind_quoted:` (the last documented
@@ -15862,3 +15863,28 @@ these calls return `:ok` is the open follow-up if those mutants prove noisy.
 Being built in, these routes are code declarations: a mutator or extension that routes one of
 these calls with other treatments now conflicts with Mutare's own route
 (`Mutare.CallRouting.ContractError`), where before it was the only declaration.
+
+### A one-list nested quote's options run on Elixir 1.21 (2026-11-26)
+
+elixir-lang/elixir#16129 ("Fix unquotes in quote options", on `main` for 1.21, not on the
+1.20 branch) quotes every element of a one-list nested quote but its `do:` pair with escapes
+on, as the two-argument form always did: `quote(do: quote(bind_quoted: [v: unquote(f())],
+do: v))` now calls `f/0`. `QuoteStructure.quoted/1` read that form as `:inert`, so on 1.21 a
+binding in such an option escaped past a selector the prune should have withheld; the
+oracle test and `SourcePatch` caught it (`quote_unquote_test.exs`, metamutant `:outer`
+against patched `5`).
+
+The reading follows the compiler, which is asked rather than versioned: `QuoteStructure`
+quotes such a quote in its own source and checks whether the escape was evaluated. The
+compiler building Mutare is the one compiling the target, since Mix rebuilds a dependency
+for a new Elixir, and a backport to 1.20.x would need no change here. The one-list clause and
+its helpers are defined only where the probe holds. A runtime `if` on the constant left them
+unreachable on 1.18-1.20, and Dialyzer reported them as never called. Tests whose expectations
+follow the reading are defined conditionally at module level for the same reason: a branch on
+`one_list_options_quoted?/0` inside a test body draws the type checker's dead-branch warning
+on either side of the change. The oracle test needs no gate; it reads Elixir directly.
+
+The same `main` rejects a quote option list holding a non-pair element
+(`quote([{:line, 1} | []], do: …)`; elixir-lang/elixir@f252b070a). `parts/1` still reads that
+element `:inert` for older versions; on 1.21 such a quote never compiles, so the reading is
+moot, and the oracle test accepts the rejection for that one expression only.

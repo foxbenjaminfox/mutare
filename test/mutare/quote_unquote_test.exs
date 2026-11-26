@@ -7,6 +7,7 @@ defmodule Mutare.QuoteUnquoteTest do
   use ExUnit.Case, async: true
 
   alias Mutare.{Selector, Site}
+  alias Mutare.Transform.QuoteStructure
 
   @arith [Mutare.Mutators.Arithmetic]
   @list [Mutare.Mutators.List]
@@ -252,11 +253,13 @@ defmodule Mutare.QuoteUnquoteTest do
     assert mod.value(5) == [1, 3]
   end
 
-  test "keeps a live-unquote ancestor mutant above a one-list nested quote, which is inert" do
-    # Options and `do:` in one list: Elixir quotes the nested quote whole with unquoting off,
-    # so `x = y` never runs and no binding escapes for a selector to trap.
+  # Options and `do:` in one list. Since elixir-lang/elixir#16129 the options are quoted with
+  # escapes on, as with two arguments: `x = y` runs and `x` is read after the quote, so a
+  # selector around `++` would trap it. Before, Elixir quoted the nested quote whole with
+  # unquoting off: `x = y` never ran and no binding escaped for a selector to trap.
+  defp one_list_nested_quote_sites do
     source = """
-    defmodule Mutare.QuoteUnquoteInertNestedQuoteOptionFixture do
+    defmodule Mutare.QuoteUnquoteOneListNestedQuoteOptionFixture do
       def value(y) do
         x = :outer
 
@@ -272,12 +275,21 @@ defmodule Mutare.QuoteUnquoteTest do
     end
     """
 
-    sites =
-      Mutare.Test.SourcePatch.assert_patches(source, @arith ++ @list, value: [5])
+    Mutare.Test.SourcePatch.assert_patches(source, @arith ++ @list, value: [5])
+  end
 
-    assert Enum.any?(sites, &(&1.mutator == :list))
-    assert Enum.any?(sites, &(&1.mutator == :arithmetic and &1.original_code == "y + 1"))
-    refute Enum.any?(sites, &(&1.original_code == "x = y"))
+  if QuoteStructure.one_list_options_quoted?() do
+    test "prunes live-unquote ancestor mutants for bindings in a one-list nested quote's options" do
+      assert [%{mutator: :arithmetic, original_code: "y + 1", mutated_code: "y - 1"}] =
+               one_list_nested_quote_sites()
+    end
+  else
+    test "keeps a live-unquote ancestor mutant above a one-list nested quote, which is inert" do
+      sites = one_list_nested_quote_sites()
+      assert Enum.any?(sites, &(&1.mutator == :list))
+      assert Enum.any?(sites, &(&1.mutator == :arithmetic and &1.original_code == "y + 1"))
+      refute Enum.any?(sites, &(&1.original_code == "x = y"))
+    end
   end
 
   test "prunes live-unquote ancestor mutants for bindings in a nested quote's live options" do

@@ -96,7 +96,8 @@ defmodule Mutare.Test.CleanSourcePatchGenerators do
     do: "quote(do: quote(bind_quoted: [value: unquote(#{call})], do: walk([], value)))"
 
   # Options and block as two arguments: Elixir quotes these options with escapes still on,
-  # so this recursion runs, where the one-list `:nested_options` above is data throughout.
+  # so this recursion runs. In the one-list `:nested_options` above it runs only since
+  # elixir-lang/elixir#16129 (Elixir 1.21); before, that quote was data throughout.
   defp quoted(:nested_block_options, call),
     do: "quote(do: quote([bind_quoted: [value: unquote(#{call})]], do: walk([], value)))"
 

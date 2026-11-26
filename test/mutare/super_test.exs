@@ -14,6 +14,7 @@ defmodule Mutare.SuperTest do
   import Mutare.Test.Metamutant
 
   alias Mutare.{Selector, Transform.Super}
+  alias Mutare.Transform.QuoteStructure
 
   # A real base providing overridable callbacks the transformed children `use`. It
   # must be a compiled module so `Mutare.Test.Compile.string/1` can expand `use` against it.
@@ -494,26 +495,40 @@ defmodule Mutare.SuperTest do
       refute Super.in_clauses?(clauses("def f(x), do: x"))
     end
 
+    # A `super` in a nested quote's option: Elixir quotes the options with escapes on given two
+    # arguments, and given one list holding `do:` too since elixir-lang/elixir#16129 (Elixir
+    # 1.21); before, it quoted that one list whole with unquoting off.
+    one_list = "quote(do: quote(bind_quoted: [v: unquote(super(x))], do: v))"
+
+    {one_list_live, one_list_inert} =
+      if QuoteStructure.one_list_options_quoted?(),
+        do: {[one_list], []},
+        else: {[], [one_list]}
+
+    @live_nested_options ["quote(do: quote([line: unquote(super(x))], do: v))" | one_list_live]
+    @inert_nested_options one_list_inert
+
     test "a super Elixir never evaluates is data: nested quotes whole, and disabled unquoting" do
-      # None of these calls the parent (checked against Elixir itself): a nested quote is
-      # quoted with unquoting off, its options included, and `unquote: false` or an
-      # implicit `bind_quoted:` turns the body's escapes into data.
-      for expression <- [
-            "quote(do: quote(do: unquote(unquote(super(x)))))",
-            "quote(do: quote(bind_quoted: [v: unquote(super(x))], do: v))",
-            "quote(unquote: false, do: unquote(super(x)))",
-            "quote(bind_quoted: [v: 1], do: unquote(super(x)))"
-          ] do
+      # None of these calls the parent (checked against Elixir itself): a nested quote's body is
+      # quoted with unquoting off, and `unquote: false` or an implicit `bind_quoted:` turns the
+      # body's escapes into data.
+      for expression <-
+            [
+              "quote(do: quote(do: unquote(unquote(super(x)))))",
+              "quote(unquote: false, do: unquote(super(x)))",
+              "quote(bind_quoted: [v: 1], do: unquote(super(x)))"
+            ] ++ @inert_nested_options do
         body = Code.string_to_quoted!(expression)
         assert {^body, false} = Super.rewrite(body, :sup)
         refute Super.in_clauses?(clauses("def f(x), do: " <> expression))
       end
 
-      # A nested quote given its options and block as two arguments is the exception:
-      # Elixir quotes those options with escapes still on, so this `super` runs.
-      two_arguments = "quote(do: quote([line: unquote(super(x))], do: v))"
-      assert {_rewritten, true} = Super.rewrite(Code.string_to_quoted!(two_arguments), :sup)
-      assert Super.in_clauses?(clauses("def f(x), do: " <> two_arguments))
+      # A nested quote's options are the exception: Elixir quotes them with escapes still on,
+      # so these `super`s run.
+      for expression <- @live_nested_options do
+        assert {_rewritten, true} = Super.rewrite(Code.string_to_quoted!(expression), :sup)
+        assert Super.in_clauses?(clauses("def f(x), do: " <> expression))
+      end
 
       # `unquote: true` re-enables what `bind_quoted:` disabled.
       body =

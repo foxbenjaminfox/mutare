@@ -6,6 +6,8 @@ defmodule Mutare.Transform.QuoteStructureTest do
 
   # The decoder's claim is about Elixir, so Elixir is the oracle: every `probe(tag)` the
   # decoder calls live must run when the expression is evaluated, and no other may.
+  @rejected_cons "quote([{:line, 1} | []], do: unquote(probe(:beside_cons)))"
+
   @expressions [
     "quote(do: probe(:body))",
     "quote(do: unquote(probe(:escape)))",
@@ -18,7 +20,12 @@ defmodule Mutare.Transform.QuoteStructureTest do
     "quote(do: quote(do: probe(:nested_body)))",
     "quote(do: quote(do: unquote(probe(:nested_escape))))",
     "quote(do: quote(do: unquote(unquote(probe(:stacked)))))",
+    # One list holding the options and `do:`: since elixir-lang/elixir#16129 every element but
+    # `do:` is quoted with escapes on; before, the whole list with unquoting off.
     "quote(do: quote(bind_quoted: [v: unquote(probe(:nested_option))], do: v))",
+    "quote(do: quote([line: unquote(probe(:bracketed_one_list)), do: v]))",
+    "quote(do: quote(do: unquote(probe(:one_list_body)), line: unquote(probe(:after_do))))",
+    "quote(do: quote(unquote: false, line: unquote(probe(:beside_unquote_false)), do: v))",
     "quote(do: quote(unquote: true, do: unquote(probe(:nested_reenabled))))",
     # Two arguments: the nested quote's options are quoted with escapes still on.
     "quote do\n  quote bind_quoted: [v: unquote(probe(:block_option))] do\n    unquote(probe(:block_body))\n  end\nend",
@@ -28,10 +35,27 @@ defmodule Mutare.Transform.QuoteStructureTest do
     "quote(do: unquote(quote(do: unquote(probe(:live_again)))))",
     "quote(do: unquote(quote(do: quote(do: unquote(probe(:inert_again))))))",
     "quote(bind_quoted: [v: quote(do: unquote(probe(:quote_in_option)))], do: v)",
-    # Compilable, though no pair: the cons is inert, the body's escape still runs.
-    "quote([{:line, 1} | []], do: unquote(probe(:beside_cons)))",
+    # No pair: the cons is inert, the body's escape still runs. (Rejected since Elixir 1.21.)
+    @rejected_cons,
     "quote do\n  probe(:block)\n  unquote(probe(:block_escape))\nend"
   ]
+
+  # The probes Elixir runs evaluating `expression`, or the error rejecting it.
+  defp evaluated(expression) do
+    Process.put(:probes, [])
+
+    {result, _diagnostics} =
+      Code.with_diagnostics(fn ->
+        try do
+          Code.eval_string("import #{inspect(__MODULE__)}, only: [probe: 1]\n" <> expression)
+          {:ok, Enum.sort(Process.get(:probes))}
+        rescue
+          error in CompileError -> {:error, error}
+        end
+      end)
+
+    result
+  end
 
   def probe(tag) do
     Process.put(:probes, [tag | Process.get(:probes, [])])
@@ -40,12 +64,15 @@ defmodule Mutare.Transform.QuoteStructureTest do
 
   for expression <- @expressions do
     test "live parts are what Elixir evaluates: #{inspect(expression)}" do
-      Process.put(:probes, [])
-      Code.eval_string("import #{inspect(__MODULE__)}, only: [probe: 1]\n" <> unquote(expression))
-      evaluated = Enum.sort(Process.get(:probes))
+      case evaluated(unquote(expression)) do
+        {:ok, evaluated} ->
+          for ast <- shapes(unquote(expression)) do
+            assert Enum.sort(live_probes(ast, :live)) == evaluated
+          end
 
-      for ast <- shapes(unquote(expression)) do
-        assert Enum.sort(live_probes(ast, :live)) == evaluated
+        # Since elixir-lang/elixir@f252b070a, quote's options must be a keyword list.
+        {:error, error} ->
+          assert unquote(expression) == @rejected_cons, Exception.message(error)
       end
     end
   end
@@ -89,7 +116,6 @@ defmodule Mutare.Transform.QuoteStructureTest do
     # (Built by hand: the parser wraps a top-level `unquote_splicing` in a block.)
     assert {:escape, _arg, _rebuild} = QuoteStructure.quoted({:unquote_splicing, [], [:xs]})
     assert QuoteStructure.quoted(node.("quote(do: unquote(x))")) == :inert
-    assert QuoteStructure.quoted(node.("quote(line: unquote(x), do: y)")) == :inert
 
     assert {:options, [line: _], rebuild} =
              QuoteStructure.quoted(node.("quote line: unquote(x) do\n  unquote(y)\nend"))
@@ -98,6 +124,21 @@ defmodule Mutare.Transform.QuoteStructureTest do
     assert QuoteStructure.quoted(node.("f(unquote(x))")) == :data
     # Two arguments is no escape, only a call with that name in data.
     assert QuoteStructure.quoted({:unquote, [], [1, 2]}) == :data
+  end
+
+  # One list holding the options and `do:` (elixir-lang/elixir#16129, Elixir 1.21).
+  if QuoteStructure.one_list_options_quoted?() do
+    test "quoted/1 reads a one-list nested quote's options but `do:` as quoted" do
+      assert {:options, [line: _], rebuild} =
+               QuoteStructure.quoted(Code.string_to_quoted!("quote(line: unquote(x), do: y)"))
+
+      assert {:quote, _, [[line: :replaced, do: {:y, _, _}]]} = rebuild.(line: :replaced)
+    end
+  else
+    test "quoted/1 reads a one-list nested quote as inert" do
+      assert QuoteStructure.quoted(Code.string_to_quoted!("quote(line: unquote(x), do: y)")) ==
+               :inert
+    end
   end
 
   defp shapes(source), do: [Code.string_to_quoted!(source), Sourceror.parse_string!(source)]

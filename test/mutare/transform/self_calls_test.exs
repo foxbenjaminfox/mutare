@@ -1,7 +1,7 @@
 defmodule Mutare.Transform.SelfCallsTest do
   use ExUnit.Case, async: true
 
-  alias Mutare.Transform.{Meta, Resolve, SelfCalls}
+  alias Mutare.Transform.{Meta, QuoteStructure, Resolve, SelfCalls}
 
   for source <- [
         "defmodule Inner do; def f(x), do: f(x); end",
@@ -116,43 +116,55 @@ defmodule Mutare.Transform.SelfCallsTest do
     assert SelfCalls.redirect(node, {:f, 1}, :clean_f, []) == {node, false}
   end
 
-  for source <- [
-        "quote(do: f(1))",
-        "quote(do: 1 |> f())",
-        "quote(unquote: false, do: unquote(f(1)))",
-        "quote([unquote: false], do: unquote_splicing(f(1)))",
-        "quote(bind_quoted: [x: 1], do: unquote(f(x)))",
-        "quote(do: quote(do: unquote(f(1))))",
-        "quote(do: quote(bind_quoted: [x: unquote(f(1))], do: f(x)))",
-        "quote(do: quote(do: unquote(unquote(f(1)))))",
-        # A nested quote given two arguments quotes its options as data around them.
-        "quote(do: quote([line: f(1)], do: f(2)))"
-      ] do
+  # A one-list nested quote: since elixir-lang/elixir#16129 (Elixir 1.21) Elixir quotes every
+  # element but `do:` with escapes on, so this call runs; before, the whole list was data.
+  one_list =
+    {"quote(do: quote(bind_quoted: [x: unquote(f(1))], do: f(x)))",
+     "quote(do: quote(bind_quoted: [x: unquote(clean_f(:extra, 1))], do: f(x)))"}
+
+  {one_list_redirected, one_list_preserved} =
+    if QuoteStructure.one_list_options_quoted?(),
+      do: {[one_list], []},
+      else: {[], [elem(one_list, 0)]}
+
+  for source <-
+        [
+          "quote(do: f(1))",
+          "quote(do: 1 |> f())",
+          "quote(unquote: false, do: unquote(f(1)))",
+          "quote([unquote: false], do: unquote_splicing(f(1)))",
+          "quote(bind_quoted: [x: 1], do: unquote(f(x)))",
+          "quote(do: quote(do: unquote(f(1))))",
+          "quote(do: quote(do: unquote(unquote(f(1)))))",
+          # A nested quote given two arguments quotes its options as data around them.
+          "quote(do: quote([line: f(1)], do: f(2)))"
+        ] ++ one_list_preserved do
     test "preserves quoted data: #{source}" do
       ast = Sourceror.parse_string!(unquote(source))
       assert SelfCalls.redirect(ast, {:f, 1}, :clean_f, []) == {ast, false}
     end
   end
 
-  for {source, expected} <- [
-        {"quote(do: defmodule Inner do; def f(x), do: unquote(f(1)); end)",
-         "quote(do: defmodule Inner do; def f(x), do: unquote(clean_f(:extra, 1)); end)"},
-        {"quote(do: f(unquote(f(1))))", "quote(do: f(unquote(clean_f(:extra, 1))))"},
-        {"quote(do: [unquote_splicing(f(1))])",
-         "quote(do: [unquote_splicing(clean_f(:extra, 1))])"},
-        {"quote(bind_quoted: [x: f(1)], do: f(x))",
-         "quote(bind_quoted: [x: clean_f(:extra, 1)], do: f(x))"},
-        {"quote([bind_quoted: [x: f(1)], unquote: true], do: unquote(f(x)))",
-         "quote([bind_quoted: [x: clean_f(:extra, 1)], unquote: true], do: unquote(clean_f(:extra, x)))"},
-        {"quote(line: f(1), unquote: false, do: unquote(f(2)))",
-         "quote(line: clean_f(:extra, 1), unquote: false, do: unquote(f(2)))"},
-        # A nested quote given two arguments: Elixir quotes its options with escapes on, so
-        # this call runs (`quote_structure_test.exs` checks that against Elixir). Its body is data.
-        {"quote(do: quote([line: unquote(f(1))], do: f(2)))",
-         "quote(do: quote([line: unquote(clean_f(:extra, 1))], do: f(2)))"},
-        {"quote(do: unquote(quote(do: f(unquote(f(1))))))",
-         "quote(do: unquote(quote(do: f(unquote(clean_f(:extra, 1))))))"}
-      ] do
+  for {source, expected} <-
+        [
+          {"quote(do: defmodule Inner do; def f(x), do: unquote(f(1)); end)",
+           "quote(do: defmodule Inner do; def f(x), do: unquote(clean_f(:extra, 1)); end)"},
+          {"quote(do: f(unquote(f(1))))", "quote(do: f(unquote(clean_f(:extra, 1))))"},
+          {"quote(do: [unquote_splicing(f(1))])",
+           "quote(do: [unquote_splicing(clean_f(:extra, 1))])"},
+          {"quote(bind_quoted: [x: f(1)], do: f(x))",
+           "quote(bind_quoted: [x: clean_f(:extra, 1)], do: f(x))"},
+          {"quote([bind_quoted: [x: f(1)], unquote: true], do: unquote(f(x)))",
+           "quote([bind_quoted: [x: clean_f(:extra, 1)], unquote: true], do: unquote(clean_f(:extra, x)))"},
+          {"quote(line: f(1), unquote: false, do: unquote(f(2)))",
+           "quote(line: clean_f(:extra, 1), unquote: false, do: unquote(f(2)))"},
+          # A nested quote given two arguments: Elixir quotes its options with escapes on, so
+          # this call runs (`quote_structure_test.exs` checks that against Elixir). Its body is data.
+          {"quote(do: quote([line: unquote(f(1))], do: f(2)))",
+           "quote(do: quote([line: unquote(clean_f(:extra, 1))], do: f(2)))"},
+          {"quote(do: unquote(quote(do: f(unquote(f(1))))))",
+           "quote(do: unquote(quote(do: f(unquote(clean_f(:extra, 1))))))"}
+        ] ++ one_list_redirected do
     test "redirects executable calls: #{source}" do
       ast = Sourceror.parse_string!(unquote(source))
       leading = Mutare.AST.literal(:extra)
