@@ -21,7 +21,8 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   formatter creates the file when it starts, holding `none`, unless an earlier suite of the
   same run (an umbrella's other app) already did — then it starts from what that suite
   wrote, so a failure there stays final across the run.
-  `Mutare.Sandbox.Command.timed_test/4` chooses that path per run (`fresh_path/0`), arms it
+  `Mutare.Sandbox.Command.timed_test/4` puts that file in the run's private directory
+  (`path/1`, `Mutare.Sandbox.Command.RunDir`), arms it
   through the `:failure_witness` run option of `Mutare.Sandbox.Command.Invocation`, and reads
   it back with `take/1`.
 
@@ -68,18 +69,9 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   @spec env() :: String.t()
   def env, do: @env
 
-  @doc """
-  A path no other run uses, outside the sandbox (so neither mode's materialisation ever
-  sees it). Unique across concurrent Mutare processes by the OS pid, within one by the
-  integer.
-  """
-  @spec fresh_path() :: Path.t()
-  def fresh_path do
-    Path.join(
-      System.tmp_dir!(),
-      "mutare_failure_witness_#{System.pid()}_#{System.unique_integer([:positive])}"
-    )
-  end
+  @doc "The witness's path in a run's private directory (`Mutare.Sandbox.Command.RunDir`)."
+  @spec path(Path.t()) :: Path.t()
+  def path(run_dir), do: Path.join(run_dir, "failure_witness")
 
   @doc "Read the witness at `path` and remove it."
   @spec take(Path.t()) :: t()

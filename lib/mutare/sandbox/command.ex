@@ -86,7 +86,16 @@ defmodule Mutare.Sandbox.Command do
   """
 
   alias Mutare.TestSelection
-  alias Mutare.Sandbox.Command.{Exit, FailureWitness, Invocation, Output, Result, TestNames}
+
+  alias Mutare.Sandbox.Command.{
+    Exit,
+    FailureWitness,
+    Invocation,
+    Output,
+    Result,
+    RunDir,
+    TestNames
+  }
 
   # Startup work a per-mutant `mix test` can safely skip. The metamutant lib is compiled
   # **once** before any mutant runs and its sources never change between runs (the
@@ -301,9 +310,9 @@ defmodule Mutare.Sandbox.Command do
   run options of `Mutare.Sandbox.Command.Invocation.mix/4` — `:cap` bounds an
   overrun via the watcher, `:max_heap_mb` caps the heap, `:schedulers` trims the
   run's scheduler threads, `:partition` carries the per-worker partition entry; `[]`
-  sets none. `:failure_witness` is always set here, to a path this run alone uses, and
-  read back (and removed) once the run ends; so is `:test_names`, for a `:tests`
-  selection, whose file is removed with it.
+  sets none. `:failure_witness` is always set here, to a path in a directory this run alone
+  uses (`Mutare.Sandbox.Command.RunDir`), and read back once the run ends; so is
+  `:test_names`, for a `:tests` selection. The directory is removed with both.
   """
   @spec timed_test(
           Path.t(),
@@ -313,37 +322,35 @@ defmodule Mutare.Sandbox.Command do
         ) ::
           Result.t()
   def timed_test(sandbox, selection, mutant_id, opts \\ []) do
-    witness_path = FailureWitness.fresh_path()
-    opts = Keyword.put(opts, :failure_witness, witness_path)
+    RunDir.with_dir(fn run_dir ->
+      witness_path = FailureWitness.path(run_dir)
 
-    {ms, output, status} =
-      with_test_names(selection, fn names_path ->
-        opts = Keyword.put(opts, :test_names, names_path)
-        Invocation.timed_mix(sandbox, test_argv(selection), mutant_id, opts)
-      end)
+      opts =
+        Keyword.merge(opts,
+          failure_witness: witness_path,
+          test_names: test_names(selection, run_dir)
+        )
 
-    %Result{
-      outcome: outcome(status, output, FailureWitness.take(witness_path)),
-      exit_status: status,
-      output: output,
-      duration_ms: ms
-    }
+      {ms, output, status} = Invocation.timed_mix(sandbox, test_argv(selection), mutant_id, opts)
+
+      %Result{
+        outcome: outcome(status, output, FailureWitness.take(witness_path)),
+        exit_status: status,
+        output: output,
+        duration_ms: ms
+      }
+    end)
   end
 
-  # A `:tests` selection's names, written to a file only this run reads and removed after it;
-  # any other selection names no tests.
-  defp with_test_names({:tests, _files, names}, run) do
-    path = TestNames.fresh_path()
+  # A `:tests` selection's names, written to a file in the run's private directory; any other
+  # selection names no tests.
+  defp test_names({:tests, _files, names}, run_dir) do
+    path = TestNames.path(run_dir)
     TestNames.write!(path, names)
-
-    try do
-      run.(path)
-    after
-      File.rm(path)
-    end
+    path
   end
 
-  defp with_test_names(_selection, run), do: run.(nil)
+  defp test_names(_selection, _run_dir), do: nil
 
   defp selection_args(:suite), do: []
   defp selection_args({:files, [_ | _] = files}), do: files

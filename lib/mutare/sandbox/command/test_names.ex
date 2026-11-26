@@ -10,9 +10,9 @@ defmodule Mutare.Sandbox.Command.TestNames do
   whole Phoenix suite runs through are about that many (NOTES "A test selection's names
   travel in a file").
 
-  So `Mutare.Sandbox.Command.timed_test/4` writes the names to a file only that run uses
-  (`fresh_path/0`, `write!/2`), arms it through the `:test_names` run option of
-  `Mutare.Sandbox.Command.Invocation`, and removes it afterwards. For that invocation,
+  So `Mutare.Sandbox.Command.timed_test/4` writes the names to a file in that run's private
+  directory (`path/1`, `write!/2`, `Mutare.Sandbox.Command.RunDir`) and arms it through the
+  `:test_names` run option of `Mutare.Sandbox.Command.Invocation`. For that invocation,
   `launcher/0` replaces the `mix` script's call to `Mix.CLI.main/0`: it reads the names
   and adds the `--include test:<name> --exclude test` filters of `--only` before calling
   the same entry point. Mix's own
@@ -32,22 +32,14 @@ defmodule Mutare.Sandbox.Command.TestNames do
   @spec env() :: String.t()
   def env, do: @env
 
-  @doc """
-  A path no other run uses, outside the sandbox (so neither mode's materialisation ever
-  sees it). Unique across concurrent Mutare processes by the OS pid, within one by the
-  integer.
-  """
-  @spec fresh_path() :: Path.t()
-  def fresh_path do
-    Path.join(
-      System.tmp_dir!(),
-      "mutare_test_names_#{System.pid()}_#{System.unique_integer([:positive])}"
-    )
-  end
+  @doc "The names file's path in a run's private directory (`Mutare.Sandbox.Command.RunDir`)."
+  @spec path(Path.t()) :: Path.t()
+  def path(run_dir), do: Path.join(run_dir, "test_names")
 
   @doc "Write `names` to `path`, for `launcher/0` to read."
   @spec write!(Path.t(), nonempty_list(String.t())) :: :ok
-  def write!(path, [_ | _] = names), do: File.write!(path, :erlang.term_to_binary(names))
+  def write!(path, [_ | _] = names),
+    do: File.write!(path, :erlang.term_to_binary(names), [:exclusive])
 
   @doc """
   The dependency-free Elixir launcher for a named selection. Its OS arguments are the

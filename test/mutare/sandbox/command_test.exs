@@ -109,11 +109,46 @@ defmodule Mutare.Sandbox.CommandTest do
     end
   end
 
+  describe "RunDir.with_dir/1" do
+    alias Mutare.Sandbox.Command.RunDir
+
+    test "hands each run a distinct directory only its user can use, removed after it" do
+      {first, second} =
+        RunDir.with_dir(fn first ->
+          File.write!(Path.join(first, "left behind"), "")
+          assert %File.Stat{type: :directory, mode: mode} = File.lstat!(first)
+          assert Bitwise.band(mode, 0o777) == 0o700
+          {first, RunDir.with_dir(& &1)}
+        end)
+
+      refute first == second
+      refute File.exists?(first)
+      refute File.exists?(second)
+    end
+
+    test "is removed when the run raises" do
+      test = self()
+
+      assert_raise RuntimeError, fn ->
+        RunDir.with_dir(fn dir ->
+          send(test, {:dir, dir})
+          raise "boom"
+        end)
+      end
+
+      assert_received {:dir, dir}
+      refute File.exists?(dir)
+    end
+  end
+
   describe "FailureWitness.take/1" do
     alias Mutare.Sandbox.Command.FailureWitness
 
-    test "reports and removes a witness file, and reports :none when there is none" do
-      path = FailureWitness.fresh_path()
+    @tag :tmp_dir
+    test "reports and removes a witness file, and reports :none when there is none", %{
+      tmp_dir: tmp_dir
+    } do
+      path = FailureWitness.path(tmp_dir)
       assert FailureWitness.take(path) == :none
 
       File.write!(path, "failed")
@@ -129,13 +164,11 @@ defmodule Mutare.Sandbox.CommandTest do
       refute File.exists?(path)
     end
 
-    test "fresh paths are distinct" do
-      refute FailureWitness.fresh_path() == FailureWitness.fresh_path()
-    end
-
-    test "interrupted markers are absent evidence and leave the exit classification intact" do
-      path = FailureWitness.fresh_path()
-      on_exit(fn -> File.rm(path) end)
+    @tag :tmp_dir
+    test "interrupted markers are absent evidence and leave the exit classification intact", %{
+      tmp_dir: tmp_dir
+    } do
+      path = FailureWitness.path(tmp_dir)
 
       for marker <- ["", "f", "faile", "r", "ra", "n", "non", "unknown"] do
         File.write!(path, marker)
