@@ -14,7 +14,7 @@ defmodule Mutare.Runner.Compile do
   # the `on_phase` hook all read from it) and the `sandbox` — plus the per-round `schema` and
   # `Recovery`.
 
-  alias Mutare.{Poison, Schema, Sandbox, Selector}
+  alias Mutare.{Poison, Project, Schema, Sandbox, Selector}
   alias Mutare.Project.TestLayout
   alias Mutare.Run.Context
   alias Mutare.Runner.Compile.Recovery
@@ -69,7 +69,7 @@ defmodule Mutare.Runner.Compile do
     # those, so the fixed partition (`1`) suffices.
     case compile(
            sandbox,
-           root(context),
+           context.project,
            Partitions.entry(options.partition_env, 1),
            options.compile_timeout
          ) do
@@ -123,20 +123,22 @@ defmodule Mutare.Runner.Compile do
   # `:compile` run option, the verify pass off via `compile_args/0` — free compile
   # wins, applied only here since per-mutant runs never recompile the lib).
   # `partition` is the fixed partition entry (or `[]`), so a config read at
-  # compile time finds a valid partition — see `compile_with_recovery/4`; `project_root`
-  # reaches that config for the same reason (`Invocation.project_root_env/0`).
+  # compile time finds a valid partition — see `compile_with_recovery/4`; the project root
+  # reaches that config for the same reason (`Invocation.project_root_env/0`), and the
+  # project file names what Mix loads (`Project`'s `project_file`).
   #
   # `:compile_timeout` arms the config-hosted wall-clock watcher
   # (`Invocation.compile_watcher_ast/0`) via the `:compile_cap` run option: the
   # compile halts *itself* with the timeout exit past the cap, which we read here as
   # `:compile_timed_out` — never fed to poison recovery (there is no error to
   # attribute, and a rebuild cannot make an oversized compile faster).
-  defp compile(sandbox, project_root, partition, compile_timeout) do
+  defp compile(sandbox, %Project{} = project, partition, compile_timeout) do
     {output, status} =
       Invocation.mix(sandbox, ["compile" | CompilerOptions.compile_args()], Selector.baseline(),
         compile: true,
         compile_cap: compile_timeout,
-        project_root: project_root,
+        project_root: project.copy_root,
+        project_file: project.project_file,
         partition: partition
       )
 

@@ -12,6 +12,8 @@ defmodule Mutare.Runner.RunCtx do
   #   * `sandbox` — the compiled sandbox every `mix test` runs in.
   #   * `project_root` — the directory the sandbox is a copy of, handed to every run
   #     (`Mutare.Sandbox.Command.Invocation.project_root_env/0`).
+  #   * `project_file` — the root's Mix project file (`Mutare.Project`'s `project_file`),
+  #     handed to every run as `MIX_EXS`.
   #   * `test_paths` — each app's test directories (`Mutare.Project.TestLayout`'s `paths`),
   #     which tell a broken test script from a broken anything else
   #     (`Mutare.Sandbox.Command.outcome/6`).
@@ -36,6 +38,7 @@ defmodule Mutare.Runner.RunCtx do
           options: Options.t(),
           sandbox: Path.t(),
           project_root: Path.t(),
+          project_file: Path.t() | nil,
           test_paths: %{String.t() => [String.t()]},
           selection: Mutare.Runner.CoverageProbe.selection(),
           cap: pos_integer(),
@@ -54,6 +57,7 @@ defmodule Mutare.Runner.RunCtx do
     :options,
     :sandbox,
     :project_root,
+    :project_file,
     :test_paths,
     :selection,
     :cap,

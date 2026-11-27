@@ -20,24 +20,29 @@ defmodule Mutare.Project do
       with `dir` relative to `copy_root` (`"apps/foo"`, or `"."` for a single app).
     * `apps` — every app whose suite runs (all umbrella apps), which the per-app
       bootstrap injection and the dependency-graph scoping need.
+    * `project_file` — the root's Mix project file, relative to `copy_root`:
+      `nil` when Mix should use its default `mix.exs`. Mix reads `MIX_EXS` for the project
+      it starts in and nowhere else, so umbrella children are always `mix.exs`.
 
   Detection is **static** — Mutare runs outside the target's Mix, so the layout is
-  read from the filesystem (an `apps/` dir plus an `apps_path:` in the root
-  `mix.exs`) rather than from `Mix.Project`. Mix later supplies the test paths
+  read from the filesystem (an `apps/` dir plus an `apps_path:` in the root's
+  project file) rather than from `Mix.Project`. Mix later supplies the test paths
   (`Mutare.Project.TestLayout`) and the declared dependency graph used for umbrella narrowing.
   """
 
   alias Mutare.Project.TestLayout
+  alias Mutare.Sandbox.Paths
 
   @type app :: %{app: atom() | nil, dir: String.t()}
   @type t :: %__MODULE__{
           copy_root: Path.t(),
           umbrella?: boolean(),
           mutate_scope: [app()],
-          apps: [app()]
+          apps: [app()],
+          project_file: String.t() | nil
         }
 
-  defstruct copy_root: ".", umbrella?: false, mutate_scope: [], apps: []
+  defstruct copy_root: ".", umbrella?: false, mutate_scope: [], apps: [], project_file: nil
 
   @doc """
   Resolve `target` (+ scope flags) into a `t:t/0`.
@@ -45,25 +50,73 @@ defmodule Mutare.Project do
   `opts`:
     * `:apps` — app-name strings to mutate (from `--app`); `nil`/`[]` means "all".
     * `:workspace` — `true` mutates every app (from `--workspace`).
+    * `:project_file` — the `MIX_EXS` the sandbox's `mix` runs should read; `nil` or
+      `""` means `mix.exs`. Left out, it is read from this VM's `MIX_EXS`, as Mix reads
+      it, so `mix mutare` and a programmatic `Mutare.run/2` resolve the same file. A
+      relative path is read from the target, where every sandbox `mix` starts; an
+      absolute one must lie inside it. Every sandbox `mix` is then given it explicitly
+      (`Mutare.Sandbox.Command.Invocation`), so the run never depends on what it
+      inherits.
 
   A single (non-umbrella) project resolves to `copy_root: target` with a lone
   `%{app: nil, dir: "."}` scope, so the existing single-app pipeline is unchanged.
+
+  Raises `ArgumentError` for a project file outside the target, or one named for an
+  umbrella child, which its umbrella's Mix always reads as `mix.exs`.
   """
   @spec resolve(Path.t(), keyword()) :: t()
   def resolve(target, opts \\ []) do
     expanded = Path.expand(target)
 
-    cond do
-      umbrella_root?(expanded) -> from_umbrella_root(target, expanded, opts)
-      umbrella_app?(expanded) -> from_app(expanded)
-      true -> single_app(target)
+    file =
+      opts
+      |> Keyword.get_lazy(:project_file, fn -> System.get_env("MIX_EXS") end)
+      |> root_project_file(expanded)
+
+    filename = file || "mix.exs"
+
+    project =
+      cond do
+        umbrella_root?(expanded, filename) -> from_umbrella_root(target, expanded, opts)
+        umbrella_app?(expanded) -> from_app(expanded, filename)
+        true -> single_app(target)
+      end
+
+    %{project | project_file: file}
+  end
+
+  defp root_project_file(file, _root) when file in [nil, ""], do: nil
+
+  # `Path.relative_to/2` leaves a path outside `root` as it was, and `fold/1` refuses an
+  # absolute path as it refuses a `../`.
+  defp root_project_file(file, root) do
+    Mutare.RelativePath.fold(Path.relative_to(file, root)) ||
+      physical_project_file(file, root) ||
+      raise ArgumentError,
+            "MIX_EXS names #{inspect(file)}, which is not inside the project at " <>
+              "#{inspect(root)}; the sandbox copies only the project"
+  end
+
+  # The shell's $PWD may name a symlink where the VM sees the physical cwd.
+  # Resolve both directories, keeping the name of the file the sandbox copies.
+  defp physical_project_file(file, root) do
+    if Path.type(file) == :absolute do
+      file
+      |> Path.dirname()
+      |> Paths.resolve()
+      |> Path.join(Path.basename(file))
+      |> Path.relative_to(Paths.resolve(root))
+      |> Mutare.RelativePath.fold()
     end
   end
 
-  @doc "Is `dir` (an absolute path) the root of an umbrella project?"
-  @spec umbrella_root?(Path.t()) :: boolean()
-  def umbrella_root?(dir) do
-    File.dir?(Path.join(dir, "apps")) and declares_apps_path?(Path.join(dir, "mix.exs"))
+  @doc """
+  Is `dir` (an absolute path) the root of an umbrella project, whose Mix project file is
+  `project_file` (relative to `dir`)?
+  """
+  @spec umbrella_root?(Path.t(), String.t()) :: boolean()
+  def umbrella_root?(dir, project_file \\ "mix.exs") do
+    File.dir?(Path.join(dir, "apps")) and declares_apps_path?(Path.join(dir, project_file))
   end
 
   @doc """
@@ -207,7 +260,7 @@ defmodule Mutare.Project do
   # The target is an app inside an umbrella: copy the *umbrella* root, mutate only
   # this app. The umbrella root is two levels up (`<umbrella>/apps/<app>`); use its
   # absolute path as copy-root so the pipeline resolves siblings regardless of cwd.
-  defp from_app(expanded) do
+  defp from_app(expanded, "mix.exs") do
     umbrella_root = expanded |> Path.dirname() |> Path.dirname()
     all = discover_apps(umbrella_root)
     name = Path.basename(expanded)
@@ -219,6 +272,12 @@ defmodule Mutare.Project do
       mutate_scope: [this],
       apps: all
     }
+  end
+
+  defp from_app(expanded, file) do
+    raise ArgumentError,
+          "MIX_EXS names #{inspect(file)} for #{inspect(expanded)}, an umbrella app; " <>
+            "Mutare runs it from its umbrella root, whose Mix reads every app's mix.exs"
   end
 
   # Every `apps/*` carrying a `mix.exs` is an app — deliberately including one that
@@ -283,15 +342,18 @@ defmodule Mutare.Project do
   def project_dirs(_project), do: ["."]
 
   @doc """
-  The root-relative `mix.exs` path for a `project_dirs/1` entry.
+  The root-relative Mix project file for a `project_dirs/1` entry of `project`: its
+  `project_file` for the root, `mix.exs` in an umbrella child. No project, as for
+  `project_dirs/1`, is a single app's `mix.exs`.
 
   The one derivation both halves of the inference override share: `Mutare.Sandbox` builds the
   files it wraps from it, and `Mutare.Sandbox.Seed` rebuilds the same key to check whether a
   given app's wrapper was applied. Two spellings of this join would silently stop matching.
   """
-  @spec project_file(String.t()) :: String.t()
-  def project_file("."), do: "mix.exs"
-  def project_file(dir), do: Path.join(dir, "mix.exs")
+  @spec project_file(t() | nil, String.t()) :: String.t()
+  def project_file(%__MODULE__{project_file: file}, "."), do: file || "mix.exs"
+  def project_file(nil, "."), do: "mix.exs"
+  def project_file(_project, dir), do: Path.join(dir, "mix.exs")
 
   defp app_entry(name), do: %{app: String.to_atom(name), dir: Path.join("apps", name)}
   defp app_name(%{app: app}), do: to_string(app)

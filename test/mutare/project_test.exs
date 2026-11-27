@@ -152,6 +152,71 @@ defmodule Mutare.ProjectTest do
     end
   end
 
+  describe "resolve/2 — the root's project file (MIX_EXS)" do
+    test "defaults to mix.exs, and reads a relative MIX_EXS from the target" do
+      %{project: project} = Mutare.Test.Project.build(:project_file, %{})
+
+      assert Project.resolve(project).project_file == nil
+      assert Project.resolve(project, project_file: "").project_file == nil
+      assert Project.resolve(project, project_file: "mix.ci.exs").project_file == "mix.ci.exs"
+      assert Project.resolve(project, project_file: "./ci/mix.exs").project_file == "ci/mix.exs"
+
+      inside = Path.join(Path.expand(project), "mix.ci.exs")
+      assert Project.resolve(project, project_file: inside).project_file == "mix.ci.exs"
+    end
+
+    test "absolute MIX_EXS and the target can use different names for a symlinked checkout" do
+      %{base: base, project: project} =
+        Mutare.Test.Project.build(:project_link, %{"ci/mix.ci.exs" => ""})
+
+      link = Path.join(base, "checkout")
+      File.ln_s!(project, link)
+
+      for {target, checkout} <- [{project, link}, {link, project}] do
+        file = Path.join(checkout, "ci/mix.ci.exs")
+        assert Project.resolve(target, project_file: file).project_file == "ci/mix.ci.exs"
+      end
+
+      File.ln_s!(base, Path.join(project, "outside"))
+      File.write!(Path.join(base, "mix.ci.exs"), "")
+
+      assert_raise ArgumentError, ~r/is not inside the project/, fn ->
+        Project.resolve(project, project_file: Path.join(link, "outside/mix.ci.exs"))
+      end
+    end
+
+    test "a project file outside the target is refused" do
+      %{project: project} = Mutare.Test.Project.build(:project_file_outside, %{})
+
+      for file <- ["../mix.exs", "/elsewhere/mix.exs"] do
+        assert_raise ArgumentError, ~r/is not inside the project/, fn ->
+          Project.resolve(project, project_file: file)
+        end
+      end
+    end
+
+    test "an umbrella is detected through the project file MIX_EXS names" do
+      %{umbrella: umbrella} = demo_umbrella()
+      File.rename!(Path.join(umbrella, "mix.exs"), Path.join(umbrella, "mix.ci.exs"))
+
+      refute Project.resolve(umbrella).umbrella?
+
+      resolved = Project.resolve(umbrella, project_file: "mix.ci.exs")
+      assert resolved.umbrella?
+      assert resolved.project_file == "mix.ci.exs"
+      assert Project.project_file(resolved, ".") == "mix.ci.exs"
+      assert Project.project_file(resolved, "apps/core") == "apps/core/mix.exs"
+    end
+
+    test "an umbrella app target refuses another project file" do
+      %{umbrella: umbrella} = demo_umbrella()
+
+      assert_raise ArgumentError, ~r/an umbrella app/, fn ->
+        Project.resolve(Path.join(umbrella, "apps/core"), project_file: "mix.ci.exs")
+      end
+    end
+  end
+
   describe "resolve/2 — app target" do
     test "targeting apps/<app> copies the whole umbrella but scopes to that app" do
       %{umbrella: umbrella} = demo_umbrella()

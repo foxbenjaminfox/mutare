@@ -36,6 +36,9 @@ defmodule Mutare.Sandbox.Command.InvocationTest do
       # So does an absent project root: Mutare's own suite runs under Mutare, and the
       # outer run's root must not reach a fixture's sandbox as if it were the fixture's.
       assert {Invocation.project_root_env(), nil} in env
+      # And an absent project file: Mix reads MIX_EXS wherever it starts, so an inherited
+      # one would choose the sandbox's project.
+      assert {"MIX_EXS", nil} in env
       # And an absent witness: an outer run's path must not collect a fixture run's failures.
       assert {Mutare.Sandbox.Command.FailureWitness.env(), nil} in env
       assert {Invocation.owner_watch_env(), "1"} in env
@@ -69,6 +72,7 @@ defmodule Mutare.Sandbox.Command.InvocationTest do
       assert extra.(schedulers: :all) == []
       assert extra.(project_root: "/src/app") == [{Invocation.project_root_env(), "/src/app"}]
       assert extra.(project_root: ".") == [{Invocation.project_root_env(), File.cwd!()}]
+      assert extra.(project_file: "mix.ci.exs") == [{"MIX_EXS", "mix.ci.exs"}]
       assert extra.(partition: [{"MIX_TEST_PARTITION", "3"}]) == [{"MIX_TEST_PARTITION", "3"}]
     end
 
@@ -120,6 +124,9 @@ defmodule Mutare.Sandbox.Command.InvocationTest do
       assert "ELIXIR_ERL_OPTIONS" in names
       assert "ERL_COMPILER_OPTIONS" in names
       assert Invocation.project_root_env() in names
+      assert "MIX_EXS" in names
+      # Never set or cleared: every sandbox mix inherits the caller's.
+      refute "MIX_TARGET" in names
       assert Mutare.Sandbox.Command.FailureWitness.env() in names
       assert Mutare.Sandbox.Command.TestNames.env() in names
       assert names == Enum.uniq(names)

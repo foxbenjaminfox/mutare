@@ -372,6 +372,8 @@ defmodule Mix.Tasks.Mutare do
 
   By default Mutare keeps the sandbox between runs (`--keep-sandbox`, on): it lives at a stable per-project temp dir and is re-materialised incrementally — only changed files are rewritten, so mix's compiler reuses the cached `_build` and a re-run after adding a test recompiles nothing. A file whose size, modification time and inode are as the last run left them is not even read again. Either sandbox leaves out what is not part of the project: build output, other git worktrees nested in it (an agent's under `.claude/worktrees`, say), and any directory carrying a `CACHEDIR.TAG` (a Rust `target/`, ExUnit's `tmp/`). That is the compile-once bet applied across runs, not just within one; the cost is one project copy plus its build sitting in the temp dir per project. `--sandbox <path>` chooses the location — handy for inspecting the generated metamutant, and on CI point it at a cached directory (cache `<path>/_build` and `<path>/deps`, keyed on `mix.lock`; tar-based caches preserve the mtimes the incremental compile relies on). `--no-keep-sandbox` opts out of that reuse: the sandbox is copied afresh, though build seeding may still reuse artifacts from the original project, and the runner removes it afterwards unless `--sandbox` supplied its path. It runs in a directory of its own and leaves the kept sandbox as it was, so it does not repair a kept sandbox that has gone bad — a build artifact corrupted by a crashed run, say, shows up as every mutant reporting a harness error. Delete that directory instead; the next run rebuilds it cold. The baseline, harness-error and dependency aborts name it when they suspect it.
 
+  A project whose Mix project file is not `mix.exs` is run with `MIX_EXS` set, as Mix itself is: `MIX_EXS=mix.ci.exs mix mutare`. Mutare reads the file relative to the target (an absolute path must lie inside it) and hands it to every `mix` it runs in the sandbox. Mix reads `MIX_EXS` only for the project it starts in, so an umbrella's apps keep their `mix.exs`, and an umbrella app cannot be the target with another file.
+
   ## Output formats
 
       mix mutare --report json:mutare.json
@@ -1090,8 +1092,9 @@ defmodule Mix.Tasks.Mutare do
   defp within?(ancestor, path), do: String.starts_with?(path, ancestor <> "/")
 
   # Resolve the target path + `--app`/`--workspace` into copy-root and
-  # mutate-scope. A bad `--app` (no matching umbrella app) raises `ArgumentError`,
-  # surfaced as a clean Mix failure like the other resolution errors.
+  # mutate-scope. A bad `--app` (no matching umbrella app) or `MIX_EXS` raises
+  # `ArgumentError`, surfaced as a clean Mix failure like the other resolution errors.
+  # `Project.resolve/2` reads `MIX_EXS`, as it does for a programmatic run.
   defp resolve_project(target, flags) do
     Project.resolve(target, apps: parse_apps(flags), workspace: flags[:workspace] || false)
   rescue

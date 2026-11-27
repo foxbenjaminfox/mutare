@@ -9201,7 +9201,7 @@ prepended unconditionally, so `!=` cannot be used to recover the outcome.
 
 `project_source/1` therefore returns `{source, hooked?}`, `override_files/3` collects the paths
 that reported `true`, and `prepare/4` threads that set to `app_build/6`. Both sides still start
-from `project_dirs/1` and rebuild the key with the same `Project.project_file/1`; what changed
+from `project_dirs/1` and rebuild the key with the same `Project.project_file/2`; what changed
 is that the stamp now follows an observed outcome instead of an intention.
 
 One gap remains, and nothing available before the compile closes it: `hooked?` reports the
@@ -16978,11 +16978,42 @@ what it evaluates is kept to exactly that. Mix must start where it finds no `mix
 `mix eval --no-mix-exs` only lets Mix run without one, and started where one exists, Mix
 loads it, and `eval` then reads the config, checks the deps and compiles. It must also
 find no `config/`: Mix's CLI runs `loadconfig` before any task, with or without a project,
-on `config/config.exs` relative to the working directory. The snippet then enters the
-target with `Mix.Project.in_project/4`, which evaluates `mix.exs` and nothing else, and
-raises when it finds none. The eval loads these files
+on `config/config.exs` relative to the working directory. The snippet then loads the
+root's project file as Mix's CLI does (`Code.compile_file/1` with undefined-module warnings
+off), which evaluates that file and nothing else, and raises when it finds none. Each
+umbrella child is entered with `Mix.Project.in_project/4`. The eval loads these files
 with `["test"]` in `System.argv/0` and the suite's scheduler count, since either can
 select the test directories.
+
+**`MIX_EXS` names the root's project file, and Mutare passes it on explicitly.** Mix reads
+`MIX_EXS` only for the project it starts in. `in_project/4`, umbrella children and deps are
+always `mix.exs`. The first version of this read entered the root with `in_project/4` too.
+Review found that a checkout whose only project file was `mix.ci.exs` still ran with a
+`.mutare.exs` `test_paths:` list (its sandbox `mix` runs inherited `MIX_EXS`), but aborted
+by default, because discovery looked for a `mix.exs`. Static umbrella detection and the sandbox's bootstrap wrap read `mix.exs` too,
+so fixing discovery alone would have left a `mix.ci.exs` umbrella read as a single app, and
+the prefix that initializes selection before any project code missing.
+`Mutare.Project.resolve/2` reads `MIX_EXS` once, unless its caller names the file, and turns
+it into `project_file`, relative to the root. A first version read it in the Mix task. Review
+found that a programmatic `Mutare.run/2`, which resolves the project itself, then read
+`mix.exs` whatever `MIX_EXS` said, where before it had let its sandbox runs inherit the
+variable. Every reader takes that field, and every sandbox `mix` receives it as `MIX_EXS`
+through the `:project_file` run option, or has `MIX_EXS` cleared, never inherited. A
+project that names no file has a `nil` field and the variable cleared: the field first
+defaulted to `mix.exs`, which set a variable a plain `mix test` leaves unset. Discovery's
+eval receives the variable too, since the project file may read it. It took the name as
+an argument at first, with the variable cleared; Mix's CLI reads it where the eval
+starts, but the name is relative and the scratch directory holds no such file. Taking
+it from `Mix.Project.project_file/0` was considered and rejected: that names the project
+`mix mutare` runs in, which `mix mutare <path>` makes a different one. A relative path is
+read from the target, since that is where every sandbox `mix` starts. An absolute one must
+lie inside the target, since the sandbox would otherwise load the original's file, whose
+`__DIR__` is the checkout. An umbrella app as the target is refused with another file: it
+runs from its umbrella root, and an umbrella's Mix reads every app's `mix.exs`.
+
+**Discovery reads the project under the target `MIX_TARGET` names, or the host's.** A
+project whose `def cli` chooses another for `mix test` or `mix compile` is refused, and the
+error names the variable: "A project that chooses its Mix target is asked to name it".
 
 The first version ran from an empty directory under the system temp dir. A version
 manager that picks Elixir by directory (asdf shims, mise in shim mode) resolves the global
@@ -17212,6 +17243,50 @@ sentinel lines could not carry. A failed eval, or a missing line, raises
 Mix disagreeing with `Mutare.Project`'s file-based reading of whether the target is an
 umbrella, since one of the two then misread it. A graph Mix could not build stays `:error`
 and only costs the narrowing, as before.
+
+### A project that chooses its Mix target is asked to name it (2026-12-10)
+
+Mix's CLI lets a project choose a target per task: `def cli`'s `:preferred_targets`, else
+its `:default_target`, or the deprecated `preferred_cli_target:` in `project/0`, unless
+`MIX_TARGET` is set. It chooses before `project/0` runs, through a `:state_loader` the CLI
+posts and `Mix.Project.push/3` reads. Discovery loads the project file with
+`Code.compile_file/1`, outside that CLI, so it reads `project/0` under the host target,
+or the one `MIX_TARGET` names.
+
+An earlier version of the test-path read followed the project's choice. It posted the
+CLI's state loader for `test` itself (`Mix.ProjectStack.post_config/1`), repeated the
+CLI's pop-and-push reload for `preferred_cli_target:`, reported the target `test` got
+when `compile` would get another, and pinned the one compile to it with `MIX_TARGET`. It
+was taken out, for what it cost against whom it served. Both calls are private to Mix
+(`Mix.ProjectStack` is `@moduledoc false`), and `Sandbox.CompilerOptions` had already
+gone out of its way to need none. Three gaps remained with it in place: a `project/0`
+that reads `MIX_TARGET` saw it set in the compile and unset in each `mix test`; a
+`test_paths:` list in `.mutare.exs` skips discovery, so nothing was pinned; and the
+app-build seed copies `_build/test`, while Mix builds another target in
+`_build/<target>_test`. Pinning `mix test` as well was tried and was wrong: the CLI sets a
+chosen target through `Mix.target/1` and leaves the variable unset, so a `test_paths:`
+that reads the variable ran another directory in the sandbox than discovery had read.
+The projects all this served are those that give `test` or `compile` another target than
+the host and run without `MIX_TARGET`.
+
+So discovery now only finds out. Once the project is loaded it reads `cli/0`, a public
+callback, and `preferred_cli_target:`, and works out the targets the CLI would give
+`test` and `compile`. If either is not the target the eval ran under, the read raises
+`Mutare.Project.TestPathsError`, and the message ends in the remedy:
+`MIX_TARGET=<test's target> mix mutare`. With the variable set Mix chooses nothing
+(`push_config/2` skips its choice), and `Invocation.environment/2` neither sets nor clears
+it, so discovery, the one compile, the graph read and every `mix test` inherit one target.
+That is the agreement the removed code approximated, stated by the user instead of
+derived. A `project/0` that reads the variable then sees it set where a plain `mix test`
+leaves it unset, in every run alike.
+
+Two things this costs. A project whose `:default_target` gives both tasks the same
+target is refused too, though its tasks agree, because discovery would read its
+`test_paths:` under the host. And a `test_paths:` list in `.mutare.exs` still skips discovery, so no `mix.exs` is
+evaluated before the sandbox and nothing checks: where `compile` and `test` differ, the
+one compile builds for one target and each `mix test` reads the project under the other.
+`mix_eval_test` holds the refusals, and `project_mix_target_env_test` a whole run under
+the remedy.
 
 ### An umbrella can name its test paths too (2026-12-10)
 

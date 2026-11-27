@@ -10,7 +10,7 @@ defmodule Mutare.Sandbox.Command.Invocation do
   (`t:run_opts/0`) — an optional wall-clock `:cap` (a mutation can turn a
   terminating loop infinite), the compile's own cap and compiler switches, the
   coverage probe's capture vars, the heap cap, the original project's root
-  (`project_root_env/0`), and the per-worker partition entry.
+  (`project_root_env/0`) and project file (`MIX_EXS`), and the per-worker partition entry.
 
   This module implements run invocation: the environment it
   runs under (`environment/2`, the one builder every sandbox `mix` goes through;
@@ -138,14 +138,19 @@ defmodule Mutare.Sandbox.Command.Invocation do
       (`emulator_flags_env/1`).
     * `:project_root` (a path, or `nil`) — the directory the sandbox is a copy of,
       expanded to an absolute path (`project_root_env/0`).
+    * `:project_file` (a path relative to the sandbox, or `nil`) — the root's Mix
+      project file (`Mutare.Project`'s `project_file`), as Mix's `MIX_EXS`.
     * `:partition` (`[{name, id}]` or `[]`) — the user-named partition entry
       (`Mutare.Runner.Partitions.entry/2`), appended last.
 
   Every option is optional. An absent `:cap`, `:compile_cap`, `:coverage`,
-  `:failure_witness`, `:test_names` or `:project_root` clears its variables explicitly
+  `:failure_witness`, `:test_names`, `:project_root` or `:project_file` clears its variables explicitly
   rather than emitting nothing, so a value inherited from Mutare's own environment cannot
-  enable a watcher, probe, witness or filter omitted from this invocation's options. The
-  remaining absent options emit nothing.
+  enable a watcher, probe, witness or filter omitted from this invocation's options, nor point Mix
+  at another project file. The remaining absent options emit nothing. `MIX_TARGET` is
+  never set or cleared: every sandbox `mix` inherits it, so the target the caller names
+  is the one discovery, the compile and each `mix test` get (`Mutare.Project.MixEval`'s
+  "Target").
   """
   @type run_opts :: [run_opt()]
 
@@ -160,6 +165,7 @@ defmodule Mutare.Sandbox.Command.Invocation do
           | {:max_heap_mb, pos_integer() | nil}
           | {:schedulers, pos_integer() | :all | nil}
           | {:project_root, Path.t() | nil}
+          | {:project_file, Path.t() | nil}
           | {:partition, [{String.t(), String.t()}]}
 
   @doc """
@@ -229,6 +235,7 @@ defmodule Mutare.Sandbox.Command.Invocation do
       test_names_env(opts[:test_names]) ++
       emulator_flags_env(opts) ++
       project_root_entry(opts[:project_root]) ++
+      project_file_entry(opts[:project_file]) ++
       Keyword.get(opts, :partition, [])
   end
 
@@ -268,6 +275,11 @@ defmodule Mutare.Sandbox.Command.Invocation do
   defp project_root_entry(nil), do: [{@project_root_env, nil}]
   defp project_root_entry(root) when is_binary(root), do: [{@project_root_env, Path.expand(root)}]
 
+  # Cleared when absent: `MIX_EXS` is Mix's own variable, read wherever a `mix` starts, so
+  # one inherited from Mutare's environment would otherwise choose the sandbox's project.
+  defp project_file_entry(nil), do: [{"MIX_EXS", nil}]
+  defp project_file_entry(file) when is_binary(file), do: [{"MIX_EXS", file}]
+
   # Every run option armed with a representative value: the environment this builds
   # names every variable Mutare can set, and nothing else.
   @every_option [
@@ -279,7 +291,8 @@ defmodule Mutare.Sandbox.Command.Invocation do
     test_names: "mutare_test_names",
     max_heap_mb: 1,
     schedulers: 1,
-    project_root: "."
+    project_root: ".",
+    project_file: "mix.exs"
   ]
 
   @doc """

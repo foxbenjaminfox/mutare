@@ -15,8 +15,22 @@ defmodule Mutare.Project.MixEval do
   The scratch directory has neither a `mix.exs` nor a `config/`. The snippet starts
   the owner-death watcher and the compile's wall-clock watcher (armed by the
   `:compile_cap` run option; the sandbox hosts both in its config, which this eval never
-  loads), then enters the target with `Mix.Project.in_project/4`, which evaluates its
-  `mix.exs` files without loading config, compiling, or checking deps.
+  loads), then loads the root's project file (`Mutare.Project`'s `project_file`, which
+  `MIX_EXS` may name) as Mix's CLI would for `mix test`, and each umbrella child's
+  `mix.exs` with `Mix.Project.in_project/4`. Neither loads config, compiles, or checks deps.
+
+  ## Target
+
+  Mix's CLI lets the root's `def cli` choose a target per task (`:default_target`, or
+  `:preferred_targets`; the deprecated `:preferred_cli_target` in `project/0` does the
+  same), unless `MIX_TARGET` is set. It does so through a hook private to Mix, before it
+  evaluates `project/0`. The snippet loads the project outside that CLI, so it reads the
+  project under the target `MIX_TARGET` names, or the host's. When the project's own
+  choice for `mix test` or `mix compile` is another one, the read raises
+  `Mutare.Project.TestPathsError` and names the remedy: `MIX_TARGET=<target> mix mutare`.
+  With the variable set, Mix gives that target to every task, so discovery, the one
+  compile and each `mix test` agree. NOTES "A project that chooses its Mix target is
+  asked to name it".
 
   An app's test paths are its `test_paths:`, or Mix's own default when it sets none
   (`["test"]` when that directory exists, otherwise none). Each is reported relative
@@ -29,7 +43,8 @@ defmodule Mutare.Project.MixEval do
   ## Dependency graph
 
   When an umbrella has broad mutant runs, `read_graph/3` evaluates its declared graph
-  in the compiled sandbox, where Mix loads the suite's configuration. It merges
+  in the compiled sandbox. The eval starts in scratch with the same watchers and project
+  loader as discovery, then loads the sandbox configuration and compiled code. It merges
   `Mix.Project.deps_tree/0` with the sibling applications each child's `application/0` names, so a
   `runtime: false` sibling and one named only through `:extra_applications` or explicit
   `:applications` all count as dependencies, while an `only:` that excludes the test env
@@ -40,7 +55,9 @@ defmodule Mutare.Project.MixEval do
   ## Output contract
 
   Each eval prints one `mutare-mix-facts <base64>` line: the external term format of
-  `{:single, paths}` or `{:umbrella, [{dir, paths}]}` for test paths, or
+  `{{:single, paths}, targets}` or `{{:umbrella, [{dir, paths}]}, targets}` for test paths
+  (`targets` is `nil`, or `{test, compile}` naming the targets the project chooses for the
+  two tasks when either differs from the one the eval ran under), or
   `{:ok, [{app, [dep]}]}` for the graph, with every app name and path a string.
   `binary_to_term/2` decodes it with `:safe`, and app names are matched as strings
   against the *known* app list (never `String.to_atom/1` on subprocess output).
@@ -58,69 +75,111 @@ defmodule Mutare.Project.MixEval do
 
   @sentinel "mutare-mix-facts "
 
-  @paths_snippet """
+  @load_project """
   #{Macro.to_string(Invocation.owner_watch_ast())}
   #{Macro.to_string(Invocation.compile_watcher_ast())}
   [root] = System.argv()
+  project_file = System.get_env("MIX_EXS") || "mix.exs"
   System.argv(["test"])
 
-  # Mix maps child cache keys to filesystem paths, which cannot contain NUL.
-  Mix.Project.in_project(:"mutare\\0root", root, fn module ->
-    if module == nil, do: Mix.raise("no mix.exs in " <> root)
-    top = File.cwd!()
+  # The root is loaded as Mix's CLI loads the project it starts in, from the file `MIX_EXS`
+  # names there: `Mix.Project.in_project/4` reads only `mix.exs`.
+  File.cd!(root)
 
-    # The directory the OS reaches at `path`, or nil where there is none.
-    physical = fn path ->
-      try do
-        File.cd!(path, &File.cwd!/0)
-      rescue
-        File.Error -> nil
+  if not File.regular?(project_file),
+    do: Mix.raise("no " <> project_file <> " in " <> root)
+
+  no_warn_undefined = Code.get_compiler_option(:no_warn_undefined)
+  Code.put_compiler_option(:no_warn_undefined, :all)
+  Code.compile_file(project_file)
+  Code.put_compiler_option(:no_warn_undefined, no_warn_undefined)
+
+  module = Mix.Project.get()
+
+  if module == nil,
+    do: Mix.raise("no Mix project in " <> Path.join(root, project_file))
+  """
+
+  @paths_snippet """
+  #{@load_project}
+  # The targets Mix's CLI would give `mix test` and `mix compile`, when `MIX_TARGET` does
+  # not choose for every task and either is another target than this eval ran under.
+  targets =
+    unless System.get_env("MIX_TARGET") do
+      cli? = function_exported?(module, :cli, 0)
+      cli = if cli?, do: module.cli(), else: []
+
+      preferred =
+        cli[:preferred_targets] ||
+          if(cli?, do: [], else: Mix.Project.config()[:preferred_cli_target] || [])
+
+      default = cli[:default_target] || :host
+      chosen = {preferred[:test] || default, preferred[:compile] || default}
+
+      if chosen != {Mix.target(), Mix.target()} do
+        {test, compile} = chosen
+        {Atom.to_string(test), Atom.to_string(compile)}
       end
     end
 
-    test_paths = fn ->
-      paths =
-        Mix.Project.config()[:test_paths] ||
-          if File.dir?("test"), do: ["test"], else: []
+  top = File.cwd!()
 
-      Enum.map(paths, fn path ->
-        folded = Path.expand(path)
-        reached = physical.(path)
+  # The directory the OS reaches at `path`, or nil where there is none.
+  physical = fn path ->
+    try do
+      File.cd!(path, &File.cwd!/0)
+    rescue
+      File.Error -> nil
+    end
+  end
 
-        if reached != nil and reached != physical.(folded) do
-          Mix.raise(
-            "the test path " <> inspect(path) <> " climbs out of a symlink with `..`: " <>
-              "Mix lists its tests in " <> reached <> " but loads them from " <> folded <>
-              ", so Mutare cannot tell which tests ran. Spell the path without a `..` " <>
-              "after a symlink."
-          )
+  test_paths = fn ->
+    paths =
+      Mix.Project.config()[:test_paths] ||
+        if File.dir?("test"), do: ["test"], else: []
+
+    Enum.map(paths, fn path ->
+      folded = Path.expand(path)
+      reached = physical.(path)
+
+      if reached != nil and reached != physical.(folded) do
+        Mix.raise(
+          "the test path " <> inspect(path) <> " climbs out of a symlink with `..`: " <>
+            "Mix lists its tests in " <> reached <> " but loads them from " <> folded <>
+            ", so Mutare cannot tell which tests ran. Spell the path without a `..` " <>
+            "after a symlink."
+        )
+      end
+
+      Path.relative_to(folded, top)
+    end)
+  end
+
+  facts =
+    if Mix.Project.umbrella?() do
+      apps =
+        for {app, path} <- Mix.Project.apps_paths() do
+          Mix.Project.in_project(app, path, fn _ ->
+            {Path.relative_to(File.cwd!(), top), test_paths.()}
+          end)
         end
 
-        Path.relative_to(folded, top)
-      end)
+      {:umbrella, apps}
+    else
+      {:single, test_paths.()}
     end
 
-    facts =
-      if Mix.Project.umbrella?() do
-        apps =
-          for {app, path} <- Mix.Project.apps_paths() do
-            Mix.Project.in_project(app, path, fn _ ->
-              {Path.relative_to(File.cwd!(), top), test_paths.()}
-            end)
-          end
-
-        {:umbrella, apps}
-      else
-        {:single, test_paths.()}
-      end
-
-    # On a line of its own, whatever the target's mix.exs left unterminated.
-    IO.puts("\n#{@sentinel}" <> Base.encode64(:erlang.term_to_binary(facts)))
-  end)
+  # On a line of its own, whatever the target's mix.exs left unterminated.
+  IO.puts("\n#{@sentinel}" <> Base.encode64(:erlang.term_to_binary({facts, targets})))
   """
 
   @graph_snippet """
-  #{Macro.to_string(Invocation.owner_watch_ast())}
+  #{@load_project}
+  Mix.Task.run("loadconfig")
+  Mix.Task.run("app.config", ~w(
+    --no-app-loading --no-compile --no-deps-check --no-archives-check --no-elixir-version-check
+  ))
+
   paths = Mix.Project.apps_paths()
 
   name = fn
@@ -153,15 +212,6 @@ defmodule Mutare.Project.MixEval do
   IO.puts("\n#{@sentinel}" <> Base.encode64(:erlang.term_to_binary({:ok, edges})))
   """
 
-  @graph_args [
-    "eval",
-    "--no-compile",
-    "--no-deps-check",
-    "--no-archives-check",
-    "--no-elixir-version-check",
-    @graph_snippet
-  ]
-
   @doc """
   Read `project`'s test paths with one `mix eval` against `project.copy_root`.
 
@@ -169,24 +219,32 @@ defmodule Mutare.Project.MixEval do
   an app's test path leaves the project.
   """
   @spec read(Project.t(), Invocation.run_opts()) :: TestLayout.t()
-  def read(%Project{copy_root: root} = project, opts \\ []) do
+  def read(%Project{copy_root: root, project_file: project_file} = project, opts \\ []) do
     root = Path.expand(root)
 
-    with_scratch_dir(root, fn scratch ->
-      {output, status} =
-        Invocation.mix(
-          scratch,
-          ["eval", "--no-mix-exs", @paths_snippet, root],
-          Selector.baseline(),
-          Keyword.put(opts, :project_root, root)
-        )
+    {output, status} =
+      eval(root, project_file, @paths_snippet, Keyword.put(opts, :project_root, root))
 
-      if Exit.success?(status), do: decode(output, project), else: fail!(project, status, output)
+    if Exit.success?(status), do: decode(output, project), else: fail!(project, status, output)
+  end
+
+  # `MIX_EXS` reaches the eval as it reaches every sandbox `mix`, so the target's `mix.exs`
+  # reads it as `mix test` will show it. Mix's CLI reads it too, where the eval starts: the
+  # project file is relative (`Mutare.Project`'s `project_file`) and the scratch directory
+  # is empty, so the CLI finds no file there and loads no project.
+  defp eval(root, project_file, snippet, opts) do
+    with_scratch_dir(root, fn scratch ->
+      Invocation.mix(
+        scratch,
+        ["eval", "--no-mix-exs", snippet, root],
+        Selector.baseline(),
+        Keyword.put(opts, :project_file, project_file)
+      )
     end)
   end
 
   # Mix must start where it finds neither a `mix.exs` nor a `config/`, so the snippet's
-  # `in_project` is the only project loaded, and inside the project, so a version manager
+  # load is the only project, and inside the project, so a version manager
   # picks the project's Elixir. A read-only checkout can still be evaluated from system temp.
   defp with_scratch_dir(root, fun) do
     build = Path.join(root, "_build")
@@ -222,12 +280,16 @@ defmodule Mutare.Project.MixEval do
   `:error` if Mix fails or omits an app.
   """
   @spec read_graph(Project.t(), Path.t(), Invocation.run_opts()) :: {:ok, forward()} | :error
-  def read_graph(%Project{umbrella?: true, apps: apps, copy_root: root}, sandbox, opts) do
-    {output, status} =
-      Invocation.mix(
+  def read_graph(
+        %Project{umbrella?: true, apps: apps, copy_root: root, project_file: project_file},
         sandbox,
-        @graph_args,
-        Selector.baseline(),
+        opts
+      ) do
+    {output, status} =
+      eval(
+        Path.expand(sandbox),
+        project_file,
+        @graph_snippet,
         Keyword.put(opts, :project_root, root)
       )
 
@@ -248,9 +310,29 @@ defmodule Mutare.Project.MixEval do
   @spec decode(String.t(), Project.t()) :: TestLayout.t()
   def decode(output, %Project{} = project) do
     case facts(output) do
-      nil -> fail!(project, 0, output)
-      payload -> layout(payload, project)
+      {payload, nil} ->
+        layout(payload, project)
+
+      {_payload, {test, compile}} when is_binary(test) and is_binary(compile) ->
+        chosen_target!(project.copy_root, test, compile)
+
+      _missing ->
+        fail!(project, 0, output)
     end
+  end
+
+  @spec chosen_target!(Path.t(), String.t(), String.t()) :: no_return()
+  defp chosen_target!(root, test, compile) do
+    chooses =
+      if test == compile,
+        do: "gives `mix test` and `mix compile` the Mix target #{test}",
+        else: "gives `mix test` the Mix target #{test} and `mix compile` the target #{compile}"
+
+    raise Mutare.Project.TestPathsError,
+          "the project at #{inspect(root)} #{chooses} (`def cli`, or `preferred_cli_target:`). " <>
+            "Mutare compiles once for every `mix test` and reads the project outside Mix's " <>
+            "CLI, so it cannot follow a target chosen per task. Name the target for all of " <>
+            "them: MIX_TARGET=#{test} mix mutare"
   end
 
   defp facts(output) do

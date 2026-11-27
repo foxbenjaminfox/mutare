@@ -10,7 +10,8 @@ if System.get_env("MUTARE_ACTIVE_MUTANT"),
 # balanced by measured wall time. Run serially they left the machine idle (a full run averaged
 # one core), and run freely they would start dozens of `mix` processes at once. The ones whose
 # verdicts hang on wall-clock timing (`timeout_test`, `heap_cap_test`, `compile_timeout_test`)
-# and `mix_task_test` (the global `:stderr` device and `Mix.shell`) stay `async: false`.
+# and `mix_task_test` (the global `:stderr` device and `Mix.shell`) stay `async: false`, as does
+# `project_mix_target_env_test` (the VM-wide `MIX_TARGET`).
 
 # Skip the compiler's "redefining module" check. For every `defmodule` it runs
 # `:code.ensure_loaded/1`, which for a fresh name searches the whole code path on disk inside

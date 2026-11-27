@@ -13,8 +13,8 @@ defmodule Mutare.Project.MixEvalTest do
     apps: for(a <- @names, do: %{app: a, dir: "apps/#{a}"})
   }
 
-  defp line(payload),
-    do: "mutare-mix-facts " <> Base.encode64(:erlang.term_to_binary(payload))
+  defp line(layout, targets \\ nil),
+    do: "mutare-mix-facts " <> Base.encode64(:erlang.term_to_binary({layout, targets}))
 
   describe "decode/2 — the `mix eval` output contract" do
     test "a single app's test paths, keyed by its directory, beside what the target printed" do
@@ -38,6 +38,22 @@ defmodule Mutare.Project.MixEvalTest do
                  "apps/solo" => []
                }
              }
+    end
+
+    test "a project that chooses its own target is asked to name it" do
+      error =
+        assert_raise TestPathsError, fn ->
+          MixEval.decode(line({:single, ["test"]}, {"board", "device"}), %Project{})
+        end
+
+      assert Exception.message(error) =~
+               "gives `mix test` the Mix target board and `mix compile` the target device"
+
+      assert Exception.message(error) =~ "MIX_TARGET=board mix mutare"
+
+      assert_raise TestPathsError, ~r/`mix test` and `mix compile` the Mix target board/, fn ->
+        MixEval.decode(line({:single, ["test"]}, {"board", "board"}), %Project{})
+      end
     end
 
     test "a test path that leaves the project is refused" do
@@ -166,6 +182,94 @@ defmodule Mutare.Project.MixEvalTest do
              }
 
       assert File.ls!(root) |> Enum.sort() == before
+    end
+
+    test "reads the root through the project file MIX_EXS names" do
+      %{project: root} = Mutare.Test.Project.build(:mix_eval_project_file, %{})
+      File.rename!(Path.join(root, "mix.exs"), Path.join(root, "mix.ci.exs"))
+
+      assert MixEval.read(Project.resolve(root, project_file: "mix.ci.exs")) == %TestLayout{
+               paths: %{"." => ["test"]}
+             }
+
+      error = assert_raise TestPathsError, fn -> MixEval.read(Project.resolve(root)) end
+      assert Exception.message(error) =~ "no mix.exs in"
+    end
+
+    # The sandbox hosts the compile cap's watcher in `config/config.exs`, which a project
+    # with another `config_path` never loads. A plain project stands in for that sandbox
+    # here: nothing in it hosts the watcher, so only the eval's own can end the read.
+    test "the graph read arms the compile cap itself, whatever config the project loads" do
+      %{umbrella: root} = Mutare.Test.Umbrella.build(:graph_timeout, %{core: %{files: %{}}})
+      File.mkdir_p!(Path.join(root, "conf"))
+      File.write!(Path.join(root, "conf/custom.exs"), "import Config\n")
+
+      File.write!(Path.join(root, "mix.exs"), """
+      defmodule GraphTimeout.MixProject do
+        use Mix.Project
+        def project, do: [apps_path: "apps", config_path: "conf/custom.exs"]
+      end
+      """)
+
+      child = Path.join(root, "apps/core/mix.exs")
+
+      File.write!(
+        child,
+        String.replace(
+          File.read!(child),
+          "def application, do: []",
+          "def application do\n Process.sleep(5_000)\n []\n end"
+        )
+      )
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert :error = MixEval.read_graph(Project.resolve(root), root, compile_cap: 1_000)
+             end) =~ "exited with status #{Mutare.Sandbox.Command.Exit.timeout()}"
+    end
+
+    # Mix's CLI has `def cli` (or the deprecated `preferred_cli_target:`) choose a target
+    # per task through a hook private to Mix. Discovery loads the project outside that CLI,
+    # so it refuses a project whose choice for `test` or `compile` it did not read under,
+    # and names the variable that chooses for every task.
+    test "a project whose test or compile target is not the one read is asked to name it" do
+      for {cli, project, remedy} <- [
+            {[default_target: :device, preferred_targets: [test: :board]], [], "board"},
+            {[default_target: :board], [], "board"},
+            {[preferred_targets: [compile: :device]], [], "host"},
+            {nil, [preferred_cli_target: [test: :board]], "board"}
+          ] do
+        %{project: root} =
+          Mutare.Test.Project.build(:mix_eval_chosen_target, %{
+            "mix.exs" => """
+            defmodule ChosenTarget.MixProject do
+              use Mix.Project
+              #{if cli, do: "def cli, do: #{inspect(cli)}"}
+              def project,
+                do: [app: :mix_eval_chosen_target, version: "0.1.0"] ++ #{inspect(project)}
+            end
+            """
+          })
+
+        error = assert_raise TestPathsError, fn -> MixEval.read(Project.resolve(root)) end
+        assert Exception.message(error) =~ "MIX_TARGET=#{remedy} mix mutare"
+      end
+    end
+
+    test "a def cli that leaves test and compile on the target read changes nothing" do
+      for cli <- [[preferred_envs: [check: :test]], [preferred_targets: [firmware: :device]]] do
+        %{project: root} =
+          Mutare.Test.Project.build(:mix_eval_other_target, %{
+            "mix.exs" => """
+            defmodule OtherTarget.MixProject do
+              use Mix.Project
+              def cli, do: #{inspect(cli)}
+              def project, do: [app: :mix_eval_other_target, version: "0.1.0"]
+            end
+            """
+          })
+
+        assert MixEval.read(Project.resolve(root)) == %TestLayout{paths: %{"." => ["test"]}}
+      end
     end
 
     test "a root with no mix.exs raises" do

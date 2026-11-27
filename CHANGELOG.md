@@ -87,6 +87,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `app_scoped?` umbrella could not narrow. The live display marks those `whole suite`.
   - `Mutare.Coverage.t` has three new required fields: `test_files`, `suites` and
     `unnarrowable`.
+  - `project_file/1` is now `Mutare.Project.project_file/2`, taking the project first.
+- Mutare reads `MIX_EXS` itself, for the project it is pointed at, and hands it to every
+  `mix` it runs in the sandbox; those runs inherited it before, while Mutare's own reading
+  of the project used `mix.exs` whatever it said: under `MIX_EXS=mix.ci.exs mix mutare`, an
+  umbrella with no `mix.exs` was taken for a single app, and the selection bootstrap was
+  left out of the project file. A relative path is read from the target, an absolute one
+  must lie inside it, and an umbrella app cannot be the target with another file, since its
+  umbrella's Mix reads every app's `mix.exs`. `Mutare.Project.resolve/2` takes
+  `:project_file` to name the file without the variable.
+- A project that chooses a Mix target for `mix test` or `mix compile` (`def cli`'s
+  `:default_target` or `:preferred_targets`, or the deprecated `:preferred_cli_target`)
+  must name it: without `MIX_TARGET`, the run stops before the sandbox is built and
+  prints the command to use, `MIX_TARGET=<target> mix mutare`. Mutare reads the project
+  outside Mix's CLI and compiles once for every `mix test`, so it cannot follow a target
+  chosen per task. With the variable set, every `mix` it runs gets that target.
 - Logging calls are skipped by default: `Logger`'s level macros (`debug` … `emergency`, and
   the deprecated `warn`), `Logger.log`, `Logger.bare_log`, and `:logger`'s level functions
   and `log`. Nothing inside one is mutated; a skipped call in tail position still gets the

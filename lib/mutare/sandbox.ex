@@ -234,7 +234,7 @@ defmodule Mutare.Sandbox do
     Mirror.sync(
       root,
       sandbox,
-      overrides,
+      place_project_wrapper(overrides, root, project),
       [exclude: @excluded, managed: [Ownership.marker_name()]] ++
         if(options.keep_sandbox, do: [manifest: @manifest], else: [])
     )
@@ -569,9 +569,11 @@ defmodule Mutare.Sandbox do
     #
     # Mark escaping project-evaluation failures, including when inference declines.
     # Wrap in place; only the handful of mix.exs entries need rewriting.
+    root_project = Project.project_file(project, ".")
+
     overrides
     |> Map.keys()
-    |> Enum.filter(&(Path.basename(&1) == "mix.exs"))
+    |> Enum.filter(&(&1 == root_project or Path.basename(&1) == "mix.exs"))
     |> Enum.reduce({overrides, MapSet.new(), []}, fn rel, {acc, wrapped, declined} ->
       {content, origin} = Map.fetch!(acc, rel)
 
@@ -586,6 +588,26 @@ defmodule Mutare.Sandbox do
       end
     end)
   end
+
+  # Mix and the seed refer to the project file as spelled in MIX_EXS. Only the
+  # mirror needs the resolved parent: an override at the link would replace it.
+  # Keep the leaf as written, so a symlink at the file itself gets a private wrapper.
+  defp place_project_wrapper(overrides, root, %Project{project_file: file})
+       when is_binary(file) do
+    parent = Path.dirname(file)
+
+    with {:ok, wrapper} <- Map.fetch(overrides, file),
+         {:ok, resolved} <- Path.safe_relative(parent, root),
+         destination = Path.join(resolved, Path.basename(file)),
+         true <- destination != file,
+         false <- Mirror.excluded_path?(root, parent, @excluded) do
+      overrides |> Map.delete(file) |> Map.put(destination, wrapper)
+    else
+      _ -> overrides
+    end
+  end
+
+  defp place_project_wrapper(overrides, _root, _project), do: overrides
 
   # Log (opt-in debug) each declined wrap, as `Seed` does for its own fallback, and hand them
   # back in path order so the runner's narration is stable from run to run.
@@ -605,7 +627,7 @@ defmodule Mutare.Sandbox do
   # cannot infer the wrapped set from `Project.project_dirs/1`.
   defp project_files(root, project) do
     for dir <- Project.project_dirs(project),
-        rel = Project.project_file(dir),
+        rel = Project.project_file(project, dir),
         {:ok, source} <- [File.read(Path.join(root, rel))],
         into: %{},
         do: {rel, {source, source}}

@@ -387,11 +387,14 @@ defmodule Mutare.Runner do
       # too-small cap fails the baseline loudly instead of minting false kills mid-run. (The
       # one metamutant compile is deliberately *not* capped — see
       # `Invocation.emulator_flags_env/1`.) Every run, like the compile, names the
-      # directory the sandbox copies (`Invocation.project_root_env/0`).
+      # directory the sandbox copies (`Invocation.project_root_env/0`) and the project file
+      # Mix loads there (`Project`'s `project_file`). `MIX_TARGET` is inherited by all of
+      # them, as it was by discovery (`MixEval`'s "Target").
       fixed_opts = [
         partition: Partitions.entry(options.partition_env, 1),
         max_heap_mb: options.max_heap_mb,
-        project_root: context.project.copy_root
+        project_root: context.project.copy_root,
+        project_file: context.project.project_file
       ]
 
       # Both also take the mutants' `:schedulers` trim. The baseline then checks the suite is
@@ -466,6 +469,7 @@ defmodule Mutare.Runner do
           options: options,
           sandbox: sandbox,
           project_root: context.project.copy_root,
+          project_file: context.project.project_file,
           test_paths: layout.paths,
           selection: selection,
           cap: cap,

@@ -557,18 +557,18 @@ defmodule Mutare.Sandbox.Seed do
   # `wrapped` holds the mix.exs paths the rewrite actually hooked, not the ones it was offered
   # — `Project.project_dirs/1` is the list both sides *try*, and three paths decline it
   # (see `CompilerOptions.project_source/1`). Each app's key is rebuilt with the same
-  # `Project.project_file/1` that produced them. The clauses mirror `expected_by_app/4` — an
+  # `Project.project_file/2` that produced them. The clauses mirror `expected_by_app/4` — an
   # umbrella attributes by its declared apps, a lone seedable app is the root project, and any
   # other shape never reaches here (that arm returns `nil`).
-  defp wrapped_apps(%Project{umbrella?: true, apps: apps}, _to_seed, wrapped) do
+  defp wrapped_apps(%Project{umbrella?: true, apps: apps} = project, _to_seed, wrapped) do
     for %{app: app, dir: dir} <- apps,
-        MapSet.member?(wrapped, Project.project_file(dir)),
+        MapSet.member?(wrapped, Project.project_file(project, dir)),
         into: MapSet.new(),
         do: to_string(app)
   end
 
-  defp wrapped_apps(_project, [{app, _src, _dst}], wrapped) do
-    if MapSet.member?(wrapped, Project.project_file(".")),
+  defp wrapped_apps(project, [{app, _src, _dst}], wrapped) do
+    if MapSet.member?(wrapped, Project.project_file(project, ".")),
       do: MapSet.new([app]),
       else: MapSet.new()
   end
