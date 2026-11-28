@@ -34,7 +34,7 @@ defmodule Mutare.Sandbox.CompilerOptions do
   pathological on metamutant-shaped code: measured on phoenix_live_view
   (~23k sites), inference + verification take a 14 s compile past 80 *minutes*;
   with both off it is 14 s again. See NOTES "Type inference and verification
-  on the metamutant compile".
+  off for the metamutant compile".
 
   A per-mutant `mix test` never recompiles the lib (sources unchanged), so the
   env and args carry nothing there. The project option remains the same on later

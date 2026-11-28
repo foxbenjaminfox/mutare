@@ -334,6 +334,49 @@ defmodule Mutare.CoverageRunnerTest do
       end
     end
 
+    test "a name that matches nothing is no verdict, even when an alias replaces the formatters" do
+      # The test's name differs from one run to the next (it is taken from the OS process and
+      # the wall clock: a VM-local counter can repeat between two BEAMs started alike), so the
+      # name the probe recorded matches nothing in the mutant's run. The alias's `--formatter`
+      # replaces the witness's formatter, and its after-suite callback alone can say that no
+      # test ran: no verdict, never a survivor.
+      for alias_args <- ["", " --formatter ExUnit.CLIFormatter"] do
+        app = if alias_args == "", do: :tests_stale_name, else: :tests_stale_name_formatter
+
+        %{project: project, sandbox: sandbox} =
+          Project.build(app, %{
+            "mix.exs" => """
+            defmodule #{Macro.camelize(to_string(app))}.MixProject do
+              use Mix.Project
+              def project do
+                [app: #{inspect(app)}, version: "0.1.0",
+                 aliases: [test: ["test#{alias_args}"]]]
+              end
+            end
+            """,
+            "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+            "test/calc_test.exs" => ~S"""
+            defmodule CalcTest do
+              use ExUnit.Case
+              test "covers add #{System.pid()}-#{System.os_time()}",
+                do: assert(Calc.add(2, 3) == 5)
+            end
+            """
+          })
+
+        assert {:ok, run} =
+                 Mutare.run(project,
+                   sandbox: sandbox,
+                   mutators: [Mutare.Mutators.Arithmetic],
+                   test_selection: :tests,
+                   max_harness_error_rate: nil
+                 )
+
+        # A clean exit: nothing broke, and no test ran.
+        assert [%Result{status: :harness_error, exit_status: 0}] = run.results, alias_args
+      end
+    end
+
     test "--per-file (:coverage) opts out, running the whole covering file" do
       %{project: project, sandbox: sandbox} = two_test_project(:tests_optout)
 

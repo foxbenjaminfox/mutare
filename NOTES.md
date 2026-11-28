@@ -5216,7 +5216,18 @@ It does not replace the exit-code contract, which is what the report originally 
   SIGKILL can interrupt a write after truncation. Only complete markers refine the exit code.
 - **It is appended after the user's helper**, to the formatters that helper configured. `mix
   test --formatter` would replace that list (`Mix.Tasks.Test.formatter_opts/1`), and Mix
-  re-applies only the options it was given after the helper, so an appended entry survives.
+  re-applies only the options it was given after the helper, so an appended entry survives
+  any run Mutare's own arguments shape.
+- **Whether a test ran does not rest on the formatter.** A project's `test` alias may pass
+  `--formatter` itself, and then the witness's formatter is gone: a named selection that
+  matched nothing exited `0` with no witness file, and survived. So the bootstrap also
+  registers an `ExUnit.after_suite/1` callback, which writes the same marks from the suite's
+  statistics once the formatters have stopped, and which no option displaces. Such a run
+  still has no witness to a failure before a crash; nothing after the crash runs to give one.
+  (The first fix passed the names as `--only` instead, so that Mix would fail the run and
+  `Command.outcome/3` could read its message. In an umbrella Mix only prints that message,
+  per app, and exits as it otherwise would: the survivor stayed, and the message from one
+  app could mask a kill in the next.)
 
 The end-to-end test crashes the run from a fixture formatter's `terminate/2`, which raises
 inside `EventManager.stop/1` every time, rather than relying on the CLI formatter: that is

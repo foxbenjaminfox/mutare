@@ -15,11 +15,13 @@ defmodule Mutare.MixProject do
   # referenced from a visible moduledoc (the warning tells you which). Also covers the
   # rare case of a *stdlib* module that's hidden the same way, with no doc page of its own:
   # `Module.ParallelChecker` (internal to the Elixir compiler, named in
-  # `Mutare.Sandbox.CompilerOptions`) and `ExUnit.RunnerStats` (named in
-  # `Mutare.Sandbox.Command.FailureWitness`).
+  # `Mutare.Sandbox.CompilerOptions`), `ExUnit.RunnerStats` (named in
+  # `Mutare.Sandbox.Command.FailureWitness`) and `Mix.CLI` (named in
+  # `Mutare.Sandbox.Command.TestNames`).
   @hidden_internal_modules ~w(
     Module.ParallelChecker
     ExUnit.RunnerStats
+    Mix.CLI
     Mutare.Transform.Resolve
     Mutare.Transform.Uses
     Mutare.Transform.Behaviours

@@ -256,8 +256,8 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   `Mutare.Selector`; the timeout and owner-death env vars + watchers in
   `Mutare.Sandbox.Command.Invocation` and their exit codes in `Mutare.Sandbox.Command.Exit`; the
   coverage contract (`MUTARE_COVERAGE`, immutable probe mode, recording readiness, the ETS tables, `:mutare_cov`, the dump
-  file) in `Mutare.Coverage.Recorder`. The failure witness (`MUTARE_FAILURE_WITNESS`, the formatter the
-  test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/3` reads
+  file) in `Mutare.Coverage.Recorder`. The failure witness (`MUTARE_FAILURE_WITNESS`, the formatter and
+  after-suite callback the test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/3` reads
   it to refine a harness error into a kill — NOTES "A test that failed before the run
   crashed is a kill" — and a clean exit in which no test ran into `:no_test_ran`. A `:tests` selection's names reach the run the same way, as a file
   (`MUTARE_TEST_NAMES`) the Mix launcher reads inside the VM, in `Mutare.Sandbox.Command.TestNames`. `Mutare.Transform` emits the selectors/coverage into the

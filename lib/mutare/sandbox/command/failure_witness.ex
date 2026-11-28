@@ -25,6 +25,13 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   through the `:failure_witness` run option of `Mutare.Sandbox.Command.Invocation`, and reads
   it back with `take/1`.
 
+  The bootstrap also registers an `ExUnit.after_suite/1` callback, which writes the same marks
+  from the suite's own statistics. ExUnit calls it once the formatters have stopped, so it adds
+  nothing to what the formatter wrote. It is there for a run that has no such formatter:
+  `mix test --formatter` replaces the list the helper configured, and a project's `test` alias
+  may pass it. That run has no witness to a failure before a crash, but the callback, which no
+  option displaces, still says whether a test ran.
+
   ## What the evidence proves
 
   Formatters receive events as casts, so the witness races whatever ends the run abnormally:
@@ -35,14 +42,13 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   harness-error bucket into a kill.
 
   A run that exits `0` did not end abnormally: ExUnit stops each formatter, synchronously,
-  after it has handled every event of the suite, before `mix test` returns. So after exit
-  `0` the file is complete, and one still holding `none` proves that no test ran — every
-  selected test was excluded, or none matched. Such a run reached no verdict
-  (`:no_test_ran`): a mutant survives only tests that ran. A missing file proves nothing
-  even then: the formatter never started (a run with no test bootstrap).
+  after it has handled every event of the suite, and then calls the after-suite callback,
+  before `mix test` returns. So after exit `0` the file is complete, and one still holding
+  `none` proves that no test ran — every selected test was excluded, or none matched. Such a
+  run reached no verdict (`:no_test_ran`): a mutant survives only tests that ran. A missing
+  file proves nothing even then: no suite ran at all (a run with no test bootstrap).
 
-  The snippet appends to the formatters the user's helper configured (`mix test` touches
-  that list only under `--formatter`, which Mutare never passes), and is inert unless
+  The snippet appends to the formatters the user's helper configured, and is inert unless
   `env/0` is set, so a manual `mix test` in a kept sandbox is unaffected.
   """
 
@@ -53,7 +59,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
 
   @typedoc """
   What a run's witness file says: `:test_failed` when a test failed, `:test_ran` when one
-  passed and none failed, `:no_test` when the formatter started and saw no test finish, and
+  passed and none failed, `:no_test` when a suite started and no test finished in it, and
   `:none` when there is no complete marker — no evidence either way (see the moduledoc).
   """
   @type t :: :test_failed | :test_ran | :no_test | :none
@@ -93,7 +99,8 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
 
   @doc """
   The dependency-free snippet that defines the witness formatter (once per VM: an umbrella
-  evaluates every app's helper in one) and appends it to ExUnit's formatters.
+  evaluates every app's helper in one), appends it to ExUnit's formatters, and registers its
+  after-suite callback.
   """
   @spec install_ast() :: Macro.t()
   def install_ast do
@@ -121,7 +128,31 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
               # it, and start from what it holds — a later suite's pass must not replace
               # an earlier suite's failure.
               @impl true
-              def init(_opts) do
+              def init(_opts), do: {:ok, start()}
+
+              # What the suite's statistics say, for a run whose formatters were replaced
+              # after the helper (`mix test --formatter`): ExUnit calls this once they have
+              # stopped, whatever they were. In a run this formatter witnessed, the file
+              # already says as much. An umbrella's later helper registers it again, and
+              # each call then repeats the last.
+              def after_suite(%{
+                    total: total,
+                    failures: failures,
+                    excluded: excluded,
+                    skipped: skipped
+                  }) do
+                state = start()
+
+                cond do
+                  failures > 0 -> witness(state, :failed)
+                  total - failures - excluded - skipped > 0 -> witness(state, :ran)
+                  true -> :ok
+                end
+
+                :ok
+              end
+
+              defp start do
                 path = System.fetch_env!(unquote(env))
                 _ = File.write(path, "none", [:exclusive])
 
@@ -132,7 +163,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
                     _none -> :none
                   end
 
-                {:ok, {path, seen}}
+                {path, seen}
               end
 
               # `ExUnit.RunnerStats`' failure count, read off the same two events.
@@ -167,6 +198,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
           formatters = Keyword.get(ExUnit.configuration(), :formatters, [])
 
           ExUnit.configure(formatters: Enum.uniq(formatters ++ [unquote(formatter)]))
+          ExUnit.after_suite(&unquote(formatter).after_suite/1)
       end
     end
   end

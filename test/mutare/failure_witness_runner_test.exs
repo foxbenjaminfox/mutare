@@ -157,6 +157,57 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert crashed.outcome == :failed_then_crashed
   end
 
+  test "whether a test ran is witnessed in an umbrella whose aliases replace the formatters" do
+    # Each app's `test` alias passes `--formatter`, which replaces the formatters its helper
+    # configured, the witness's among them; and in an umbrella Mix only notes that an app's
+    # filters excluded every test, where a single project's run would fail. So the
+    # after-suite half of the witness is all that tells a run in which no named test ran
+    # from one in which one did.
+    app = fn name ->
+      module = name |> to_string() |> Macro.camelize()
+
+      %{
+        files: %{
+          "mix.exs" => """
+          defmodule #{module}.MixProject do
+            use Mix.Project
+
+            def project do
+              [
+                app: #{inspect(name)},
+                version: "0.1.0",
+                build_path: "../../_build",
+                config_path: "../../config/config.exs",
+                deps_path: "../../deps",
+                lockfile: "../../mix.lock",
+                aliases: [test: ["test --formatter ExUnit.CLIFormatter"]]
+              ]
+            end
+          end
+          """,
+          "lib/#{name}.ex" => "defmodule #{module} do\n  def one, do: 1\nend\n",
+          "test/#{name}_test.exs" => """
+          defmodule #{module}Test do
+            use ExUnit.Case
+            test "in #{name}", do: assert(#{module}.one() == 1)
+          end
+          """,
+          "test/test_helper.exs" =>
+            "ExUnit.start()\n" <> Macro.to_string(Command.FailureWitness.install_ast())
+        }
+      }
+    end
+
+    %{umbrella: umbrella} = Umbrella.build(:witness_alias, %{a: app.(:a), b: app.(:b)})
+    assert {_, 0} = Project.compile(umbrella)
+
+    files = ["apps/a/test/a_test.exs", "apps/b/test/b_test.exs"]
+    run = &Command.timed_test(umbrella, {:tests, files, [&1]}, Mutare.Selector.baseline())
+
+    assert %{outcome: :no_test_ran, exit_status: 0} = run.("test in neither")
+    assert %{outcome: :passed} = run.("test in b")
+  end
+
   test "a run in which no named test ran reaches no verdict, rather than surviving" do
     # The test's name differs from one run to the next, so the name the probe recorded
     # matches nothing when the mutant runs, and every test is filtered out. The name is

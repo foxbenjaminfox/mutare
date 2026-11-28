@@ -20,9 +20,10 @@ defmodule Mutare.Sandbox.Command.TestNames do
   with the same filter semantics as a normal `mix test --only` command. Neither the names
   nor their number enlarge the shell launcher's argument list.
 
-  `--only` also fails a run in which no test was executed. That check is the failure
-  witness's (`Mutare.Sandbox.Command.FailureWitness`), for every selection: a clean run in
-  which no test ran is `:no_test_ran`.
+  `--only` also fails a run in which no test was executed, but not in an umbrella, where Mix
+  only prints that per app. That check is the failure witness's
+  (`Mutare.Sandbox.Command.FailureWitness`), for every selection and either kind of project:
+  a clean run in which no test ran is `:no_test_ran`.
   """
 
   @env "MUTARE_TEST_NAMES"
