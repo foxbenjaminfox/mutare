@@ -1719,7 +1719,10 @@ file produces a byte-identical metamutant.
   reuses the same path. CI usually pins `--sandbox <cache>` instead.
 - `sync/3` re-materialises in place: `put_sandbox_file_if_changed/3` rewrites a
   file **only when its bytes differ** (size-check, then compare), so an unchanged file keeps
-  its mtime — which is the whole trick, since mix keys staleness on source mtime
+  its mtime (a mirrored project file is compared, copied and digested a 1 MiB chunk at a time,
+  `Mirror.copy_file_if_changed/3`: once fresh sandboxes went through the same sync, each file
+  was read whole into memory where `File.cp_r!` had streamed it, and a project's
+  multi-gigabyte fixture could exhaust it) — which is the whole trick, since mix keys staleness on source mtime
   vs. the compile manifest (`File.cp_r!`/`File.write!` both bump mtime to now,
   verified, which is why a plain copy would defeat the cache even with `_build`
   preserved). `prune/2` deletes sandbox files Mutare no longer owns (a source

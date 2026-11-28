@@ -7,7 +7,8 @@ defmodule Mutare.Sandbox.Mirror do
   # `overrides`, mirrors permission bits, and prunes whatever is left that nothing owns.
   # `put_file_if_changed/3` is the byte-aware, symlink-safe writer every sandbox file goes
   # through, the ownership marker included, so "write a file into the sandbox" has one
-  # definition.
+  # definition; a mirrored project file takes its streaming form (`copy_file_if_changed/3`),
+  # which never holds a whole file in memory: a project may keep a fixture of gigabytes.
   #
   # The invariants everything here is built around (NOTES "`--keep-sandbox`: incremental
   # materialisation for CI caching"):
@@ -242,6 +243,78 @@ defmodule Mutare.Sandbox.Mirror do
 
   defp digest(content), do: :crypto.hash(:sha256, content)
 
+  # `put_file_if_changed/3` for the regular file at `rel` under `root`, a chunk at a time:
+  # compared with the sandbox's copy when the sizes agree, copied over it otherwise or where
+  # they differ. Returns the digest of the bytes the sandbox now holds, as read in the pass
+  # that left them there, so a source edited mid-sync is recorded as copied.
+  @chunk_bytes 1_048_576
+
+  defp copy_file_if_changed(root, sandbox, rel) do
+    source = Path.join(root, rel)
+    path = Path.join(sandbox, rel)
+    ensure_parent!(sandbox, rel)
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} ->
+        with %File.Stat{size: ^size} <- File.lstat!(source),
+             {:same, digest} <- compare(source, path) do
+          digest
+        else
+          _differs -> copy(source, path)
+        end
+
+      {:ok, %File.Stat{type: type}} ->
+        remove_existing_path!(path, type)
+        copy(source, path)
+
+      {:error, :enoent} ->
+        copy(source, path)
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "inspect sandbox file", path: path
+    end
+  end
+
+  defp compare(source, path) do
+    File.open!(source, [:read, :raw, :binary], fn from ->
+      File.open!(path, [:read, :raw, :binary], fn to ->
+        compare_chunks(from, to, :crypto.hash_init(:sha256))
+      end)
+    end)
+  end
+
+  defp compare_chunks(from, to, hash) do
+    case {:file.read(from, @chunk_bytes), :file.read(to, @chunk_bytes)} do
+      {:eof, :eof} ->
+        {:same, :crypto.hash_final(hash)}
+
+      {{:ok, chunk}, {:ok, chunk}} ->
+        compare_chunks(from, to, :crypto.hash_update(hash, chunk))
+
+      _differs ->
+        :differs
+    end
+  end
+
+  defp copy(source, path) do
+    File.open!(source, [:read, :raw, :binary], fn from ->
+      File.open!(path, [:write, :raw, :binary], fn to ->
+        copy_chunks(from, to, :crypto.hash_init(:sha256))
+      end)
+    end)
+  end
+
+  defp copy_chunks(from, to, hash) do
+    case :file.read(from, @chunk_bytes) do
+      :eof ->
+        :crypto.hash_final(hash)
+
+      {:ok, chunk} ->
+        :ok = :file.write(to, chunk)
+        copy_chunks(from, to, :crypto.hash_update(hash, chunk))
+    end
+  end
+
   @doc """
   The content of the regular file at `rel` inside `sandbox`, or `:error` when anything else
   is there — nothing, a link, a FIFO — or when one of its parents is not a real directory.
@@ -317,12 +390,11 @@ defmodule Mutare.Sandbox.Mirror do
     case vouched(known, root, sandbox, rel) do
       nil ->
         root_key = stat_key(Path.join(root, rel))
-        content = File.read!(Path.join(root, rel))
-        put_file_if_changed(sandbox, rel, content)
+        digest = copy_file_if_changed(root, sandbox, rel)
 
         if known == :none,
           do: nil,
-          else: {:mirrored, root_key, stat_key(Path.join(sandbox, rel)), mode, digest(content)}
+          else: {:mirrored, root_key, stat_key(Path.join(sandbox, rel)), mode, digest}
 
       {:mirrored, root_key, sandbox_key, _old_mode, digest} ->
         {:mirrored, root_key, sandbox_key, mode, digest}

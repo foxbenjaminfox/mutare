@@ -264,6 +264,30 @@ defmodule Mutare.Sandbox.MirrorTest do
       refute digests["lib/a.ex"] == original["lib/a.ex"]
     end
 
+    test "a file of several chunks is copied, compared and digested whole", ctx do
+      # Two and a half of the mirror's 1 MiB chunks; the edit lands in the last.
+      big = :binary.copy(<<0>>, 2_621_440)
+      edited = binary_part(big, 0, 2_621_439) <> <<1>>
+      put(ctx.root, "priv/fixture.bin", big)
+      sandboxed = Path.join(ctx.sandbox, "priv/fixture.bin")
+
+      assert {:ok, first} = sync(ctx)
+      assert File.read!(sandboxed) == big
+      assert {:ok, ^first} = sync(ctx)
+
+      # Same size, so the copies are compared chunk by chunk, and the last one differs.
+      put(ctx.root, "priv/fixture.bin", edited)
+      assert {:ok, second} = sync(ctx)
+      assert File.read!(sandboxed) == edited
+      refute second["priv/fixture.bin"] == first["priv/fixture.bin"]
+
+      # A copy that already holds the bytes is left as it is.
+      File.touch!(sandboxed, {{2000, 1, 1}, {0, 0, 0}})
+      %File.Stat{mtime: mtime} = File.stat!(sandboxed)
+      assert {:ok, ^second} = sync(ctx)
+      assert %File.Stat{mtime: ^mtime} = File.stat!(sandboxed)
+    end
+
     test "a later sync restores a sandbox copy something else changed", ctx do
       put(ctx.root, "priv/data.json", "{}")
       settle(ctx)
