@@ -80,15 +80,15 @@ defmodule Mutare.Sandbox.Mirror do
   holding a few hundred megabytes of JavaScript or build output costs seconds on every run.
   The manifest records, for each mirrored file, its stat in the root, the stat of the
   sandbox's copy once it matched, its content digest, and its permission bits. The digests
-  returned to coverage combine content and permissions, so a mode change invalidates coverage
-  without requiring another read of unchanged bytes. A later sync takes a file as unchanged
-  without reading it when both stats are as recorded (size, mtime and inode: an editor's
-  atomic save makes a new inode) and both mtimes are older than the second the recorded sync
-  began. That second is the racy window, on either side: a write in it — to the root by an
-  editor, or to the sandbox's copy by a test — may leave every stat field as it was. Anything
-  else is read, compared and re-recorded, so a lost or foreign manifest costs one full read.
-  The rule assumes the filesystem's clock and the system's agree, as Mix's own staleness
-  check does.
+  returned to coverage combine content and permissions, so a mode change invalidates coverage.
+  A later sync takes a file as unchanged without reading it when both stats are as recorded
+  (size, mtime, ctime and inode: an editor's atomic save makes a new inode, and an in-place
+  rewrite that restores the mtime still moves the ctime) and both mtimes and ctimes are older
+  than the second the recorded sync began. That second is the racy window, on either side: a
+  write in it — to the root by an editor, or to the sandbox's copy by a test — may leave
+  every stat field as it was. Anything else is read, compared and re-recorded, so a lost or
+  foreign manifest costs one full read. The rule assumes the filesystem's clock and the
+  system's agree, as Mix's own staleness check does.
 
   Sandbox parents are repaired before trusting those stats: `lstat` alone follows symlinks
   in parent components, even when the file itself is regular.
@@ -164,13 +164,15 @@ defmodule Mutare.Sandbox.Mirror do
 
   # A manifest entry: a mirrored regular file with the stats that vouch for it; an overridden
   # source, which nothing vouches for; or an entry whose digest is its whole content (a symlink's
-  # target, an empty directory), which needs no stat. Regular entries keep permissions apart
-  # from the content digest, so cached bytes can be reused across a permission change.
+  # target, an empty directory), which needs no stat. Regular entries record permissions
+  # beside the content digest; both enter the digest coverage sees.
   @typep manifest_entry ::
            {:mirrored, stat_key(), stat_key(), non_neg_integer(), binary()}
            | {:overridden, non_neg_integer(), binary()}
            | {:fixed, binary()}
-  @typep stat_key :: {non_neg_integer(), integer(), non_neg_integer()}
+  # Size, mtime, ctime and inode. The ctime is what no tool can set: an in-place rewrite that
+  # restores the old mtime (`touch -d`, `rsync -a --inplace`) still moves it.
+  @typep stat_key :: {non_neg_integer(), integer(), integer(), non_neg_integer()}
 
   @spec entry_digest(manifest_entry()) :: binary()
   defp entry_digest({:mirrored, _root, _sandbox, mode, digest}), do: file_digest(mode, digest)
@@ -180,7 +182,7 @@ defmodule Mutare.Sandbox.Mirror do
   defp file_digest(mode, content_digest),
     do: digest(:erlang.term_to_binary({mode, content_digest}))
 
-  @manifest_format 3
+  @manifest_format 4
 
   defp read_manifest(path) do
     with {:ok, binary} <- File.read(path),
@@ -206,8 +208,8 @@ defmodule Mutare.Sandbox.Mirror do
   end
 
   # The recorded entry of a mirrored `rel` when the manifest vouches for it, else `nil`: its
-  # root file and the sandbox's copy both stat as recorded, and both recorded mtimes are older
-  # than the recorded sync's start, outside the second a write may leave no trace in.
+  # root file and the sandbox's copy both stat as recorded, and both recorded mtimes and ctimes
+  # are older than the recorded sync's start, outside the second a write may leave no trace in.
   @spec vouched(:none | map(), Path.t(), Path.t(), Path.t()) ::
           {:mirrored, stat_key(), stat_key(), non_neg_integer(), binary()} | nil
   defp vouched(:none, _root, _sandbox, _rel), do: nil
@@ -225,12 +227,12 @@ defmodule Mutare.Sandbox.Mirror do
     end
   end
 
-  defp settled?({_size, mtime, _inode}, started), do: mtime < started
+  defp settled?({_size, mtime, ctime, _inode}, started), do: mtime < started and ctime < started
 
   defp stat_key(path) do
     case File.lstat(path, time: :posix) do
-      {:ok, %File.Stat{type: :regular, size: size, mtime: mtime, inode: inode}} ->
-        {size, mtime, inode}
+      {:ok, %File.Stat{type: :regular, size: size, mtime: mtime, ctime: ctime, inode: inode}} ->
+        {size, mtime, ctime, inode}
 
       _ ->
         nil
@@ -420,14 +422,16 @@ defmodule Mutare.Sandbox.Mirror do
   @doc false
   @spec source_entries(Path.t(), [String.t()]) :: [entry()]
   def source_entries(root, exclude) do
+    repository = repository(Path.expand(root))
+
     for entry <- File.ls!(root),
         entry not in exclude,
-        source <- walk(root, Path.join(root, entry)) do
+        source <- walk(root, Path.join(root, entry), repository) do
       source
     end
   end
 
-  defp walk(root, path) do
+  defp walk(root, path, repository) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :directory}} ->
         case File.ls!(path) do
@@ -435,10 +439,14 @@ defmodule Mutare.Sandbox.Mirror do
             [{rel_path(root, path), :directory}]
 
           children ->
-            if foreign?(root, path, children),
+            if foreign?(root, path, children, repository),
               do: [],
               else:
-                for(child <- children, source <- walk(root, Path.join(path, child)), do: source)
+                for(
+                  child <- children,
+                  source <- walk(root, Path.join(path, child), repository),
+                  do: source
+                )
         end
 
       {:ok, %File.Stat{type: :regular, mode: mode}} ->
@@ -458,46 +466,102 @@ defmodule Mutare.Sandbox.Mirror do
   defp rel_path(root, path), do: path |> Path.relative_to(root) |> to_string()
 
   # A directory inside the project that is no part of it, so never mirrored (NOTES "The mirror
-  # skips other checkouts and caches"): another linked worktree — a checkout of its own, often
-  # of this very repository (an agent's, under `.claude/worktrees`) — or a directory tagged as a
-  # cache by the Cache Directory Tagging Specification's `CACHEDIR.TAG` (a Rust `target/`),
-  # whose contents are by definition regenerable. Nothing under `deps/` is judged: Mix owns that
-  # tree, and a git dependency's checkout is needed.
-  defp foreign?(root, path, children) do
+  # skips other checkouts and caches"): another checkout of the project's own repository (an
+  # agent's linked worktree, under `.claude/worktrees`), or a directory tagged as a cache by the
+  # Cache Directory Tagging Specification's `CACHEDIR.TAG` (a Rust `target/`), whose contents
+  # are by definition regenerable. Nothing under `deps/` is judged: Mix owns that tree, and a
+  # git dependency's checkout is needed.
+  defp foreign?(root, path, children, repository) do
     not String.starts_with?(rel_path(root, path), "deps/") and
-      (linked_worktree?(path, children) or cache_dir?(path, children))
+      (own_worktree?(path, children, repository) or cache_dir?(path, children))
   end
 
-  # A linked worktree's `.git` is a file naming its git directory, and that directory holds a
-  # `commondir` file pointing back at the repository it shares — git's own mark of a linked
-  # worktree (gitrepository-layout(5)). A submodule's `.git` is a file too, but its git
-  # directory is a repository of its own, with no `commondir`, wherever it lives: under the
-  # superproject's `.git/modules/`, or, when the superproject is itself a linked worktree,
-  # under that worktree's `.git/worktrees/<name>/modules/`. A git directory that cannot be read
-  # says nothing, and the directory is mirrored.
-  defp linked_worktree?(path, children) do
-    ".git" in children and
-      case File.read(Path.join(path, ".git")) do
-        {:ok, "gitdir: " <> gitdir} ->
-          gitdir
-          |> String.trim()
-          |> Path.expand(path)
-          |> Path.join("commondir")
-          |> File.regular?()
+  # A checkout below the project that shares the project's repository is a linked worktree of
+  # it, never compiled or tested as part of this one. A checkout of any other repository may be
+  # part of the project — a submodule, or a dependency's worktree at a declared `path:` — and is
+  # mirrored like any directory.
+  defp own_worktree?(path, children, repository) do
+    repository != nil and ".git" in children and same_directory?(common_dir(path), repository)
+  end
 
-        _ ->
-          false
-      end
+  # Whether two paths name one directory. Git writes a physical path into a worktree's `.git`
+  # file, while the project root may be reached through a link, so two spellings of one
+  # repository can differ; its device and inode cannot. A filesystem that reports no inode
+  # leaves only the spelling.
+  defp same_directory?(nil, _other), do: false
+  defp same_directory?(path, path), do: true
+
+  defp same_directory?(one, other) do
+    case {directory_id(one), directory_id(other)} do
+      {{_device, inode} = id, id} when inode != 0 -> true
+      _ -> false
+    end
+  end
+
+  defp directory_id(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :directory, major_device: device, inode: inode}} -> {device, inode}
+      _ -> nil
+    end
+  end
+
+  # The repository the project at `dir` is checked out from: the common git directory of the
+  # nearest checkout at or above it, or `nil` outside one.
+  defp repository(dir) do
+    case {common_dir(dir), Path.dirname(dir)} do
+      {nil, ^dir} -> nil
+      {nil, parent} -> repository(parent)
+      {common, _parent} -> common
+    end
+  end
+
+  # The common git directory of the checkout at `dir`, the one every worktree of a repository
+  # shares (gitrepository-layout(5)): its `.git` directory; or, when `.git` is a file naming a
+  # git directory, the directory that one's `commondir` names — a linked worktree's — or the
+  # git directory itself — a submodule's, a repository of its own. `nil` when `dir` holds no
+  # readable checkout. Only a regular file or a real directory is read as `.git`.
+  defp common_dir(dir) do
+    dot_git = Path.join(dir, ".git")
+
+    case File.lstat(dot_git) do
+      {:ok, %File.Stat{type: :directory}} ->
+        Path.expand(dot_git)
+
+      {:ok, %File.Stat{type: :regular}} ->
+        case File.read(dot_git) do
+          {:ok, "gitdir: " <> gitdir} ->
+            gitdir = gitdir |> String.trim() |> Path.expand(dir)
+
+            case read_regular(Path.join(gitdir, "commondir")) do
+              {:ok, common} -> common |> String.trim() |> Path.expand(gitdir)
+              :error -> gitdir
+            end
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   @cachedir_signature "Signature: 8a477f597d28d172789f06886806bc55"
 
   defp cache_dir?(path, children) do
     "CACHEDIR.TAG" in children and
-      case File.read(Path.join(path, "CACHEDIR.TAG")) do
-        {:ok, @cachedir_signature <> _} -> true
-        _ -> false
-      end
+      match?({:ok, @cachedir_signature <> _}, read_regular(Path.join(path, "CACHEDIR.TAG")))
+  end
+
+  # A marker is read only when it is a regular file: a link is not followed, as nowhere in the
+  # mirror, and a FIFO would block the scan.
+  defp read_regular(path) do
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
+         {:ok, content} <- File.read(path) do
+      {:ok, content}
+    else
+      _ -> :error
+    end
   end
 
   # --- pruning -------------------------------------------------------------

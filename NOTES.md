@@ -1837,14 +1837,22 @@ outside `_build`/`.git`/`cover`.
 (fresh mode now syncs into its empty directory through the same mirror, so the two cannot
 diverge on it):
 
-- **Another linked worktree.** A directory whose `.git` is a file naming a git directory
-  that holds a `commondir` — git's own mark of a linked worktree. It is a checkout of its
-  own, never compiled or tested as part of this one. A submodule's `.git` is a file too, but
-  its git directory is a repository of its own, with no `commondir`, so it is kept (a
-  submodule can be a path dependency). The first version asked whether the gitdir's path
-  contained `/worktrees/`: when the project is itself a linked worktree, git keeps its
-  submodules' repositories under `.git/worktrees/<name>/modules/`, and every submodule was
-  dropped.
+- **Another worktree of the project's repository.** A directory whose checkout shares the
+  project's common git directory: a `.git` file naming a git directory whose `commondir`
+  leads back to the repository the project itself is checked out from (found at or above the
+  root). It is a checkout of its own, never compiled or tested as part of this one. A
+  submodule's `.git` is a file too, but its git directory is a repository of its own, with no
+  `commondir`, so it is kept (a submodule can be a path dependency). The first version asked
+  whether the gitdir's path contained `/worktrees/`: when the project is itself a linked
+  worktree, git keeps its submodules' repositories under `.git/worktrees/<name>/modules/`,
+  and every submodule was dropped. The second dropped any linked worktree, of any
+  repository; but a developer may test a branch of a dependency in a worktree of *its*
+  repository at the dependency's declared `path:`, and the sandbox could no longer compile
+  the project. Only the project's own repository is now judged; `.git`, `commondir` and
+  `CACHEDIR.TAG` are read only when they are regular files (a link is not followed, and a
+  FIFO would block the scan). Two common directories are one repository when they are one
+  directory, by device and inode: git writes a physical path into a worktree's `.git`, and a
+  project reached through a link spells its own differently.
 - **A tagged cache.** A directory carrying a `CACHEDIR.TAG` with the specification's
   signature (bford.info/cachedir), such as Cargo's `target/`. The specification is a
   signal to copying and archiving tools that the contents are regenerable. Not every tool
@@ -1861,18 +1869,21 @@ pays for it.
 **The manifest** (`_build/.mutare_mirror`, kept sandboxes only) records each mirrored file's
 stat in the root, the stat of the sandbox's copy once it matched, and its digest. A file is
 taken as unchanged without being read when both stats are as recorded and both recorded mtimes
-are older than the second the recorded sync began. The stat is size, mtime and inode: an
-editor's atomic save makes a new inode, and a test that writes into the sandbox's copy changes
-the sandbox stat, so the copy is restored. The second rule is git's racy-index rule, and it
-holds on both sides: a write in the same second as the sync — an editor's to the root, or a
-test's to the copy the sync just wrote — may leave every stat field as it was. (The first
+and ctimes are older than the second the recorded sync began. The stat is size, mtime, ctime
+and inode: an editor's atomic save makes a new inode, and a test that writes into the
+sandbox's copy changes the sandbox stat, so the copy is restored. The second rule is git's
+racy-index rule, and it holds on both sides: a write in the same second as the sync — an
+editor's to the root, or a test's to the copy the sync just wrote — may leave every stat
+field as it was. (The first
 version applied it to the root only, so a test that rewrote a freshly mirrored copy in place,
 at the same length and within that second, was never restored.) A copy the sync writes is
 therefore read once more by the next sync before the manifest vouches for it. The rule
 compares filesystem mtimes with the system clock, as Mix's own staleness check does; a mount
-whose clock lags breaks both. What the manifest cannot see is a tool that rewrites a file in
-place and restores its old mtime (`touch -d`, `rsync -a --inplace`) — the same blind spot
-Mix's own staleness check has. A lost or unreadable manifest costs one full read.
+whose clock lags breaks both. A tool that rewrites a file in place and restores its old mtime
+(`touch -d`, `rsync -a --inplace`) — the blind spot Mix's own staleness check has — still
+moves the ctime, which nothing can set back; the first version keyed on mtime alone and kept
+the old bytes. A permission change moves the ctime too, so it costs one more read of the
+file. A lost or unreadable manifest costs one full read.
 
 **An overridden source is recorded by its origin.** The sandbox holds generated files at
 some source paths (a metamutant, a wrapped `mix.exs`), each generated from bytes the run read

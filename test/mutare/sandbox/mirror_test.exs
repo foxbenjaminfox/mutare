@@ -23,12 +23,20 @@ defmodule Mutare.Sandbox.MirrorTest do
     Mirror.sync(root, sandbox, overrides, exclude: ["_build"], manifest: manifest)
   end
 
-  # Back-date every file under `root`, so a sync made now is more than a second after each
-  # was written and its manifest may vouch for them.
-  defp age(root) do
-    for path <- Path.wildcard(Path.join(root, "**"), match_dot: true), File.regular?(path) do
-      File.touch!(path, System.os_time(:second) - 10)
-    end
+  # Wait out the current second. A manifest vouches for a file only when both its stats are
+  # older than the second the recording sync began, and nothing can back-date a ctime.
+  defp next_second do
+    Process.sleep(1_000 - rem(System.os_time(:millisecond), 1_000) + 10)
+  end
+
+  # Sync until the manifest vouches for every mirrored file: the first sync writes the
+  # sandbox's copies, in its own second, so only a sync in a later one records stats the
+  # next may take on trust.
+  defp settle(ctx, overrides \\ %{}) do
+    assert {:ok, digests} = sync(ctx, overrides)
+    next_second()
+    assert {:ok, ^digests} = sync(ctx, overrides)
+    digests
   end
 
   describe "the manifest" do
@@ -120,7 +128,6 @@ defmodule Mutare.Sandbox.MirrorTest do
 
     test "a file the last sync overrode is mirrored again, even when its copy is gone", ctx do
       put(ctx.root, "lib/a.ex", "a")
-      age(ctx.root)
       assert {:ok, _} = sync(ctx, %{"lib/a.ex" => {"generated", "a"}})
 
       File.rm!(Path.join(ctx.sandbox, "lib/a.ex"))
@@ -131,7 +138,8 @@ defmodule Mutare.Sandbox.MirrorTest do
 
     test "a sandbox copy rewritten in the second the last sync began is restored", ctx do
       put(ctx.root, "priv/data", "aaa")
-      age(ctx.root)
+      # The root's file is older than the sync, so only the copy is in doubt.
+      next_second()
       assert {:ok, _} = sync(ctx)
 
       # The copy was written in the sync's own second; a test then rewrote it in place, the
@@ -145,34 +153,79 @@ defmodule Mutare.Sandbox.MirrorTest do
       assert File.read!(copy) == "aaa"
     end
 
-    test "a later sync reuses an aged file's bytes across permission changes", ctx do
+    test "a settled file is taken on the manifest's word, unread", ctx do
       put(ctx.root, "lib/a.ex", "a")
-      age(ctx.root)
-      assert {:ok, digests} = sync(ctx)
+      digests = settle(ctx)
 
-      # The copy the sync wrote is as young as the sync, so the next sync reads the file once
-      # more and records the copy's stat once it has aged.
-      age(ctx.sandbox)
-      assert {:ok, ^digests} = sync(ctx)
+      # The file's bytes are the same whether or not a sync reads them, so nothing in the
+      # sandbox shows which it did. Record another content's digest in the manifest instead:
+      # a sync that takes the file on trust reports that one.
+      {format, started, entries} = ctx.manifest |> File.read!() |> :erlang.binary_to_term()
 
-      # Unreadable now, so a sync that read it would raise. The size, mtime and inode stay
-      # as they were (`File.chmod!/2` resets the mtime, so it is put back). Its content can
-      # still be reused, but the permissions must change the digest coverage sees.
-      path = Path.join(ctx.root, "lib/a.ex")
-      %File.Stat{mtime: mtime} = File.stat!(path, time: :posix)
-      File.chmod!(path, 0o000)
-      File.touch!(path, mtime)
-      on_exit(fn -> File.chmod(path, 0o644) end)
+      entries =
+        Map.new(entries, fn {rel, {:mirrored, root, sandbox, mode, _digest}} ->
+          {rel, {:mirrored, root, sandbox, mode, :crypto.hash(:sha256, "another content")}}
+        end)
+
+      File.write!(ctx.manifest, :erlang.term_to_binary({format, started, entries}))
+
+      assert {:ok, trusted} = sync(ctx)
+      refute trusted["lib/a.ex"] == digests["lib/a.ex"]
+      assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "a"
+    end
+
+    test "a later sync changes a settled file's digest with its permissions", ctx do
+      put(ctx.root, "lib/a.ex", "a")
+      digests = settle(ctx)
+
+      # The size, mtime and inode stay as they were; the ctime moves, so the file is read
+      # again, and the permissions change the digest coverage sees.
+      File.chmod!(Path.join(ctx.root, "lib/a.ex"), 0o755)
 
       assert {:ok, changed} = sync(ctx)
       refute changed["lib/a.ex"] == digests["lib/a.ex"]
       assert Mirror.digests(ctx.manifest) == changed
     end
 
-    test "a later sync mirrors an edit to an aged file", ctx do
+    test "a later sync mirrors an in-place edit that restores the mtime", ctx do
       put(ctx.root, "lib/a.ex", "old")
-      age(ctx.root)
-      assert {:ok, original} = sync(ctx)
+      original = settle(ctx)
+
+      # `rsync -a --inplace`: the same size, inode and mtime, so only the ctime tells.
+      path = Path.join(ctx.root, "lib/a.ex")
+      %File.Stat{mtime: mtime} = File.stat!(path, time: :posix)
+      File.write!(path, "new")
+      File.touch!(path, mtime)
+
+      assert {:ok, changed} = sync(ctx)
+      assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "new"
+      refute changed["lib/a.ex"] == original["lib/a.ex"]
+    end
+
+    test "an in-place edit in the second the last sync began is mirrored, old mtime or not",
+         ctx do
+      put(ctx.root, "lib/a.ex", "aaa")
+      original = settle(ctx)
+      path = Path.join(ctx.root, "lib/a.ex")
+      %File.Stat{mtime: mtime} = File.stat!(path, time: :posix)
+
+      # Within one second: something moves the file's ctime, a sync records it, and an
+      # in-place rewrite restores the mtime. The copy is settled and every stat field is as
+      # recorded, so only the recorded ctime's second says the file may have changed since.
+      next_second()
+      File.touch!(path, mtime)
+      assert {:ok, ^original} = sync(ctx)
+      File.write!(path, "bbb")
+      File.touch!(path, mtime)
+
+      assert {:ok, digests} = sync(ctx)
+      assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "bbb"
+      refute digests["lib/a.ex"] == original["lib/a.ex"]
+    end
+
+    test "a later sync mirrors an edit to a settled file", ctx do
+      put(ctx.root, "lib/a.ex", "old")
+      original = settle(ctx)
 
       put(ctx.root, "lib/a.ex", "new content")
       assert {:ok, digests} = sync(ctx)
@@ -183,8 +236,7 @@ defmodule Mutare.Sandbox.MirrorTest do
 
     test "a later sync restores a sandbox copy something else changed", ctx do
       put(ctx.root, "priv/data.json", "{}")
-      age(ctx.root)
-      assert {:ok, _} = sync(ctx)
+      settle(ctx)
 
       File.write!(Path.join(ctx.sandbox, "priv/data.json"), "{\"written by a test\": 1}")
       assert {:ok, _} = sync(ctx)
@@ -196,24 +248,17 @@ defmodule Mutare.Sandbox.MirrorTest do
       rel = "priv/tools/nested/helper"
       put(ctx.root, rel, "helper")
       File.chmod!(Path.join(ctx.root, rel), 0o644)
-      age(ctx.root)
-      assert {:ok, _} = sync(ctx)
-      age(ctx.sandbox)
-      assert {:ok, _} = sync(ctx)
+      settle(ctx)
 
       # Moving the whole directory preserves every cached file stat. lstat on the file
-      # alone follows the new parent link and would still vouch for the displaced copy.
+      # alone follows the new parent link and would still vouch for the displaced copy:
+      # the root's file is untouched, so nothing else sends this sync to the copy.
       parent = Path.join(ctx.sandbox, "priv/tools")
       outside = Path.join(ctx.tmp_dir, "displaced")
       File.rename!(parent, outside)
       File.ln_s!(outside, parent)
       displaced = Path.join(outside, "nested/helper")
       before = File.stat!(displaced, time: :posix)
-
-      source = Path.join(ctx.root, rel)
-      mtime = File.stat!(source, time: :posix).mtime
-      File.chmod!(source, 0o755)
-      File.touch!(source, mtime)
 
       assert {:ok, _} = sync(ctx)
 
@@ -232,10 +277,7 @@ defmodule Mutare.Sandbox.MirrorTest do
         File.chmod!(Path.join(ctx.root, rel), 0o644)
       end
 
-      age(ctx.root)
-      assert {:ok, original} = sync(ctx, overrides)
-      age(ctx.sandbox)
-      assert {:ok, ^original} = sync(ctx, overrides)
+      original = settle(ctx, overrides)
 
       mtimes =
         Map.new(original, fn {rel, _digest} ->
@@ -285,23 +327,66 @@ defmodule Mutare.Sandbox.MirrorTest do
   end
 
   describe "what is not part of the project" do
-    test "another linked worktree is not mirrored; a submodule is", ctx do
-      repo = Path.join(Path.dirname(ctx.root), "repo")
-      put(repo, ".git/worktrees/agent/commondir", "../..\n")
-      put(repo, ".git/modules/sub/HEAD", "ref: refs/heads/main\n")
+    test "another worktree of the project's repository is not mirrored; a submodule is", ctx do
+      root = ctx.root
+      put(root, ".git/HEAD", "ref: refs/heads/main\n")
+      put(root, ".git/worktrees/agent/commondir", "../..\n")
+      put(root, ".git/modules/sub/HEAD", "ref: refs/heads/main\n")
 
-      put(ctx.root, "lib/a.ex", "a")
-      put(ctx.root, ".claude/worktrees/agent/.git", "gitdir: #{repo}/.git/worktrees/agent\n")
-      put(ctx.root, ".claude/worktrees/agent/lib/a.ex", "a")
-      put(ctx.root, "vendor/sub/.git", "gitdir: #{repo}/.git/modules/sub\n")
-      put(ctx.root, "vendor/sub/mix.exs", "sub")
+      put(root, "lib/a.ex", "a")
+      put(root, ".claude/worktrees/agent/.git", "gitdir: #{root}/.git/worktrees/agent\n")
+      put(root, ".claude/worktrees/agent/lib/a.ex", "a")
+      put(root, "vendor/sub/.git", "gitdir: #{root}/.git/modules/sub\n")
+      put(root, "vendor/sub/mix.exs", "sub")
 
-      assert {:ok, digests} = sync(ctx)
+      assert {:ok, digests} =
+               Mirror.sync(root, ctx.sandbox, %{},
+                 exclude: ["_build", ".git"],
+                 manifest: ctx.manifest
+               )
 
       assert Map.keys(digests) |> Enum.sort() ==
                ["lib/a.ex", "vendor/sub/.git", "vendor/sub/mix.exs"]
 
       refute File.exists?(Path.join(ctx.sandbox, ".claude/worktrees/agent"))
+    end
+
+    test "a worktree of the project's repository is known through a linked root", ctx do
+      # git writes the physical path into a worktree's `.git` file, whichever spelling the
+      # project was reached by.
+      root = ctx.root
+      put(root, ".git/HEAD", "ref: refs/heads/main\n")
+      put(root, ".git/worktrees/agent/commondir", "../..\n")
+      put(root, "lib/a.ex", "a")
+      put(root, ".claude/worktrees/agent/.git", "gitdir: #{root}/.git/worktrees/agent\n")
+      put(root, ".claude/worktrees/agent/lib/a.ex", "a")
+
+      linked = Path.join(ctx.tmp_dir, "linked")
+      File.ln_s!(root, linked)
+
+      assert {:ok, digests} =
+               Mirror.sync(linked, ctx.sandbox, %{},
+                 exclude: ["_build", ".git"],
+                 manifest: ctx.manifest
+               )
+
+      assert Map.keys(digests) == ["lib/a.ex"]
+    end
+
+    test "a worktree of another repository is mirrored: it may be a path dependency", ctx do
+      put(ctx.root, ".git/HEAD", "ref: refs/heads/main\n")
+      dep = Path.join(ctx.tmp_dir, "my_dep")
+      put(dep, ".git/worktrees/branch/commondir", "../..\n")
+      put(ctx.root, "vendor/my_dep/.git", "gitdir: #{dep}/.git/worktrees/branch\n")
+      put(ctx.root, "vendor/my_dep/mix.exs", "dep")
+
+      assert {:ok, digests} =
+               Mirror.sync(ctx.root, ctx.sandbox, %{},
+                 exclude: ["_build", ".git"],
+                 manifest: ctx.manifest
+               )
+
+      assert Map.keys(digests) |> Enum.sort() == ["vendor/my_dep/.git", "vendor/my_dep/mix.exs"]
     end
 
     test "a submodule of a project that is itself a linked worktree is mirrored", ctx do
@@ -343,6 +428,23 @@ defmodule Mutare.Sandbox.MirrorTest do
                "lib/a.ex",
                "notes/CACHEDIR.TAG"
              ]
+    end
+
+    test "only a regular file marks a cache or a checkout", ctx do
+      tag = Path.join(ctx.tmp_dir, "tag")
+      File.write!(tag, "Signature: 8a477f597d28d172789f06886806bc55\n")
+      put(ctx.root, "linked/data", "kept")
+      File.ln_s!(tag, Path.join(ctx.root, "linked/CACHEDIR.TAG"))
+
+      # Reading either would block the scan.
+      for dir <- ["fifo_tag", "fifo_git"], do: put(ctx.root, Path.join(dir, "data"), "kept")
+      {_, 0} = System.cmd("mkfifo", [Path.join(ctx.root, "fifo_tag/CACHEDIR.TAG")])
+      {_, 0} = System.cmd("mkfifo", [Path.join(ctx.root, "fifo_git/.git")])
+
+      assert {:ok, digests} = sync(ctx)
+
+      assert Map.keys(digests) |> Enum.sort() ==
+               ["fifo_git/data", "fifo_tag/data", "linked/CACHEDIR.TAG", "linked/data"]
     end
   end
 end

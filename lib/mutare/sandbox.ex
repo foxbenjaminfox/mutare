@@ -3,7 +3,7 @@ defmodule Mutare.Sandbox do
   Materialise a schema as a runnable copy of the target project.
 
   We copy the project to a dedicated directory (excluding build output, other
-  git worktrees nested in it, and directories tagged as caches), write
+  worktrees of its git repository nested in it, and directories tagged as caches), write
   each metamutant over its original, and prefix each `mix.exs` with a tiny
   bootstrap that combines `MUTARE_MUTANT_NAMESPACE` (the active
   mutant's file) and `MUTARE_ACTIVE_MUTANT` (its id within that file) into one
@@ -213,7 +213,7 @@ defmodule Mutare.Sandbox do
     declined = log_declined(declined)
 
     # Re-materialise the sandbox in place, touching only what changed and pruning what's
-    # gone, with every generated file from the **one** `override_files/3` manifest overlaid
+    # gone, with every generated file from the **one** `override_files/4` manifest overlaid
     # (metamutant source, coverage helper, wrapped test helper). A fresh sandbox is empty, so
     # the same sync copies the whole project into it. The ownership marker is neither a source
     # nor an override, so the mirror is told to keep it. A kept sandbox also keeps the mirror's
@@ -403,7 +403,7 @@ defmodule Mutare.Sandbox do
   end
 
   # The test helpers whose suite the runner will drive — each gets the selector/timeout/coverage
-  # bootstrap wrapped in by `helper_files/3`. A single project has one per configured
+  # bootstrap wrapped in by `helper_files/4`. A single project has one per configured
   # `:test_paths` entry (`test/test_helper.exs` by default); an umbrella runs each app's suite
   # sequentially in one BEAM (cwd = the app dir), so each app
   # with a `test/` tree gets its own copy — and *every* app, not just the mutated ones, because a
