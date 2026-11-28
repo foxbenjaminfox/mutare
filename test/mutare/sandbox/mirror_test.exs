@@ -32,32 +32,81 @@ defmodule Mutare.Sandbox.MirrorTest do
   end
 
   describe "the manifest" do
+    test "rebuilds an older manifest that recorded content alone", ctx do
+      put(ctx.root, "lib/a.ex", "a")
+      File.mkdir_p!(Path.dirname(ctx.manifest))
+
+      File.write!(
+        ctx.manifest,
+        :erlang.term_to_binary({2, System.os_time(:second), %{}})
+      )
+
+      assert Mirror.digests(ctx.manifest) == nil
+      assert {:ok, digests} = sync(ctx)
+      assert Map.keys(digests) == ["lib/a.ex"]
+      assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "a"
+      assert Mirror.digests(ctx.manifest) == digests
+    end
+
+    test "replaces a manifest symlink without changing its target", ctx do
+      outside = Path.join(ctx.tmp_dir, "outside")
+      File.write!(outside, "leave me alone")
+      File.mkdir_p!(Path.dirname(ctx.manifest))
+      File.ln_s!(outside, ctx.manifest)
+      put(ctx.root, "lib/a.ex", "a")
+
+      assert {:ok, digests} = sync(ctx)
+
+      assert File.read!(outside) == "leave me alone"
+      assert File.lstat!(ctx.manifest).type == :regular
+      assert Mirror.digests(ctx.manifest) == digests
+    end
+
+    test "replaces a manifest's symlinked parent without writing outside the sandbox", ctx do
+      outside = Path.join(ctx.tmp_dir, "outside")
+      put(outside, "manifest", "leave me alone")
+      File.ln_s!(outside, Path.dirname(ctx.manifest))
+      put(ctx.root, "lib/a.ex", "a")
+
+      assert {:ok, digests} = sync(ctx)
+
+      assert File.read!(Path.join(outside, "manifest")) == "leave me alone"
+      assert File.lstat!(Path.dirname(ctx.manifest)).type == :directory
+      assert Mirror.digests(ctx.manifest) == digests
+    end
+
     test "records the digest of every source, an overridden one's of its origin", ctx do
       put(ctx.root, "lib/a.ex", "a")
       put(ctx.root, "test/a_test.exs", "t")
+      assert {:ok, original} = sync(ctx)
 
       assert {:ok, digests} = sync(ctx, %{"lib/a.ex" => {"generated", "a"}})
 
-      assert digests == %{
-               "lib/a.ex" => :crypto.hash(:sha256, "a"),
-               "test/a_test.exs" => :crypto.hash(:sha256, "t")
-             }
-
+      assert digests == original
+      assert Map.keys(digests) |> Enum.sort() == ["lib/a.ex", "test/a_test.exs"]
       assert Mirror.digests(ctx.manifest) == digests
       assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "generated"
     end
 
     test "an override is recorded by the bytes it was generated from, not the root's", ctx do
+      put(ctx.root, "lib/a.ex", "old")
+      assert {:ok, original} = sync(ctx)
+
       # The scan read "old" and generated the override from it; the file has been edited since.
       put(ctx.root, "lib/a.ex", "new")
 
       assert {:ok, digests} = sync(ctx, %{"lib/a.ex" => {"metamutant of old", "old"}})
-      assert digests["lib/a.ex"] == :crypto.hash(:sha256, "old")
+      assert digests == original
     end
 
     test "an override whose source the root no longer holds is recorded by its origin", ctx do
-      # The scan read lib/a.ex; it was deleted before the sandbox was materialised.
+      put(ctx.root, "lib/a.ex", "a")
       put(ctx.root, "test/a_test.exs", "t")
+      assert {:ok, original} = sync(ctx)
+
+      # The scan read lib/a.ex; it was deleted before the sandbox was materialised.
+      File.rm!(Path.join(ctx.root, "lib/a.ex"))
+      File.rmdir!(Path.join(ctx.root, "lib"))
 
       assert {:ok, digests} =
                sync(ctx, %{
@@ -65,11 +114,7 @@ defmodule Mutare.Sandbox.MirrorTest do
                  "test/bootstrap.exs" => {"generated", :generated}
                })
 
-      assert digests == %{
-               "lib/a.ex" => :crypto.hash(:sha256, "a"),
-               "test/a_test.exs" => :crypto.hash(:sha256, "t")
-             }
-
+      assert digests == original
       assert Mirror.digests(ctx.manifest) == digests
     end
 
@@ -100,7 +145,7 @@ defmodule Mutare.Sandbox.MirrorTest do
       assert File.read!(copy) == "aaa"
     end
 
-    test "a later sync does not read an aged file nothing touched", ctx do
+    test "a later sync reuses an aged file's bytes across permission changes", ctx do
       put(ctx.root, "lib/a.ex", "a")
       age(ctx.root)
       assert {:ok, digests} = sync(ctx)
@@ -111,26 +156,29 @@ defmodule Mutare.Sandbox.MirrorTest do
       assert {:ok, ^digests} = sync(ctx)
 
       # Unreadable now, so a sync that read it would raise. The size, mtime and inode stay
-      # as they were (`File.chmod!/2` resets the mtime, so it is put back).
+      # as they were (`File.chmod!/2` resets the mtime, so it is put back). Its content can
+      # still be reused, but the permissions must change the digest coverage sees.
       path = Path.join(ctx.root, "lib/a.ex")
       %File.Stat{mtime: mtime} = File.stat!(path, time: :posix)
       File.chmod!(path, 0o000)
       File.touch!(path, mtime)
       on_exit(fn -> File.chmod(path, 0o644) end)
 
-      assert {:ok, ^digests} = sync(ctx)
+      assert {:ok, changed} = sync(ctx)
+      refute changed["lib/a.ex"] == digests["lib/a.ex"]
+      assert Mirror.digests(ctx.manifest) == changed
     end
 
     test "a later sync mirrors an edit to an aged file", ctx do
       put(ctx.root, "lib/a.ex", "old")
       age(ctx.root)
-      assert {:ok, _} = sync(ctx)
+      assert {:ok, original} = sync(ctx)
 
       put(ctx.root, "lib/a.ex", "new content")
       assert {:ok, digests} = sync(ctx)
 
       assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "new content"
-      assert digests["lib/a.ex"] == :crypto.hash(:sha256, "new content")
+      refute digests["lib/a.ex"] == original["lib/a.ex"]
     end
 
     test "a later sync restores a sandbox copy something else changed", ctx do
@@ -144,9 +192,79 @@ defmodule Mutare.Sandbox.MirrorTest do
       assert File.read!(Path.join(ctx.sandbox, "priv/data.json")) == "{}"
     end
 
+    test "a settled copy behind a replaced parent is restored inside the sandbox", ctx do
+      rel = "priv/tools/nested/helper"
+      put(ctx.root, rel, "helper")
+      File.chmod!(Path.join(ctx.root, rel), 0o644)
+      age(ctx.root)
+      assert {:ok, _} = sync(ctx)
+      age(ctx.sandbox)
+      assert {:ok, _} = sync(ctx)
+
+      # Moving the whole directory preserves every cached file stat. lstat on the file
+      # alone follows the new parent link and would still vouch for the displaced copy.
+      parent = Path.join(ctx.sandbox, "priv/tools")
+      outside = Path.join(ctx.tmp_dir, "displaced")
+      File.rename!(parent, outside)
+      File.ln_s!(outside, parent)
+      displaced = Path.join(outside, "nested/helper")
+      before = File.stat!(displaced, time: :posix)
+
+      source = Path.join(ctx.root, rel)
+      mtime = File.stat!(source, time: :posix).mtime
+      File.chmod!(source, 0o755)
+      File.touch!(source, mtime)
+
+      assert {:ok, _} = sync(ctx)
+
+      assert File.lstat!(parent).type == :directory
+      assert File.read!(Path.join(ctx.sandbox, rel)) == "helper"
+      assert File.read!(displaced) == "helper"
+      after_sync = File.stat!(displaced, time: :posix)
+      assert {after_sync.mode, after_sync.mtime} == {before.mode, before.mtime}
+    end
+
+    test "permission changes alter digests of mirrored and overridden files", ctx do
+      overrides = %{"lib/a.ex" => {"metamutant", "a"}}
+
+      for rel <- ["priv/helper", "lib/a.ex"] do
+        put(ctx.root, rel, "a")
+        File.chmod!(Path.join(ctx.root, rel), 0o644)
+      end
+
+      age(ctx.root)
+      assert {:ok, original} = sync(ctx, overrides)
+      age(ctx.sandbox)
+      assert {:ok, ^original} = sync(ctx, overrides)
+
+      mtimes =
+        Map.new(original, fn {rel, _digest} ->
+          {rel, File.stat!(Path.join(ctx.sandbox, rel), time: :posix).mtime}
+        end)
+
+      for mode <- [0o755, 0o600, 0o644] do
+        for {rel, _digest} <- original do
+          path = Path.join(ctx.root, rel)
+          mtime = File.stat!(path, time: :posix).mtime
+          File.chmod!(path, mode)
+          File.touch!(path, mtime)
+        end
+
+        assert {:ok, changed} = sync(ctx, overrides)
+        assert Mirror.digests(ctx.manifest) == changed
+
+        for {rel, digest} <- changed do
+          assert digest == original[rel] == (mode == 0o644)
+          stat = File.stat!(Path.join(ctx.sandbox, rel), time: :posix)
+          assert Bitwise.band(stat.mode, 0o7777) == mode
+          assert stat.mtime == mtimes[rel]
+        end
+      end
+    end
+
     test "a file written in the second the last sync began is read again", ctx do
       put(ctx.root, "lib/a.ex", "aaa")
-      assert {:ok, _} = sync(ctx)
+      assert {:ok, original} = sync(ctx)
 
       # Same size, and an mtime in the second the sync began: only the content tells.
       path = Path.join(ctx.root, "lib/a.ex")
@@ -156,7 +274,7 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       assert {:ok, digests} = sync(ctx)
       assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "bbb"
-      assert digests["lib/a.ex"] == :crypto.hash(:sha256, "bbb")
+      refute digests["lib/a.ex"] == original["lib/a.ex"]
     end
 
     test "a sync without a manifest records nothing", %{root: root, sandbox: sandbox} do

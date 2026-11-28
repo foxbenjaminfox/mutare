@@ -17,8 +17,9 @@ defmodule Mutare.Sandbox.Mirror do
   #   * nothing is read from or written *through* a symlink: `lstat` everywhere, a source link is
   #     recreated with the same raw target and never followed, and a path a generated file must
   #     land on replaces whatever link (or linked parent directory) sits there;
-  #   * the `exclude`d top-level entries (`_build`, `.git`, …) are never read, written, or
-  #     pruned, so compiled artifacts survive between runs;
+  #   * the `exclude`d top-level entries (`_build`, `.git`, …) are never mirrored or
+  #     pruned, so compiled artifacts survive between runs; the manifest's own path is
+  #     still written through the same symlink-safe writer;
   #   * a real mode change re-applies the file's mtime afterwards, since `File.chmod/2` resets
   #     it to now.
   #
@@ -78,7 +79,9 @@ defmodule Mutare.Sandbox.Mirror do
   A sync reads every source to compare it with the sandbox's copy, which on a project
   holding a few hundred megabytes of JavaScript or build output costs seconds on every run.
   The manifest records, for each mirrored file, its stat in the root, the stat of the
-  sandbox's copy once it matched, and its digest. A later sync takes a file as unchanged
+  sandbox's copy once it matched, its content digest, and its permission bits. The digests
+  returned to coverage combine content and permissions, so a mode change invalidates coverage
+  without requiring another read of unchanged bytes. A later sync takes a file as unchanged
   without reading it when both stats are as recorded (size, mtime and inode: an editor's
   atomic save makes a new inode) and both mtimes are older than the second the recorded sync
   began. That second is the racy window, on either side: a write in it — to the root by an
@@ -86,6 +89,9 @@ defmodule Mutare.Sandbox.Mirror do
   else is read, compared and re-recorded, so a lost or foreign manifest costs one full read.
   The rule assumes the filesystem's clock and the system's agree, as Mix's own staleness
   check does.
+
+  Sandbox parents are repaired before trusting those stats: `lstat` alone follows symlinks
+  in parent components, even when the file itself is regular.
 
   A source a generated override replaces is recorded by its origin's digest (`t:override/0`),
   even when the root no longer holds it — the sandbox does; the override itself is compared
@@ -115,30 +121,27 @@ defmodule Mutare.Sandbox.Mirror do
     managed = MapSet.union(source_set, MapSet.new(managed_extras ++ Map.keys(overrides)))
 
     mirrored =
-      for {rel, kind} <- sources, into: %{} do
-        case Map.fetch(overrides, rel) do
-          {:ok, override} -> {rel, record_override(override)}
-          :error -> {rel, mirror_source(root, sandbox, rel, kind, known)}
-        end
+      for {rel, kind} <- sources, not Map.has_key?(overrides, rel), into: %{} do
+        {rel, mirror_source(root, sandbox, rel, kind, known)}
       end
-
-    # A source the run read and the root no longer holds (deleted or renamed since the scan)
-    # is still in the sandbox, as its override, so it is recorded as one.
-    entries =
-      for {rel, {_content, origin} = override} <- overrides,
-          is_binary(origin),
-          not MapSet.member?(source_set, rel),
-          into: mirrored,
-          do: {rel, record_override(override)}
 
     for {rel, {content, _origin}} <- overrides, do: put_file_if_changed(sandbox, rel, content)
 
     for {rel, {:regular, mode}} <- sources, do: mirror_mode_if_changed(sandbox, rel, mode)
 
+    # A source the run read and the root no longer holds (deleted or renamed since the scan)
+    # is still in the sandbox, as its override, so it is recorded as one. Take each override's
+    # mode after materialisation: its source may be absent or a symlink replaced by a file.
+    entries =
+      for {rel, {_content, origin} = override} <- overrides,
+          is_binary(origin) or MapSet.member?(source_set, rel),
+          into: mirrored,
+          do: {rel, record_override(sandbox, rel, override)}
+
     prune(sandbox, managed, exclude)
 
     if manifest_path do
-      write_manifest(manifest_path, started, entries)
+      write_manifest(sandbox, manifest_path, started, entries)
       {:ok, Map.new(entries, fn {rel, entry} -> {rel, entry_digest(entry)} end)}
     else
       :ok
@@ -161,19 +164,23 @@ defmodule Mutare.Sandbox.Mirror do
 
   # A manifest entry: a mirrored regular file with the stats that vouch for it; an overridden
   # source, which nothing vouches for; or an entry whose digest is its whole content (a symlink's
-  # target, an empty directory), which needs no stat.
+  # target, an empty directory), which needs no stat. Regular entries keep permissions apart
+  # from the content digest, so cached bytes can be reused across a permission change.
   @typep manifest_entry ::
-           {:mirrored, stat_key(), stat_key(), binary()}
-           | {:overridden, binary()}
+           {:mirrored, stat_key(), stat_key(), non_neg_integer(), binary()}
+           | {:overridden, non_neg_integer(), binary()}
            | {:fixed, binary()}
   @typep stat_key :: {non_neg_integer(), integer(), non_neg_integer()}
 
   @spec entry_digest(manifest_entry()) :: binary()
-  defp entry_digest({:mirrored, _root, _sandbox, digest}), do: digest
-  defp entry_digest({:overridden, digest}), do: digest
+  defp entry_digest({:mirrored, _root, _sandbox, mode, digest}), do: file_digest(mode, digest)
+  defp entry_digest({:overridden, mode, digest}), do: file_digest(mode, digest)
   defp entry_digest({:fixed, digest}), do: digest
 
-  @manifest_format 2
+  defp file_digest(mode, content_digest),
+    do: digest(:erlang.term_to_binary({mode, content_digest}))
+
+  @manifest_format 3
 
   defp read_manifest(path) do
     with {:ok, binary} <- File.read(path),
@@ -190,20 +197,25 @@ defmodule Mutare.Sandbox.Mirror do
     ArgumentError -> :error
   end
 
-  defp write_manifest(path, started, entries) do
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, :erlang.term_to_binary({@manifest_format, started, entries}))
+  defp write_manifest(sandbox, path, started, entries) do
+    put_file_if_changed(
+      sandbox,
+      Path.relative_to(path, sandbox),
+      :erlang.term_to_binary({@manifest_format, started, entries})
+    )
   end
 
   # The recorded entry of a mirrored `rel` when the manifest vouches for it, else `nil`: its
   # root file and the sandbox's copy both stat as recorded, and both recorded mtimes are older
   # than the recorded sync's start, outside the second a write may leave no trace in.
   @spec vouched(:none | map(), Path.t(), Path.t(), Path.t()) ::
-          {:mirrored, stat_key(), stat_key(), binary()} | nil
+          {:mirrored, stat_key(), stat_key(), non_neg_integer(), binary()} | nil
   defp vouched(:none, _root, _sandbox, _rel), do: nil
 
   defp vouched(%{started: started, entries: entries}, root, sandbox, rel) do
-    with {:mirrored, root_key, sandbox_key, _digest} = entry <- Map.get(entries, rel),
+    ensure_parent!(sandbox, rel)
+
+    with {:mirrored, root_key, sandbox_key, _mode, _digest} = entry <- Map.get(entries, rel),
          true <- settled?(root_key, started) and settled?(sandbox_key, started),
          ^root_key <- stat_key(Path.join(root, rel)),
          ^sandbox_key <- stat_key(Path.join(sandbox, rel)) do
@@ -217,8 +229,11 @@ defmodule Mutare.Sandbox.Mirror do
 
   defp stat_key(path) do
     case File.lstat(path, time: :posix) do
-      {:ok, %File.Stat{size: size, mtime: mtime, inode: inode}} -> {size, mtime, inode}
-      {:error, _} -> nil
+      {:ok, %File.Stat{type: :regular, size: size, mtime: mtime, inode: inode}} ->
+        {size, mtime, inode}
+
+      _ ->
+        nil
     end
   end
 
@@ -273,7 +288,7 @@ defmodule Mutare.Sandbox.Mirror do
 
   # Each mirrors one source entry and returns its manifest entry (`t:manifest_entry/0`) — computed only
   # under a manifest (`known` is `:none` without one).
-  defp mirror_source(root, sandbox, rel, {:regular, _mode}, known) do
+  defp mirror_source(root, sandbox, rel, {:regular, mode}, known) do
     case vouched(known, root, sandbox, rel) do
       nil ->
         root_key = stat_key(Path.join(root, rel))
@@ -282,10 +297,10 @@ defmodule Mutare.Sandbox.Mirror do
 
         if known == :none,
           do: nil,
-          else: {:mirrored, root_key, stat_key(Path.join(sandbox, rel)), digest(content)}
+          else: {:mirrored, root_key, stat_key(Path.join(sandbox, rel)), mode, digest(content)}
 
-      entry ->
-        entry
+      {:mirrored, root_key, sandbox_key, _old_mode, digest} ->
+        {:mirrored, root_key, sandbox_key, mode, digest}
     end
   end
 
@@ -303,10 +318,11 @@ defmodule Mutare.Sandbox.Mirror do
 
   # A source a generated override replaces: recorded by what the override was generated from,
   # or, for one that derives from no project file, by its content.
-  defp record_override({_content, origin}) when is_binary(origin),
-    do: {:overridden, digest(origin)}
-
-  defp record_override({content, :generated}), do: {:overridden, digest(content)}
+  defp record_override(sandbox, rel, {content, origin}) do
+    %File.Stat{type: :regular, mode: mode} = File.lstat!(Path.join(sandbox, rel))
+    bytes = if origin == :generated, do: content, else: origin
+    {:overridden, Bitwise.band(mode, @permission_bits), digest(bytes)}
+  end
 
   # A source symlink is recreated as a symlink carrying the *same* raw target — the link is
   # never followed, so a link pointing outside the project is copied, not chased, and nothing

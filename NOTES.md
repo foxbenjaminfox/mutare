@@ -1885,6 +1885,23 @@ mirrored one, so a file that stops being overridden is never taken as mirrored. 
 version recorded an override with no sandbox stat, which compared equal to the stat of a
 missing file, so a copy deleted after it stopped being overridden was never restored.)
 
+**Cached files still need ordinary parents; records still need the safe writer (2026-10-17).**
+Moving a settled sandbox directory outside the sandbox and replacing it with a symlink leaves
+every cached file stat unchanged: `lstat` follows links in parent components. The cache then
+skipped materialisation, the mode pass could chmod the external copy, and pruning removed the
+link, leaving required inputs missing. The cache now repairs parents before accepting a
+regular file's stats. The manifest is written with `Mirror.put_file_if_changed/3`, so neither
+a manifest symlink nor a linked `_build` can redirect its write outside the sandbox.
+
+**Coverage digests include permissions (2026-10-17).** Making a bundled helper executable can
+change what tests cover without changing any bytes. Each regular manifest entry now keeps its
+permission bits beside its content hash; the digest coverage sees combines both. A mode-only
+change can still reuse cached bytes, while invalidating coverage, including under `:full`.
+Overrides keep their origin's content hash and their materialised permissions, even when the
+source is absent or was a symlink. The manifest format changed so older content-only entries
+are rebuilt. Regressions cover displaced parents, linked record paths, unchanged mtimes, and
+a helper whose executable bit enables a test that kills a previously uncovered mutant.
+
 ### Keyword-`do:` normalization (formatter workaround) `[done, watch Elixir]`
 `Mutare.Transform.Render` flips every block-wrapped pair key back to a plain atom
 before rendering, because of how the stdlib normalizer reads a wrapped key.
