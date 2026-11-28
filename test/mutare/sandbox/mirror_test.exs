@@ -415,6 +415,8 @@ defmodule Mutare.Sandbox.MirrorTest do
       put(ctx.root, "cli/target/CACHEDIR.TAG", tag)
       put(ctx.root, "cli/target/debug/build.bin", "bin")
       put(ctx.root, "cli/src/main.rs", "fn main() {}")
+      # `deps` itself may be tagged (to keep it out of a backup, say), as well as a dependency.
+      put(ctx.root, "deps/CACHEDIR.TAG", tag)
       put(ctx.root, "deps/dep/CACHEDIR.TAG", tag)
       put(ctx.root, "deps/dep/mix.exs", "dep")
       put(ctx.root, "notes/CACHEDIR.TAG", "not the signature")
@@ -423,6 +425,7 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       assert Map.keys(digests) |> Enum.sort() == [
                "cli/src/main.rs",
+               "deps/CACHEDIR.TAG",
                "deps/dep/CACHEDIR.TAG",
                "deps/dep/mix.exs",
                "lib/a.ex",

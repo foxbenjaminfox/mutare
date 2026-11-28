@@ -1859,8 +1859,10 @@ diverge on it):
   that writes one means "nothing reads this": `uv` tags a project's `.venv`, and a suite
   that shells out to a tool installed there would lose it. Open question; the tag is
   honoured for now.
-- Neither is judged under `deps/`: Mix owns that tree, and a git dependency's checkout (its
-  `.git` directory included) is needed.
+- Neither is judged at `deps` or under it: Mix owns that tree, and a git dependency's
+  checkout (its `.git` directory included) is needed. (The first version exempted only what
+  lay under `deps/`, so a tag on `deps` itself, put there to keep it out of a backup,
+  dropped every dependency.)
 
 Not excluded: `node_modules`. Nothing marks it as regenerable, and a suite may shell out to a
 tool installed there. The stat cache below takes away its per-run cost; only the first copy

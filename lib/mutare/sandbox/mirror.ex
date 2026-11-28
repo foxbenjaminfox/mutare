@@ -469,10 +469,12 @@ defmodule Mutare.Sandbox.Mirror do
   # skips other checkouts and caches"): another checkout of the project's own repository (an
   # agent's linked worktree, under `.claude/worktrees`), or a directory tagged as a cache by the
   # Cache Directory Tagging Specification's `CACHEDIR.TAG` (a Rust `target/`), whose contents
-  # are by definition regenerable. Nothing under `deps/` is judged: Mix owns that tree, and a
-  # git dependency's checkout is needed.
+  # are by definition regenerable. Neither `deps` nor anything under it is judged: Mix owns
+  # that tree, and a git dependency's checkout is needed.
   defp foreign?(root, path, children, repository) do
-    not String.starts_with?(rel_path(root, path), "deps/") and
+    rel = rel_path(root, path)
+
+    rel != "deps" and not String.starts_with?(rel, "deps/") and
       (own_worktree?(path, children, repository) or cache_dir?(path, children))
   end
 
