@@ -55,6 +55,24 @@ defmodule Mutare.Sandbox.MirrorTest do
       assert digests["lib/a.ex"] == :crypto.hash(:sha256, "old")
     end
 
+    test "an override whose source the root no longer holds is recorded by its origin", ctx do
+      # The scan read lib/a.ex; it was deleted before the sandbox was materialised.
+      put(ctx.root, "test/a_test.exs", "t")
+
+      assert {:ok, digests} =
+               sync(ctx, %{
+                 "lib/a.ex" => {"metamutant of a", "a"},
+                 "test/bootstrap.exs" => {"generated", :generated}
+               })
+
+      assert digests == %{
+               "lib/a.ex" => :crypto.hash(:sha256, "a"),
+               "test/a_test.exs" => :crypto.hash(:sha256, "t")
+             }
+
+      assert Mirror.digests(ctx.manifest) == digests
+    end
+
     test "a file the last sync overrode is mirrored again, even when its copy is gone", ctx do
       put(ctx.root, "lib/a.ex", "a")
       age(ctx.root)

@@ -87,9 +87,9 @@ defmodule Mutare.Sandbox.Mirror do
   The rule assumes the filesystem's clock and the system's agree, as Mix's own staleness
   check does.
 
-  A source a generated override replaces is recorded by its origin's digest (`t:override/0`);
-  the override itself is compared byte for byte on every sync, so nothing vouches for its
-  copy.
+  A source a generated override replaces is recorded by its origin's digest (`t:override/0`),
+  even when the root no longer holds it — the sandbox does; the override itself is compared
+  byte for byte on every sync, so nothing vouches for its copy.
   """
   @spec sync(Path.t(), Path.t(), %{Path.t() => override()},
           exclude: [String.t()],
@@ -114,13 +114,22 @@ defmodule Mutare.Sandbox.Mirror do
     source_set = MapSet.new(sources, fn {rel, _kind} -> rel end)
     managed = MapSet.union(source_set, MapSet.new(managed_extras ++ Map.keys(overrides)))
 
-    entries =
+    mirrored =
       for {rel, kind} <- sources, into: %{} do
         case Map.fetch(overrides, rel) do
           {:ok, override} -> {rel, record_override(override)}
           :error -> {rel, mirror_source(root, sandbox, rel, kind, known)}
         end
       end
+
+    # A source the run read and the root no longer holds (deleted or renamed since the scan)
+    # is still in the sandbox, as its override, so it is recorded as one.
+    entries =
+      for {rel, {_content, origin} = override} <- overrides,
+          is_binary(origin),
+          not MapSet.member?(source_set, rel),
+          into: mirrored,
+          do: {rel, record_override(override)}
 
     for {rel, {content, _origin}} <- overrides, do: put_file_if_changed(sandbox, rel, content)
 
