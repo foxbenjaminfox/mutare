@@ -102,7 +102,7 @@ defmodule Mutare.Sandbox.Seed do
     # reading the record or deleting caches; guarding only the record write is too late.
     Mirror.ensure_directory!(sandbox, Path.join(["_build", Invocation.mix_env(), "lib"]))
     sandbox_lib = Path.join([sandbox, "_build", Invocation.mix_env(), "lib"])
-    recorded = read_lock(record_path(sandbox))
+    recorded = read_record(sandbox)
     lock = sandbox_lock(sandbox)
 
     drop_relocked_deps(sandbox_lib, recorded, lock, dep_names)
@@ -143,8 +143,15 @@ defmodule Mutare.Sandbox.Seed do
   defp kept_entries(_sandbox_lib, :error, {:ok, _lock}), do: {:ok, %{}}
   defp kept_entries(_sandbox_lib, _recorded, :error), do: :error
 
-  defp record_path(sandbox),
-    do: Path.join([sandbox, "_build", Invocation.mix_env(), @lock_record])
+  defp record_rel, do: Path.join(["_build", Invocation.mix_env(), @lock_record])
+
+  # The record is Mutare's own, in a kept sandbox: read only as a regular file there.
+  defp read_record(sandbox) do
+    case Mirror.read_contained(sandbox, record_rel()) do
+      {:ok, contents} -> parse_lock(contents, Path.join(sandbox, record_rel()))
+      :error -> :error
+    end
+  end
 
   # The `mix.lock` the sandbox's Mix reads — the original's, mirrored — as a map from dep
   # name to entry. A project with no lock has no locked deps; a lock Mutare cannot read is
@@ -156,10 +163,16 @@ defmodule Mutare.Sandbox.Seed do
   end
 
   # The lock file is an Elixir map literal; Mix reads it the same way. The record is
-  # read with it too.
+  # parsed with it too.
   defp read_lock(path) do
-    with {:ok, contents} <- File.read(path),
-         {:ok, quoted} <- Code.string_to_quoted(contents, file: path, emit_warnings: false),
+    case File.read(path) do
+      {:ok, contents} -> parse_lock(contents, path)
+      {:error, _reason} -> :error
+    end
+  end
+
+  defp parse_lock(contents, path) do
+    with {:ok, quoted} <- Code.string_to_quoted(contents, file: path, emit_warnings: false),
          {%{} = lock, _binding} <- Code.eval_quoted(quoted) do
       {:ok, Map.new(lock, fn {name, entry} -> {to_string(name), entry} end)}
     else
@@ -174,14 +187,14 @@ defmodule Mutare.Sandbox.Seed do
   defp write_record(sandbox, {:ok, entries}) do
     Mirror.put_file_if_changed(
       sandbox,
-      Path.join(["_build", Invocation.mix_env(), @lock_record]),
+      record_rel(),
       inspect(entries, limit: :infinity, printable_limit: :infinity)
     )
   end
 
   defp write_record(sandbox, :error) do
     Mirror.ensure_directory!(sandbox, Path.join("_build", Invocation.mix_env()))
-    File.rm_rf!(record_path(sandbox))
+    File.rm_rf!(Path.join(sandbox, record_rel()))
     :ok
   end
 

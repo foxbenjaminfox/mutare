@@ -19,8 +19,14 @@ defmodule Mutare.Sandbox.MirrorTest do
     File.write!(path, content)
   end
 
+  defp digests(%{sandbox: sandbox, manifest: manifest}),
+    do: Mirror.digests(sandbox, Path.relative_to(manifest, sandbox))
+
   defp sync(%{root: root, sandbox: sandbox, manifest: manifest}, overrides \\ %{}) do
-    Mirror.sync(root, sandbox, overrides, exclude: ["_build"], manifest: manifest)
+    Mirror.sync(root, sandbox, overrides,
+      exclude: ["_build"],
+      manifest: Path.relative_to(manifest, sandbox)
+    )
   end
 
   # Wait out the current second. A manifest vouches for a file only when both its stats are
@@ -49,11 +55,11 @@ defmodule Mutare.Sandbox.MirrorTest do
         :erlang.term_to_binary({2, System.os_time(:second), %{}})
       )
 
-      assert Mirror.digests(ctx.manifest) == nil
+      assert digests(ctx) == nil
       assert {:ok, digests} = sync(ctx)
       assert Map.keys(digests) == ["lib/a.ex"]
       assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "a"
-      assert Mirror.digests(ctx.manifest) == digests
+      assert digests(ctx) == digests
     end
 
     test "replaces a manifest symlink without changing its target", ctx do
@@ -67,7 +73,7 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       assert File.read!(outside) == "leave me alone"
       assert File.lstat!(ctx.manifest).type == :regular
-      assert Mirror.digests(ctx.manifest) == digests
+      assert digests(ctx) == digests
     end
 
     test "replaces a manifest's symlinked parent without writing outside the sandbox", ctx do
@@ -80,7 +86,31 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       assert File.read!(Path.join(outside, "manifest")) == "leave me alone"
       assert File.lstat!(Path.dirname(ctx.manifest)).type == :directory
-      assert Mirror.digests(ctx.manifest) == digests
+      assert digests(ctx) == digests
+    end
+
+    test "is read only as a regular file below real directories", ctx do
+      put(ctx.root, "lib/a.ex", "a")
+      assert {:ok, digests} = sync(ctx)
+      assert digests(ctx) == digests
+
+      # A link at the manifest, or at its parent, would read a file outside the sandbox.
+      outside = Path.join(ctx.tmp_dir, "outside")
+      File.mkdir_p!(outside)
+      File.rename!(ctx.manifest, Path.join(outside, "manifest"))
+      File.ln_s!(Path.join(outside, "manifest"), ctx.manifest)
+      assert digests(ctx) == nil
+
+      File.rm!(ctx.manifest)
+      File.rm_rf!(Path.dirname(ctx.manifest))
+      File.ln_s!(outside, Path.dirname(ctx.manifest))
+      assert digests(ctx) == nil
+
+      # A FIFO would block the read.
+      File.rm!(Path.dirname(ctx.manifest))
+      File.mkdir_p!(Path.dirname(ctx.manifest))
+      {_, 0} = System.cmd("mkfifo", [ctx.manifest])
+      assert digests(ctx) == nil
     end
 
     test "records the digest of every source, an overridden one's of its origin", ctx do
@@ -92,7 +122,7 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       assert digests == original
       assert Map.keys(digests) |> Enum.sort() == ["lib/a.ex", "test/a_test.exs"]
-      assert Mirror.digests(ctx.manifest) == digests
+      assert digests(ctx) == digests
       assert File.read!(Path.join(ctx.sandbox, "lib/a.ex")) == "generated"
     end
 
@@ -123,7 +153,7 @@ defmodule Mutare.Sandbox.MirrorTest do
                })
 
       assert digests == original
-      assert Mirror.digests(ctx.manifest) == digests
+      assert digests(ctx) == digests
     end
 
     test "a file the last sync overrode is mirrored again, even when its copy is gone", ctx do
@@ -184,7 +214,7 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       assert {:ok, changed} = sync(ctx)
       refute changed["lib/a.ex"] == digests["lib/a.ex"]
-      assert Mirror.digests(ctx.manifest) == changed
+      assert digests(ctx) == changed
     end
 
     test "a later sync mirrors an in-place edit that restores the mtime", ctx do
@@ -293,7 +323,7 @@ defmodule Mutare.Sandbox.MirrorTest do
         end
 
         assert {:ok, changed} = sync(ctx, overrides)
-        assert Mirror.digests(ctx.manifest) == changed
+        assert digests(ctx) == changed
 
         for {rel, digest} <- changed do
           assert digest == original[rel] == (mode == 0o644)

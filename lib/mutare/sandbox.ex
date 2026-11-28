@@ -123,6 +123,8 @@ defmodule Mutare.Sandbox do
   # evaluates it inert.
   @compile_watcher Macro.to_string(Invocation.compile_watcher_ast())
   @config_rel "config/config.exs"
+  # The mirror's manifest of a kept sandbox, sandbox-relative (`Mutare.Sandbox.Mirror.sync/4`).
+  @manifest Path.join("_build", ".mutare_mirror")
   @config_bootstrap """
   # ---- injected by Mutare: halt when the spawning Mutare process dies --------
   #{@owner_watcher}
@@ -223,7 +225,7 @@ defmodule Mutare.Sandbox do
       sandbox,
       overrides,
       [exclude: @excluded, managed: [Ownership.marker_name()]] ++
-        if(options.keep_sandbox, do: [manifest: manifest_path(sandbox)], else: [])
+        if(options.keep_sandbox, do: [manifest: @manifest], else: [])
     )
 
     # Avoid recompiling unchanged dependencies on the one `mix compile` by seeding
@@ -280,8 +282,6 @@ defmodule Mutare.Sandbox do
   @spec compiled(Path.t(), Options.t()) :: :ok
   def compiled(sandbox, %Options{keep_sandbox: true}), do: Seed.record_lock(sandbox)
   def compiled(_sandbox, %Options{keep_sandbox: false}), do: :ok
-
-  defp manifest_path(sandbox), do: Path.join([sandbox, "_build", ".mutare_mirror"])
 
   @doc false
   @spec release_lock(Lock.t() | nil) :: :ok

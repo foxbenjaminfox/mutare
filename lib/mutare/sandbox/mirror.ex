@@ -106,13 +106,13 @@ defmodule Mutare.Sandbox.Mirror do
   def sync(root, sandbox, overrides, opts) do
     exclude = Keyword.fetch!(opts, :exclude)
     managed_extras = Keyword.get(opts, :managed, [])
-    manifest_path = Keyword.get(opts, :manifest)
+    manifest = Keyword.get(opts, :manifest)
     started = System.os_time(:second)
     # `:none` without a manifest; an empty record when the manifest is new or unreadable.
     known =
       cond do
-        is_nil(manifest_path) -> :none
-        manifest = read_manifest(manifest_path) -> manifest
+        is_nil(manifest) -> :none
+        known = read_manifest(sandbox, manifest) -> known
         true -> %{started: 0, entries: %{}}
       end
 
@@ -140,8 +140,8 @@ defmodule Mutare.Sandbox.Mirror do
 
     prune(sandbox, managed, exclude)
 
-    if manifest_path do
-      write_manifest(sandbox, manifest_path, started, entries)
+    if manifest do
+      write_manifest(sandbox, manifest, started, entries)
       {:ok, Map.new(entries, fn {rel, entry} -> {rel, entry_digest(entry)} end)}
     else
       :ok
@@ -149,11 +149,12 @@ defmodule Mutare.Sandbox.Mirror do
   end
 
   @doc """
-  The source digests the last sync with `manifest` recorded, or `nil` when there is none.
+  The source digests the last sync of `sandbox` with `manifest` (sandbox-relative) recorded,
+  or `nil` when there is none.
   """
-  @spec digests(Path.t()) :: %{Path.t() => binary()} | nil
-  def digests(manifest) do
-    case read_manifest(manifest) do
+  @spec digests(Path.t(), Path.t()) :: %{Path.t() => binary()} | nil
+  def digests(sandbox, manifest) do
+    case read_manifest(sandbox, manifest) do
       %{entries: entries} ->
         Map.new(entries, fn {rel, entry} -> {rel, entry_digest(entry)} end)
 
@@ -184,8 +185,8 @@ defmodule Mutare.Sandbox.Mirror do
 
   @manifest_format 4
 
-  defp read_manifest(path) do
-    with {:ok, binary} <- File.read(path),
+  defp read_manifest(sandbox, manifest) do
+    with {:ok, binary} <- read_contained(sandbox, manifest),
          {@manifest_format, started, entries} <- decode(binary) do
       %{started: started, entries: entries}
     else
@@ -199,10 +200,10 @@ defmodule Mutare.Sandbox.Mirror do
     ArgumentError -> :error
   end
 
-  defp write_manifest(sandbox, path, started, entries) do
+  defp write_manifest(sandbox, manifest, started, entries) do
     put_file_if_changed(
       sandbox,
-      Path.relative_to(path, sandbox),
+      manifest,
       :erlang.term_to_binary({@manifest_format, started, entries})
     )
   end
@@ -240,6 +241,28 @@ defmodule Mutare.Sandbox.Mirror do
   end
 
   defp digest(content), do: :crypto.hash(:sha256, content)
+
+  @doc """
+  The content of the regular file at `rel` inside `sandbox`, or `:error` when anything else
+  is there — nothing, a link, a FIFO — or when one of its parents is not a real directory.
+  The read-side counterpart of `put_file_if_changed/3`, for what a kept sandbox holds of
+  Mutare's own: a link left at it, or above it, would redirect the read outside the sandbox,
+  and a FIFO would block it.
+  """
+  @spec read_contained(Path.t(), Path.t()) :: {:ok, binary()} | :error
+  def read_contained(sandbox, rel) do
+    {parents, [_name]} = rel |> Path.split() |> Enum.split(-1)
+
+    if real_dirs?(sandbox, parents),
+      do: read_regular(Path.join(sandbox, rel)),
+      else: :error
+  end
+
+  defp real_dirs?(sandbox, parents) do
+    parents
+    |> Enum.scan(sandbox, &Path.join(&2, &1))
+    |> Enum.all?(&match?({:ok, %File.Stat{type: :directory}}, File.lstat(&1)))
+  end
 
   @doc """
   Write `content` at `rel` inside `sandbox`, only when the bytes differ.
