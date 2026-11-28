@@ -297,6 +297,43 @@ defmodule Mutare.CoverageRunnerTest do
       assert tests_run(result.output) == 2
     end
 
+    test "a test alias's includes cannot replace the covering test names" do
+      %{project: project, sandbox: sandbox} =
+        Project.build(:tests_alias_includes, %{
+          "mix.exs" => """
+          defmodule TestsAliasIncludes.MixProject do
+            use Mix.Project
+            def project do
+              [app: :tests_alias_includes, version: "0.1.0",
+               aliases: [test: ["test --include extra --exclude alias_excluded"]]]
+            end
+          end
+          """,
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+            test "covers add", do: assert(Calc.add(2, 3) == 5)
+            @tag :extra
+            test "unrelated included test", do: assert(true)
+            @tag :alias_excluded
+            test "excluded by the alias", do: flunk("alias exclusion was lost")
+          end
+          """
+        })
+
+      for selection <- [:coverage, :tests] do
+        assert {:ok, run} =
+                 Mutare.run(project,
+                   sandbox: sandbox,
+                   mutators: @probe,
+                   test_selection: selection
+                 )
+
+        assert [%Result{status: :killed}] = run.results
+      end
+    end
+
     test "--per-file (:coverage) opts out, running the whole covering file" do
       %{project: project, sandbox: sandbox} = two_test_project(:tests_optout)
 

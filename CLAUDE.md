@@ -260,7 +260,7 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/3` reads
   it to refine a harness error into a kill — NOTES "A test that failed before the run
   crashed is a kill" — and a clean exit in which no test ran into `:no_test_ran`. A `:tests` selection's names reach the run the same way, as a file
-  (`MUTARE_TEST_NAMES`) the appended filter reads, in `Mutare.Sandbox.Command.TestNames`. `Mutare.Transform` emits the selectors/coverage into the
+  (`MUTARE_TEST_NAMES`) the Mix launcher reads inside the VM, in `Mutare.Sandbox.Command.TestNames`. `Mutare.Transform` emits the selectors/coverage into the
   metamutant; `Mutare.Sandbox` emits the reader/watchers/helper into the bootstrap (and the
   owner-death watcher into `config/config.exs`, so it guards the one compile too — NOTES
   "Owner-death reaping"). Change one half in isolation and the metamutant stops responding. (The selection key is

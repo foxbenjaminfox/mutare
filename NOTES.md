@@ -9271,14 +9271,19 @@ starts, 600 take 0.5 s.
 Narrowed selections here carry a median of 67 names (p90 105), where the launcher costs
 a fraction of a second; the cliff is for code nearly every test runs, which is common in an
 application (authorisation, a repo wrapper). `Command.TestNames` writes the names to a file
-only that run uses and arms it through an env var; the test bootstrap, appended after the
-user's helper, makes the `{:test, name}` filters ExUnit's includes and adds `:test` to its
-excludes, which is what `--only` does. (The first version added the names to the helper's
-includes; a helper's `include:` then ran more tests than named. Never fewer, but not what
-`--only` runs.) Appending matters: a helper's `ExUnit.start(exclude: …)` replaces the
-exclude list, and `mix test` merges into its own configuration only the excludes the helper
-left, adding none of its own when its command line has no filter. The names are a term, so
-nothing in one needs escaping.
+only that run uses and arms it through an env var. Its launcher reads them inside the VM
+and adds the `--include test:<name> --exclude test` filters of `--only` to Mix's arguments,
+then calls `Mix.CLI.main/1`, the same entry point as the normal `mix` script. The shell
+launcher never sees the expanded arguments. The names are a term, so nothing in one needs
+escaping.
+
+The first implementation set ExUnit's filters after the user's helper. Replacing the
+helper's includes avoided running extra tests, but Mix re-applies its CLI options after
+the helper, including those supplied by a `test` alias. An alias `test --include extra`
+replaced the names while leaving `exclude: [:test]`: only unrelated `:extra` tests ran,
+and a killed mutant survived (2026-10-17). Passing the filters through Mix itself preserves
+them across that configuration step, with the native `--only` filter semantics: alias
+includes are additive, helper includes are replaced, and helper excludes are retained.
 
 `--only` also fails a run in which no test was executed, which a `:tests` selection had
 relied on: a name the probe recorded that no longer matches (built from something that

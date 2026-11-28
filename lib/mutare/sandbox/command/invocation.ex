@@ -168,11 +168,19 @@ defmodule Mutare.Sandbox.Command.Invocation do
   run); for a schema mutant, `Selector.environment/1` splits its `{file, local_id}`
   into the namespace and integer environment variables, and integer calls clear any
   inherited namespace.
+
+  A named selection starts through `elixir` with `TestNames.launcher/0`, which adds the
+  names to Mix's arguments inside the VM before entering its normal CLI.
   """
   @spec mix(Path.t(), [String.t()], Mutare.RuntimeId.t(), run_opts()) ::
           {String.t(), non_neg_integer()}
   def mix(sandbox, args, mutant_id, opts \\ []) do
-    System.cmd("mix", args,
+    {executable, args} =
+      if opts[:test_names],
+        do: {"elixir", ["-e", TestNames.launcher(), "--" | args]},
+        else: {"mix", args}
+
+    System.cmd(executable, args,
       cd: sandbox,
       stderr_to_stdout: true,
       env: environment(mutant_id, opts)
