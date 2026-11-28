@@ -132,6 +132,21 @@ defmodule Mutare.Sandbox.CommandTest do
     test "fresh paths are distinct" do
       refute FailureWitness.fresh_path() == FailureWitness.fresh_path()
     end
+
+    test "interrupted markers are absent evidence and leave the exit classification intact" do
+      path = FailureWitness.fresh_path()
+      on_exit(fn -> File.rm(path) end)
+
+      for marker <- ["", "f", "faile", "r", "ra", "n", "non", "unknown"] do
+        File.write!(path, marker)
+        assert FailureWitness.take(path) == :none
+        refute File.exists?(path)
+
+        for {status, outcome} <- [{1, :harness_error}, {124, :timeout}, {137, :sigkilled}] do
+          assert Command.outcome(status, "", :none) == outcome
+        end
+      end
+    end
   end
 
   describe "outcome/3 refines a harness error with the run's output" do

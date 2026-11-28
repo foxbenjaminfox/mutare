@@ -29,8 +29,10 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
 
   Formatters receive events as casts, so the witness races whatever ends the run abnormally:
   the VM can halt before the file is written. A `failed` file proves a test failed; a
-  missing one proves nothing about a run that crashed. `Mutare.Sandbox.Command.outcome/3`
-  therefore reads a failure only to refine the harness-error bucket into a kill.
+  missing or incomplete one proves nothing about a run that crashed. A halt during a
+  write can leave an empty or partial marker, which `take/1` treats as absent evidence.
+  `Mutare.Sandbox.Command.outcome/3` therefore reads a failure only to refine the
+  harness-error bucket into a kill.
 
   A run that exits `0` did not end abnormally: ExUnit stops each formatter, synchronously,
   after it has handled every event of the suite, before `mix test` returns. So after exit
@@ -52,7 +54,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   @typedoc """
   What a run's witness file says: `:test_failed` when a test failed, `:test_ran` when one
   passed and none failed, `:no_test` when the formatter started and saw no test finish, and
-  `:none` when there is no file — no evidence either way (see the moduledoc).
+  `:none` when there is no complete marker — no evidence either way (see the moduledoc).
   """
   @type t :: :test_failed | :test_ran | :no_test | :none
 
@@ -81,6 +83,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
         {:ok, "failed"} -> :test_failed
         {:ok, "ran"} -> :test_ran
         {:ok, "none"} -> :no_test
+        {:ok, _incomplete} -> :none
         {:error, :enoent} -> :none
       end
 

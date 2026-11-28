@@ -5195,6 +5195,8 @@ It does not replace the exit-code contract, which is what the report originally 
 - **It must not crash itself**: it writes with `File.write/2`, not `File.write!/2`, since a
   raising formatter ends the run at teardown — turning a clean `101` into the very harness
   error it exists to see past.
+  The reader likewise treats an empty or partial marker as absent evidence: a timeout or
+  SIGKILL can interrupt a write after truncation. Only complete markers refine the exit code.
 - **It is appended after the user's helper**, to the formatters that helper configured. `mix
   test --formatter` would replace that list (`Mix.Tasks.Test.formatter_opts/1`), and Mix
   re-applies only the options it was given after the helper, so an appended entry survives.
