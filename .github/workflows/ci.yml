@@ -60,9 +60,8 @@ jobs:
 
   # Test matrix. The `~> 1.18` requirement admits every stable Elixir 1.x release
   # from 1.18 onward, so each current release line gets a blocking entry. The
-  # matrix also spans OTP 25-29 across compatible pairings. The development tip
-  # is informational only (continue-on-error) so upstream churn never reds the
-  # run.
+  # matrix also spans OTP 25-29 across compatible pairings. The release candidate
+  # and upstream main are non-blocking checks for upcoming breakage.
   test:
     name: test (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }})
     runs-on: ubuntu-24.04
@@ -81,8 +80,7 @@ jobs:
           # (tested at both ends).
           - { elixir: "1.20", otp: "27" }
           - { elixir: "1.20", otp: "29" }
-          # Elixir's development tip (main). Non-blocking: an early-warning signal
-          # for upcoming breakage, not a gate.
+          - { elixir: "1.21.0-rc.0", otp: "29", allow-failure: true }
           - { elixir: "main", otp: "29", allow-failure: true }
     env:
       MIX_ENV: test
@@ -108,8 +106,7 @@ jobs:
 
       - run: mix deps.get --check-locked
 
-      # The project is kept warnings-clean; on released versions a new warning is
-      # a failure. On main it may flag an upcoming deprecation — non-blocking.
+      # Fail on warnings, including upcoming deprecations on the non-blocking rows.
       - run: mix compile --warnings-as-errors
 
       - run: mix test
