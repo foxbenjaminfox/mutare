@@ -1755,6 +1755,10 @@ Subtleties the sync handles that a naive "don't wipe" wouldn't:
     mix a changed file on every sync and undo the byte-aware mirror it sits next
     to, so the mode is re-applied only when it actually differs, and the mtime
     restored afterwards.
+  - The last sync may have made a regular file read-only before the next sync
+    needs to refresh its bytes. Both writers stage changed copies beside the
+    destination and rename them into place with the previous permission bits.
+    Poison recovery also uses the generated-file writer, without a later mode pass.
   - Generated overrides are overlaid **after** the mirror, so a path Mutare owns
     always replaces a copied link (or a copied symlinked parent dir) instead of
     being written *through* it into the real project — the same guarantee

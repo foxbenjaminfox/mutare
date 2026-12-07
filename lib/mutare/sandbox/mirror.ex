@@ -15,6 +15,8 @@ defmodule Mutare.Sandbox.Mirror do
   #
   #   * an unchanged file is never written, so it keeps its mtime — what mix's incremental
   #     compiler keys staleness on (an unconditional copy or write would bump it to now);
+  #   * a changed regular file is replaced with a completed sibling file, so even a read-only
+  #     copy can be refreshed and keeps its permissions until the mode pass;
   #   * nothing is read from or written *through* a symlink: `lstat` everywhere, a source link is
   #     recreated with the same raw target and never followed, and a path a generated file must
   #     land on replaces whatever link (or linked parent directory) sits there;
@@ -128,7 +130,8 @@ defmodule Mutare.Sandbox.Mirror do
 
     for {rel, {content, _origin}} <- overrides, do: put_file_if_changed(sandbox, rel, content)
 
-    for {rel, {:regular, mode}} <- sources, do: mirror_mode_if_changed(sandbox, rel, mode)
+    for {rel, {:regular, mode}} <- sources,
+        do: mirror_mode_if_changed(Path.join(sandbox, rel), mode)
 
     # A source the run read and the root no longer holds (deleted or renamed since the scan)
     # is still in the sandbox, as its override, so it is recorded as one. Take each override's
@@ -255,12 +258,12 @@ defmodule Mutare.Sandbox.Mirror do
     ensure_parent!(sandbox, rel)
 
     case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} ->
+      {:ok, %File.Stat{type: :regular, size: size, mode: mode}} ->
         with %File.Stat{size: ^size} <- File.lstat!(source),
              {:same, digest} <- compare(source, path) do
           digest
         else
-          _differs -> copy(source, path)
+          _differs -> copy(source, path, {:replace, mode})
         end
 
       {:ok, %File.Stat{type: type}} ->
@@ -296,9 +299,9 @@ defmodule Mutare.Sandbox.Mirror do
     end
   end
 
-  defp copy(source, path) do
+  defp copy(source, path, destination \\ :new) do
     File.open!(source, [:read, :raw, :binary], fn from ->
-      File.open!(path, [:write, :raw, :binary], fn to ->
+      write_file!(path, destination, fn to ->
         copy_chunks(from, to, :crypto.hash_init(:sha256))
       end)
     end)
@@ -310,7 +313,7 @@ defmodule Mutare.Sandbox.Mirror do
         :crypto.hash_final(hash)
 
       {:ok, chunk} ->
-        :ok = :file.write(to, chunk)
+        write_bytes!(to, chunk)
         copy_chunks(from, to, :crypto.hash_update(hash, chunk))
     end
   end
@@ -340,11 +343,10 @@ defmodule Mutare.Sandbox.Mirror do
   @doc """
   Write `content` at `rel` inside `sandbox`, only when the bytes differ.
 
-  A size check short-circuits the read for the common unchanged-large-file case, so an
-  unchanged file keeps its mtime. The path is materialised *inside* the sandbox even when
-  a symlink sits at it or at one of its parent components: `File.write!/2` would follow the
-  link and mutate the linked file outside the sandbox, so the parents are first recreated as
-  ordinary directories and the target as a regular file.
+  A size check skips the read when the sizes differ. An unchanged file keeps its mtime,
+  and a replacement keeps the previous file's permission bits. A symlink at the path or
+  one of its parents is replaced with a regular file or directory so the write stays
+  inside the sandbox.
   """
   @spec put_file_if_changed(Path.t(), Path.t(), binary()) :: :ok
   def put_file_if_changed(sandbox, rel, content) do
@@ -352,24 +354,54 @@ defmodule Mutare.Sandbox.Mirror do
     ensure_parent!(sandbox, rel)
 
     case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size == byte_size(content) ->
-        unless File.read(path) == {:ok, content}, do: File.write!(path, content)
-
-      {:ok, %File.Stat{type: :regular}} ->
-        File.write!(path, content)
+      {:ok, %File.Stat{type: :regular, size: size, mode: mode}} ->
+        unless size == byte_size(content) and File.read(path) == {:ok, content} do
+          write_file!(path, {:replace, mode}, &write_bytes!(&1, content))
+        end
 
       {:ok, %File.Stat{type: type}} ->
         remove_existing_path!(path, type)
-        File.write!(path, content)
+        write_file!(path, :new, &write_bytes!(&1, content))
 
       {:error, :enoent} ->
-        File.write!(path, content)
+        write_file!(path, :new, &write_bytes!(&1, content))
 
       {:error, reason} ->
         raise File.Error, reason: reason, action: "inspect sandbox file", path: path
     end
 
     :ok
+  end
+
+  @new_file_modes [:write, :raw, :binary, :exclusive]
+
+  defp write_file!(path, :new, write), do: File.open!(path, @new_file_modes, write)
+
+  # Keep the old mode for callers without a mode pass (e.g. poison recovery). Rename only
+  # after closing the sibling file, so a failed write leaves the previous copy intact.
+  defp write_file!(path, {:replace, mode}, write) do
+    suffix = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+    temporary = Path.join(Path.dirname(path), ".mutare-#{suffix}.tmp")
+    file = File.open!(temporary, @new_file_modes)
+
+    try do
+      result =
+        try do
+          write.(file)
+        after
+          :ok = File.close(file)
+        end
+
+      mirror_mode_if_changed(temporary, Bitwise.band(mode, @permission_bits))
+      File.rename!(temporary, path)
+      result
+    after
+      File.rm(temporary)
+    end
+  end
+
+  defp write_bytes!(file, bytes) do
+    :ok = :file.write(file, bytes)
   end
 
   @doc """
@@ -454,9 +486,7 @@ defmodule Mutare.Sandbox.Mirror do
   # `write_file_info` with only the mode filled in, which resets the file's mtime to *now*.
   # That would hand mix a spuriously-changed file on every sync and undo the whole point of
   # the byte-aware mirror, so the mtime is put back after a real mode change.
-  defp mirror_mode_if_changed(sandbox, rel, mode) do
-    path = Path.join(sandbox, rel)
-
+  defp mirror_mode_if_changed(path, mode) do
     case File.lstat(path, time: :posix) do
       {:ok, %File.Stat{type: :regular, mode: current, mtime: mtime}}
       when Bitwise.band(current, @permission_bits) != mode ->

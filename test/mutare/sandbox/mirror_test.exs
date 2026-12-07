@@ -264,28 +264,67 @@ defmodule Mutare.Sandbox.MirrorTest do
       refute digests["lib/a.ex"] == original["lib/a.ex"]
     end
 
-    test "a file of several chunks is copied, compared and digested whole", ctx do
+    test "a read-only file of several chunks is copied, refreshed and digested whole", ctx do
+      rel = "priv/fixture.bin"
+      source = Path.join(ctx.root, rel)
+      sandboxed = Path.join(ctx.sandbox, rel)
       # Two and a half of the mirror's 1 MiB chunks; the edit lands in the last.
       big = :binary.copy(<<0>>, 2_621_440)
       edited = binary_part(big, 0, 2_621_439) <> <<1>>
-      put(ctx.root, "priv/fixture.bin", big)
-      sandboxed = Path.join(ctx.sandbox, "priv/fixture.bin")
+      put(ctx.root, rel, big)
+      File.chmod!(source, 0o444)
 
       assert {:ok, first} = sync(ctx)
       assert File.read!(sandboxed) == big
+      assert Bitwise.band(File.stat!(sandboxed).mode, 0o7777) == 0o444
       assert {:ok, ^first} = sync(ctx)
 
-      # Same size, so the copies are compared chunk by chunk, and the last one differs.
-      put(ctx.root, "priv/fixture.bin", edited)
+      # An editor replaces the read-only source with another of the same size and mode.
+      put(ctx.root, "edited.bin", edited)
+      replacement = Path.join(ctx.root, "edited.bin")
+      File.chmod!(replacement, 0o444)
+      File.rename!(replacement, source)
+
       assert {:ok, second} = sync(ctx)
       assert File.read!(sandboxed) == edited
-      refute second["priv/fixture.bin"] == first["priv/fixture.bin"]
+      assert Bitwise.band(File.stat!(sandboxed).mode, 0o7777) == 0o444
+      content_hash = :crypto.hash(:sha256, edited)
+      assert second[rel] == :crypto.hash(:sha256, :erlang.term_to_binary({0o444, content_hash}))
+      refute second[rel] == first[rel]
+      assert digests(ctx) == second
 
-      # A copy that already holds the bytes is left as it is.
       File.touch!(sandboxed, {{2000, 1, 1}, {0, 0, 0}})
       %File.Stat{mtime: mtime} = File.stat!(sandboxed)
       assert {:ok, ^second} = sync(ctx)
       assert %File.Stat{mtime: ^mtime} = File.stat!(sandboxed)
+    end
+
+    test "a later sync updates an override of a read-only source", ctx do
+      rel = "lib/a.ex"
+      sandboxed = Path.join(ctx.sandbox, rel)
+      put(ctx.root, rel, "source")
+      File.chmod!(Path.join(ctx.root, rel), 0o444)
+
+      assert {:ok, original} = sync(ctx)
+      assert {:ok, ^original} = sync(ctx, %{rel => {"generated v1", "source"}})
+      assert File.read!(sandboxed) == "generated v1"
+      assert Bitwise.band(File.stat!(sandboxed).mode, 0o7777) == 0o444
+
+      override = %{rel => {"generated v2", "source"}}
+      assert {:ok, ^original} = sync(ctx, override)
+      assert File.read!(sandboxed) == "generated v2"
+      assert Bitwise.band(File.stat!(sandboxed).mode, 0o7777) == 0o444
+      assert digests(ctx) == original
+
+      File.touch!(sandboxed, {{2000, 1, 1}, {0, 0, 0}})
+      %File.Stat{mtime: mtime} = File.stat!(sandboxed)
+      assert {:ok, ^original} = sync(ctx, override)
+      assert %File.Stat{mtime: ^mtime} = File.stat!(sandboxed)
+
+      # Poison recovery writes the metamutant without another permission-mirroring pass.
+      assert :ok = Mirror.put_file_if_changed(ctx.sandbox, rel, "recovered")
+      assert File.read!(sandboxed) == "recovered"
+      assert Bitwise.band(File.stat!(sandboxed).mode, 0o7777) == 0o444
     end
 
     test "a later sync restores a sandbox copy something else changed", ctx do
