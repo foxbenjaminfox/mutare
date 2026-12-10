@@ -3,7 +3,7 @@ defmodule Mutare.Runner.CoverageProbe do
   Select the test files to run for each mutant — coverage-driven test selection.
 
   The probe is a whole-suite run with no mutant active, so a green probe has also
-  checked what `Mutare.Runner.Baseline` checks: `run_green/4` is that single run, timed,
+  checked what `Mutare.Runner.Baseline` checks: `run_green/3` is that single run, timed,
   and `Mutare.Runner` uses it in place of the baseline when it can. `run/4` is the
   probe alone, after a plain baseline has confirmed the suite green and timed it, so
   it never green-checks or times anything.
@@ -56,10 +56,22 @@ defmodule Mutare.Runner.CoverageProbe do
   line cannot observe the mutation, so nothing is lost); `:coverage` is the opt-out
   (`--per-file`) and `:full` the fully conservative escape hatch.
 
-  The narrowing never manufactures a false *kill*: every name emitted is a test that
-  actually ran in one of the included files during the probe. Should none of them match
-  when the mutant runs (a name that varies between runs), no test runs, and the run reaches
-  no verdict (`:no_test_ran`) rather than a survival.
+  Every name emitted is a test that actually ran in one of the included files during the
+  probe. Should none of them match when the mutant runs (a name that varies between runs),
+  no test runs, and the run reaches no verdict (`:no_test_ran`) rather than a survival.
+
+  And a name runs nothing the probe did not. Mix applies the names as one filter over every
+  file it is given, and an included name wins over an excluded tag, so naming a covering
+  test would also run a test of the same name that the suite's configuration excludes (an
+  `:integration` test whose service is down, say), in the same file or another of the
+  selection. Its failure would be recorded as a kill. The probe therefore notes the tests
+  each suite excluded, by file (`Mutare.Coverage`'s `excluded`), and a mutant one of whose
+  covering files excludes a test that shares a covering test's name runs its covering files
+  whole, under the suite's own filters. So does a mutant covered from a file whose
+  exclusions the probe could not establish: it reads them off ExUnit's own filter decision
+  and keeps them only where they add up to ExUnit's count of excluded tests. A run says
+  when that happened (`unknown_exclusions/1`, a `--verbose` line), since nothing else
+  tells whole files run for this reason from whole files run by design.
 
   Coverage is advisory, never authoritative. Anything uncertain — a non-zero
   probe exit, an unreadable dump, or missing capture tables — degrades to
@@ -88,6 +100,7 @@ defmodule Mutare.Runner.CoverageProbe do
   alias Mutare.{Coverage, Schema, Selector, TestSelection}
   alias Mutare.Coverage.Recorder
   alias Mutare.Sandbox.Command.{Exit, Invocation, Output}
+  alias Mutare.Sandbox.Paths
 
   require Logger
 
@@ -129,8 +142,22 @@ defmodule Mutare.Runner.CoverageProbe do
   """
   @type selection :: {:run_all, degrade()} | {:selective, %{pos_integer() => outcome()}}
 
+  @typedoc """
+  The test files whose excluded tests a probe could not establish (`Mutare.Coverage`'s
+  `excluded`): how many, and, for those of a suite where the probe's reading of the filters
+  did not add up to ExUnit's count, each distinct `{derived, counted}` pair. Under `:tests`,
+  a mutant one of them covers runs its covering files whole.
+  """
+  @type unknown_exclusions :: %{
+          test_files: non_neg_integer(),
+          miscounts: [{non_neg_integer(), non_neg_integer() | nil}]
+        }
+
+  @all_known %{test_files: 0, miscounts: []}
+
   @doc """
-  Build the per-mutant test selection (see `t:selection/0`).
+  Build the per-mutant test selection (see `t:selection/0`), with what the probe could not
+  establish of the tests its test files exclude (`t:unknown_exclusions/0`).
 
   Never fails: every uncertainty degrades to the conservative run-all. The
   green check and timing live in `Mutare.Runner.Baseline`, which runs first.
@@ -145,25 +172,47 @@ defmodule Mutare.Runner.CoverageProbe do
   wall clock via the same injected self-halt watcher a per-mutant run uses — an
   overrun exits `Mutare.Sandbox.Command.Exit.timeout/0` and degrades to run-all
   like any other non-zero probe exit (see the moduledoc). The probe adds its own
-  `:coverage` option; `[]` (the default) sets nothing else.
+  `:coverage` option; `[]` (the default) sets nothing else. `:attempts` (default
+  #{@probe_attempts}) is how many times a failed probe run may be attempted in all — fewer
+  when a probe run has already failed before this one.
   """
-  @spec run(Path.t(), Schema.t(), :tests | :coverage | :full, Invocation.run_opts()) ::
-          selection()
+  @spec run(Path.t(), Schema.t(), :tests | :coverage | :full, keyword()) ::
+          {selection(), unknown_exclusions()}
   def run(sandbox, %Schema{} = schema, mode, opts \\ [])
       when mode in [:tests, :coverage, :full] do
     # Absolute paths: an umbrella runs each app's suite with cwd = the app dir, so
     # the dump must land at one fixed place and the test-file paths must be
     # normalised against the sandbox root, not whichever app is running.
-    root = Path.expand(sandbox)
+    root = root(sandbox)
     dump = Path.join(root, Recorder.dump_file())
+    {attempts, opts} = Keyword.pop(opts, :attempts, @probe_attempts)
 
-    with :ok <- attempt_probe(sandbox, root, dump, opts, @probe_attempts),
+    with :ok <- attempt_probe(sandbox, root, dump, opts, attempts),
          {:ok, coverage} <- Coverage.read_dump(dump, Mutare.RuntimeId.index(schema.sites)) do
-      select(mode, schema, coverage)
+      {select(mode, schema, coverage), unknown_exclusions(coverage)}
     else
-      {:error, %{cause: _} = degrade} -> {:run_all, degrade}
-      {:error, error} -> {:run_all, %{cause: :dump_unreadable, error: error}}
+      {:error, %{cause: _} = degrade} ->
+        {{:run_all, degrade}, @all_known}
+
+      {:error, error} ->
+        {{:run_all, %{cause: :dump_unreadable, error: error}}, @all_known}
     end
+  end
+
+  @doc "What `coverage` leaves unknown of the tests its suites excluded (`t:unknown_exclusions/0`)."
+  @spec unknown_exclusions(Coverage.t() | nil) :: unknown_exclusions()
+  def unknown_exclusions(nil), do: @all_known
+
+  def unknown_exclusions(%Coverage{test_files: files, excluded: excluded}) do
+    unknown = for file <- files, not match?(%{^file => %MapSet{}}, excluded), do: file
+
+    miscounts =
+      for file <- unknown,
+          {:miscounted, derived, counted} <- [Map.get(excluded, file)],
+          uniq: true,
+          do: {derived, counted}
+
+    %{test_files: length(unknown), miscounts: Enum.sort(miscounts)}
   end
 
   @doc """
@@ -171,27 +220,31 @@ defmodule Mutare.Runner.CoverageProbe do
   when it passes.
 
   A probe is a whole-suite run with no mutant active, so a green one has checked what
-  `Mutare.Runner.Baseline` checks. Returns `{:ok, ms, selection}` when the run exits green
-  and its dump reads back, else `:not_green` — a red suite, an overrun, or an unusable
-  dump, which the caller tells apart by running the plain baseline. `ms` includes the
-  capture's overhead, which grows with the number of instrumented mutants the suite
-  executes. Takes the same options as `run/4`.
+  `Mutare.Runner.Baseline` checks. Returns `{:ok, ms, coverage}` — the coverage `select/3`
+  decides from — when the run exits green and its dump reads back, else `{:not_green, why}`:
+  `:overran` when the run hit its `:cap`, `:failed` for a red suite or an unusable dump, which
+  the caller tells apart by running the plain baseline. `ms` includes the capture's overhead,
+  which grows with the number of instrumented mutants the suite executes. Takes the same
+  options as `run/4`.
   """
-  @spec run_green(Path.t(), Schema.t(), :tests | :coverage | :full, Invocation.run_opts()) ::
-          {:ok, non_neg_integer(), selection()} | :not_green
-  def run_green(sandbox, %Schema{} = schema, mode, opts \\ [])
-      when mode in [:tests, :coverage, :full] do
-    root = Path.expand(sandbox)
+  @spec run_green(Path.t(), Schema.t(), Invocation.run_opts()) ::
+          {:ok, non_neg_integer(), Coverage.t()} | {:not_green, :overran | :failed}
+  def run_green(sandbox, %Schema{} = schema, opts \\ []) do
+    root = root(sandbox)
     dump = Path.join(root, Recorder.dump_file())
     File.rm(dump)
 
     {micros, {_output, status}} = :timer.tc(fn -> run_probe(sandbox, root, dump, opts) end)
 
-    with true <- Exit.success?(status),
+    with {:status, true} <- {:status, Exit.success?(status)},
          {:ok, coverage} <- Coverage.read_dump(dump, Mutare.RuntimeId.index(schema.sites)) do
-      {:ok, div(micros, 1000), select(mode, schema, coverage)}
+      {:ok, div(micros, 1000), coverage}
     else
-      _ -> :not_green
+      {:status, false} ->
+        if Exit.timed_out?(status), do: {:not_green, :overran}, else: {:not_green, :failed}
+
+      {:error, _unusable} ->
+        {:not_green, :failed}
     end
   end
 
@@ -293,6 +346,12 @@ defmodule Mutare.Runner.CoverageProbe do
       else: %{cause: :probe_failed, exit_status: status}
   end
 
+  # The root the probe's test files are made relative to, inside its VM: the sandbox through
+  # no symlink, since the VM spells each test file through the real directory, and a parent
+  # through a symlink (a macOS temp dir) would leave every path absolute, matching no file the
+  # selection names.
+  defp root(sandbox), do: Paths.resolve(sandbox)
+
   # One instrumented baseline run: the metamutant self-records coverage. A non-zero
   # exit means the dump may be partial (for example `max_failures` can abort before
   # later files run), so the caller treats it as uncertainty → retry/run-all
@@ -359,30 +418,45 @@ defmodule Mutare.Runner.CoverageProbe do
   # `:tests` refines the `:coverage` decision: it narrows a whole-file selection to the
   # individual covering tests when — and only when — every attribution of the id is a concrete,
   # runnable test. It reuses `:coverage` verbatim for everything else, so all of that mode's
-  # conservatism is inherited unchanged:
-  #   * `:no_coverage` and the whole-suite (`:suite`) unlabeled/degraded cases pass through —
-  #     `narrow/3` only touches a non-empty file list;
-  #   * an id in `wholefile` (covered via a `setup_all`/`on_exit`, not a single test) keeps its
-  #     whole covering files — narrowing would drop the covering context;
-  #   * a narrowable id runs the covering tests within its covering files.
+  # conservatism is inherited unchanged: `:no_coverage` and the whole-suite (`:suite`)
+  # unlabeled/degraded cases pass through, and an id in `wholefile` (covered via a
+  # `setup_all`/`on_exit`, not a single test) keeps its whole covering files — narrowing
+  # would drop the covering context.
   defp outcome(:tests, id, coverage) do
     case outcome(:coverage, id, coverage) do
-      {:files, files} = base -> narrow(id, files, coverage) || base
-      other -> other
+      {:files, files} = base ->
+        if MapSet.member?(coverage.wholefile, id),
+          do: base,
+          else: named_selection(files, id, coverage)
+
+      other ->
+        other
     end
   end
 
-  # `{:tests, files, names}` when the id is safely narrowable, else `nil` (keep whole files).
-  # Narrowable = not in `wholefile` (no non-runnable attribution) AND at least one covering test
-  # name — an empty name set can't be narrowed without risking a `mix test --only` "no test
-  # executed" error, so it degrades to the whole-file `:coverage` decision.
-  defp narrow(id, files, %{wholefile: wholefile, by_test: by_test}) do
-    with false <- MapSet.member?(wholefile, id),
-         %MapSet{} = names <- Map.get(by_test, id),
-         false <- MapSet.size(names) == 0 do
-      TestSelection.tests(files, Enum.to_list(names))
-    else
-      _ -> nil
+  # The covering tests by name — unless a name would run more than the probe saw. Mix takes
+  # the names as one filter over every file it is given, and an included name wins over an
+  # excluded tag: a test the suite's configuration excludes runs once a covering test
+  # shares its name, in the same file or another of the selection. That test never ran in
+  # the probe, so nothing says it passes with no mutant, and tests excluded by default are
+  # the ones that need what is not there: its failure would be recorded as a kill. Where
+  # any covering file excludes such a test, or its exclusions are not known, the files run
+  # whole, under the suite's own filters.
+  defp named_selection(files, id, coverage) do
+    groups =
+      for file <- files, do: {file, Enum.to_list(get_in(coverage.test_names, [file, id]) || [])}
+
+    names = for {_file, names} <- groups, name <- names, into: MapSet.new(), do: name
+
+    if Enum.all?(files, &names_run_only_covering?(coverage.excluded, &1, names)),
+      do: TestSelection.covering_tests(groups),
+      else: TestSelection.files(files)
+  end
+
+  defp names_run_only_covering?(excluded, file, names) do
+    case excluded do
+      %{^file => %MapSet{} = out} -> MapSet.disjoint?(out, names)
+      _unknown -> false
     end
   end
 

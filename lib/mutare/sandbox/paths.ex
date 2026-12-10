@@ -53,6 +53,14 @@ defmodule Mutare.Sandbox.Paths do
     end
   end
 
+  @doc """
+  `path`, absolute, through no symbolic link: each component resolved in turn, so the result
+  spells it as the OS reports a working directory there (`File.cwd!/0` in a VM started in it).
+  A component that does not exist ends the resolution; the rest is joined as written.
+  """
+  @spec resolve(Path.t()) :: Path.t()
+  def resolve(path), do: resolve_path(path)
+
   defp overlap(path, root) do
     cond do
       same_path?(path, root) -> "is"

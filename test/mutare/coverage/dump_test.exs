@@ -43,6 +43,7 @@ defmodule Mutare.Coverage.DumpTest do
     assert coverage.unlabeled == MapSet.new()
     assert coverage.by_test == %{}
     assert coverage.wholefile == MapSet.new()
+    assert coverage.test_names == %{}
   end
 
   test "namespaced ids are grouped by file in the dump and read back as runtime identities", %{
@@ -64,6 +65,16 @@ defmodule Mutare.Coverage.DumpTest do
     assert coverage.aggregate == MapSet.new(ids)
     assert coverage.by_file == %{Path.relative_to_cwd(__ENV__.file) => MapSet.new(ids)}
     assert coverage.by_test == Map.new(ids, &{&1, MapSet.new([Atom.to_string(test)])})
+
+    assert coverage.test_names == %{
+             Path.relative_to_cwd(__ENV__.file) => coverage.by_test
+           }
+  end
+
+  test "a case script without a Mix worker witness stays out of the census", %{path: path} do
+    assert :ok = H.dump(:ignored_suite_result)
+    assert {:ok, coverage} = Coverage.read_dump(path)
+    refute MapSet.member?(coverage.test_files, Path.relative_to_cwd(__ENV__.file))
   end
 
   test "recreated tables invalidate cached groups before the next dump", %{path: path} do

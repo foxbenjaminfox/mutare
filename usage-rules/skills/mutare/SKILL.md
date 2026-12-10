@@ -31,8 +31,9 @@ poisoned builds, harness errors, crashed runs, slow runs).
 
 1. **One compile, then one `mix test` OS process per mutant.** Mutare rewrites the
    source into a *metamutant* that embeds every mutant behind a runtime switch,
-   compiles it once in a sandbox copy of the project, runs a baseline, runs a
-   coverage probe, then runs each mutant's covering tests in a fresh BEAM. A mutant
+   compiles it once in a sandbox copy of the project, runs the suite once with no
+   mutant active (the coverage probe, which also checks the suite is green), then
+   runs each mutant's covering tests in a fresh BEAM. A mutant
    costs a BEAM boot plus its covering tests, about a second each on a small
    project; it never costs a recompile. Mutant count and covering-test runtime
    decide how long a run takes.

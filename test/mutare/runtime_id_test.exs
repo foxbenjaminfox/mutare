@@ -206,7 +206,9 @@ defmodule Mutare.RuntimeIdTest do
       by_file: %{"test/b_test.exs" => %{"lib/b.ex" => [1]}},
       unlabeled: %{"lib/a.ex" => [1]},
       by_test: %{"lib/b.ex" => %{1 => ["test b"]}},
-      wholefile: %{"lib/b.ex" => [1]}
+      wholefile: %{"lib/b.ex" => [1]},
+      test_names: %{"test/b_test.exs" => %{"lib/b.ex" => %{1 => ["test b"]}}},
+      test_files: ["test/a_test.exs", "test/b_test.exs"]
     }
 
     File.write!(path, :erlang.term_to_binary(payload))
@@ -217,7 +219,9 @@ defmodule Mutare.RuntimeIdTest do
              by_file: %{"test/b_test.exs" => MapSet.new([17])},
              unlabeled: MapSet.new([3]),
              by_test: %{17 => MapSet.new(["test b"])},
-             wholefile: MapSet.new([17])
+             wholefile: MapSet.new([17]),
+             test_names: %{"test/b_test.exs" => %{17 => MapSet.new(["test b"])}},
+             test_files: MapSet.new(["test/a_test.exs", "test/b_test.exs"])
            }
 
     # Without an index, the same dump reads back as the runtime identities it recorded.
@@ -226,9 +230,10 @@ defmodule Mutare.RuntimeIdTest do
     assert raw.by_test == %{b => MapSet.new(["test b"])}
 
     # An unknown id in *any* field must invalidate the dump, even when its aggregate is valid.
-    empty = Map.new(payload, fn {field, _} -> {field, %{}} end)
+    # Only the census of file paths carries no mutant ids.
+    empty = payload |> Map.new(fn {field, _} -> {field, %{}} end) |> Map.put(:test_files, [])
 
-    for field <- Map.keys(payload) do
+    for field <- Map.keys(payload) -- [:test_files] do
       field_only = Map.merge(empty, Map.take(payload, [field]))
       File.write!(path, :erlang.term_to_binary(field_only))
 

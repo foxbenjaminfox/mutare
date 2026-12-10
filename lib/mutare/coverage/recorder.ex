@@ -467,7 +467,9 @@ defmodule Mutare.Coverage.Recorder do
   Create capture tables in the test-helper process, which owns them through the
   suite. Mode is already initialized; this phase never changes it. Umbrella helpers
   share one set of tables. Recording readiness is enabled only after creation.
-  The helper also checks table existence dynamically for direct calls.
+  The helper also checks table existence dynamically for direct calls. It also notes
+  the modules loaded before the user's helper runs, so `after_suite_ast/0` can tell
+  what the helper loaded.
   """
   @spec tables_ast(:harness | :fixture) :: Macro.t()
   def tables_ast(scope) when scope in [:harness, :fixture] do
@@ -486,6 +488,7 @@ defmodule Mutare.Coverage.Recorder do
         end
 
         :persistent_term.put(unquote(runtime.track_key), true)
+        :persistent_term.put(unquote(runtime.helper_start_key), :erlang.loaded())
       end
     end
   end
@@ -545,7 +548,13 @@ defmodule Mutare.Coverage.Recorder do
 
   `ExUnit.after_suite/1` requires ExUnit to be started, so the dump callback is
   registered after the user's helper even though coverage tracking starts before
-  it.
+  it. The callback hands the helper ExUnit's filter decision under the filters the
+  suite ran with, from which the helper notes the tests the suite excluded
+  (`HelperTemplate.suite_finished/2`): the helper itself is compiled with the target's
+  application, which does not depend on ExUnit. The same point marks what the helper loaded: a case module's script loaded by
+  then is no test file of the suite's census. And there the helper's compiler tracer
+  starts, before Mix requires the test files, to identify each file Mix hands a compiler
+  worker (`HelperTemplate.trace/2`).
   """
   @spec after_suite_ast() :: Macro.t()
   def after_suite_ast do
@@ -554,7 +563,19 @@ defmodule Mutare.Coverage.Recorder do
 
     quote do
       if :persistent_term.get(unquote(mode_key), false) do
-        ExUnit.after_suite(&unquote(helper).dump/1)
+        unquote(helper).helpers_loaded()
+
+        Code.put_compiler_option(
+          :tracers,
+          Enum.uniq([unquote(helper) | Code.get_compiler_option(:tracers)])
+        )
+
+        ExUnit.after_suite(fn stats ->
+          config = ExUnit.configuration()
+          {include, exclude} = ExUnit.Filters.normalize(config[:include], config[:exclude])
+          decide = &ExUnit.Filters.eval(include, exclude, &1, &2)
+          unquote(helper).suite_finished(stats, decide)
+        end)
       end
     end
   end

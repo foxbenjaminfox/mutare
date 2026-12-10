@@ -21,7 +21,8 @@ defmodule Mutare.Runner.OutcomePolicyTest do
              boot_failure: :harness_error,
              sigkilled: :harness_error,
              failed_then_crashed: :killed,
-             no_test_ran: :harness_error
+             no_test_ran: :harness_error,
+             selection_unrun: :harness_error
            }
 
     assert Map.new(OutcomePolicy.outcomes(), &{&1, OutcomePolicy.retry(&1)}) == %{
@@ -35,7 +36,8 @@ defmodule Mutare.Runner.OutcomePolicyTest do
              boot_failure: :boot_contention,
              sigkilled: :none,
              failed_then_crashed: :none,
-             no_test_ran: :none
+             no_test_ran: :none,
+             selection_unrun: :none
            }
   end
 
@@ -63,7 +65,8 @@ defmodule Mutare.Runner.OutcomePolicyTest do
              boot_failure: :no_verdict,
              sigkilled: :no_verdict,
              failed_then_crashed: :crashed_after_kill,
-             no_test_ran: :no_verdict
+             no_test_ran: :no_verdict,
+             selection_unrun: :no_verdict
            }
   end
 

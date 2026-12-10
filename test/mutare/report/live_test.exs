@@ -379,6 +379,38 @@ defmodule Mutare.Report.LiveTest do
       assert line =~ "1 of 1 covered mutant runs the whole suite"
     end
 
+    test "verbose says when per-test selection is off because exclusions are unknown" do
+      lead = "  ↺ per-test selection is off for "
+
+      note = fn unknown, opts ->
+        coverage([unknown_exclusions: unknown] ++ opts)
+        |> Lines.coverage_notes(true)
+        |> Enum.at(1)
+      end
+
+      assert note.(%{test_files: 0, miscounts: []}, []) == nil
+
+      assert note.(%{test_files: 3, miscounts: [{5, 4}]}, []) ==
+               lead <>
+                 "3 test files, whose mutants run them whole: Mutare read 5 excluded tests " <>
+                 "off the suite's filters where ExUnit counted 4"
+
+      assert note.(%{test_files: 1, miscounts: []}, []) ==
+               lead <>
+                 "1 test file, whose mutants run it whole: Mutare could not read which of " <>
+                 "their tests the suite's filters exclude"
+
+      assert note.(%{test_files: 2, miscounts: [{1, 0}, {2, nil}]}, []) =~
+               "Mutare read 1 excluded test off the suite's filters where ExUnit counted 0, " <>
+                 "and Mutare read 2 excluded tests off the suite's filters and ExUnit gave no count"
+
+      # Only where single tests were asked for, and only under --verbose.
+      unknown = %{test_files: 3, miscounts: [{5, 4}]}
+      assert note.(unknown, mode: :coverage) == nil
+      assert note.(unknown, mode: :full) == nil
+      assert Lines.coverage_notes(coverage(unknown_exclusions: unknown), false) == []
+    end
+
     test "an umbrella's whole-suite run is named as the app's" do
       assert [line] = Lines.coverage_notes(coverage(suite: 2, app_scoped?: true), false)
       assert line =~ "run the whole suite of its app and dependents:"

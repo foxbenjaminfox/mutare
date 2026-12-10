@@ -1510,7 +1510,10 @@ Verified Mix mechanics that shape the later steps (Elixir source):
   app's suite runs with cwd = its own dir — so the coverage helper writes the dump
   to an absolute path (`MUTARE_COV_DUMP`) and normalises test-file keys against the
   sandbox root (`MUTARE_COV_ROOT`), not cwd, or it would scatter N partial dumps
-  with app-relative keys.
+  with app-relative keys. That root is the sandbox through no symlink
+  (`Sandbox.Paths.resolve/1`): the VM spells a required file through the real directory, so a
+  root spelled through a symlinked parent — a macOS temp dir, the default kept sandbox's —
+  shortened nothing, and every test file kept an absolute path no app's test directory holds.
 
 Staged delivery (each a commit): **(1, done)** copy-root/mutate-scope split +
 detection + umbrella discovery + `--app`/`--workspace`; classification is inert
@@ -5534,7 +5537,7 @@ the hundreds of per-mutant runs, bought for correctness and a clean contract —
 `Baseline.run/1` is the only thing that can abort with `:baseline_failed`;
 `CoverageProbe.run/3` can't fail (it returns a bare `selection`).
 
-### The probe is the baseline `[done]` (2026-10-10)
+### The probe is the baseline `[done]` (2026-10-10, revised 2026-10-13)
 *(Revises the entry above: the split stands, but the plain baseline now runs only when it is needed.)*
 
 Every run made two whole-suite runs before its first mutant: the baseline, then the probe.
@@ -5542,7 +5545,7 @@ Every run made two whole-suite runs before its first mutant: the baseline, then 
 scoped reruns the interactive loop is made of.
 
 The probe runs no mutant, so a green probe has already checked what the baseline checks:
-`CoverageProbe.run_green/4` times one instrumented run and `Runner` uses it as both. What it
+`CoverageProbe.run_green/3` times one instrumented run and `Runner` uses it as both. What it
 cannot stand for:
 
 - **Its time, on a broad run.** The capture costs per executed instrumented site. Scoped, it
@@ -5554,12 +5557,134 @@ cannot stand for:
   cap allows anyway — so the plain baseline runs, after the probe, exactly when the selection
   holds a whole-suite run (`CoverageProbe.broad_runs?/1`).
 - **A failure.** A probe that is not green (red, overrun, unreadable dump) leaves the verdict
-  to the plain baseline, which tells a red suite (abort) from a probe problem (retry, then
-  run-all), as before. A red suite costs one extra run over the old order.
-- **`:baseline_runs` > 1**, a flakiness check of plain runs: the old order.
+  to the plain baseline, which tells a red suite (abort) from a probe problem (one more
+  probe, then run-all), as before. A red suite costs one extra run over the old order.
+  A probe that overran its cap is probed again only when the baseline gives a larger cap;
+  under the same cap it would overrun again.
+- **`:baseline_runs` > 1**, a flakiness check of plain runs, which runs first.
 
 Before any baseline there is no cap to derive the probe's from, so a probe standing for the
-baseline is uncapped unless `:probe_timeout` is set — as the baseline itself always was.
+baseline is uncapped unless `:probe_timeout` or `:timeout` is set — as the baseline itself
+always was.
+
+### What a run ran is its census, not its arguments `[done]` (2026-11-26)
+
+A mutant's run was taken to have run what it was given: `mix test <files>` to run those
+files, and a `:tests` selection's names to say which of their tests ran. Neither holds. Mix
+decides what a list of paths runs, and a `test` alias passing `--partitions` runs a slice of
+it — of `a` and `c` together, `a` alone, though each alone runs — so a survivor of `[a, c]`
+had met only `a`'s tests. The failure witness now keeps a census beside its marker: the file
+of each test module whose run ExUnit announces — before it filters tests, so a file whose
+tests were all excluded counts as loaded (`FailureWitness.census/1`). A clean run that did
+not load every file its selection named is `:selection_unrun`, no verdict. Without a census — an alias that replaces
+the formatters (`--formatter`) displaces the witness — nothing can be told, and the mutant's
+own verdict stands as before. A file is matched by the path the target's VM spelled it with,
+and failing that by device and inode: the VM spells it through the real directory, which a
+sandbox path through a symlink (a macOS temp dir) does not.
+
+**The census counts tests, not only files** (2026-11-27). A name the probe recorded can
+match nothing now — a name built from the clock, as the last test of
+`failure_witness_runner_test` builds one — while the selection's other names still run and
+pass: the census saw the file, and the mutant survived a selection whose killer never ran.
+The witness now also lists each test whose body ran (passed or failed; not excluded, skipped
+or invalidated by `setup_all`), by the name a selection gives it. A pass is
+`:selection_unrun` unless a test of every selected name ran (`Command.ran_selection?/3`).
+Such a selection stays without a verdict, as one that ran no test already did; running its
+files whole instead would give one, at the price of a second run per such mutant.
+
+**A name is a test of one file, and a census is one app's** (2026-12-09). The census listed
+names without their files, as the `test:` filter matches them, so a test that ran in one
+selected file stood for a test of the same name in another. Each test is now listed with its
+module's file, a `:tests` selection carries each covering file with the names the probe saw
+there (`TestSelection.covering_tests/1`), and a name is looked for in its own file
+(`Command.selection_evidence/3`). File and name are each Base64 on the line, since either
+may hold a newline.
+
+An umbrella runs one suite per app, and an alias may replace the formatters of one app only.
+The census then held what the other apps ran and read as the whole run's, so every selection
+reaching into the unwitnessed app had left a file out: `:selection_unrun`, no verdict, however
+its tests went. The after-suite callback, which no option displaces, now notes for each suite
+whether the formatter saw it, by the app's directory, and the evidence has three values: a
+selection reaching into an unwitnessed app is `:unknown`, unless a witnessed app already
+shows a file or a test left out. `:unknown` is read as a missing census always was: the
+mutant's own run stands. An app's directory is its VM's working directory, spelled through
+no symlink, so it is matched as a file is: by spelling, then by device and inode. A suite Mix
+matched no test file for is not an unwitnessed one. Mix runs it with no formatter at all, so
+that the after-suite callbacks still fire: an app whose `--partitions` slice of the selection
+is empty, say. (A draft took that for a displaced formatter, and a mutant passed a selection
+half of which never loaded.) Nothing was displaced there and nothing loaded, so it counts as
+witnessed.
+
+**A name runs every test that bears it** (2026-12-10). A census says what a mutant's run
+left out, not what it ran besides. Mix applies a `:tests` selection's names as one filter
+over every file of the run, and an included name beats an excluded tag. So the commonest
+case was an unguarded one: `UnitTest "works"` covers a mutant
+and cannot kill it, `ServiceTest "works"` in the same file is tagged `:integration`, which
+the helper excludes, and fails for want of its service. The mutant's run named `works`,
+ran both, and recorded the second's failure as a kill, though nothing had shown that test
+passing with no mutant. The fix is at the selection, not a check after it: a check can only
+stop the run, and here nothing is wrong with the suite. `Coverage` carries the names each
+suite excluded, per test file, and `CoverageProbe.named_selection/3` names a mutant's
+covering tests only
+where no covering file excludes a test of one of those names. Elsewhere the covering files
+run whole, as `--per-file` runs them.
+Selecting by `file:line` instead of by name would run exactly the covering tests and need
+no fallback, at the price of recording each test's line and of a second vocabulary beside
+names; not done.
+
+Where the excluded names come from was settled second. The first version armed the failure
+witness for the probe and read its census: the formatter is told of every excluded test.
+But a `test` alias passing `--formatter` displaces it, the exclusions of such a project
+were then unknown, and unknown has to mean whole files — per-test narrowing lost for the
+whole project, over an option that has nothing to do with filters. So the coverage helper
+derives them instead, in the after-suite callback nothing displaces
+(`HelperTemplate.suite_finished/2`): it asks ExUnit's own decision function
+(`ExUnit.Filters.eval/4` under the suite's normalized filters, handed in by the callback
+since the helper is compiled with the target's application and calls nothing of ExUnit's
+by name) about each test of each case module loaded since the last suite ended. That last
+clause is the umbrella: one VM runs a suite per app, each under its own filters, and calls
+every helper's callback evaluated so far. What the helper re-derives is one step of
+`ExUnit.Runner` — the tags it adds before deciding (`test`, `module`, `async`,
+`test_group`) — and that step is ExUnit's to change without notice. So the answer is
+checked against the one thing ExUnit does tell the callback, its count of excluded tests
+(a parameterized module counts once per parameter map): a suite whose derived count
+differs keeps no exclusions, and its files run whole. A module that does not read as a
+case (a stand-in exporting `__ex_unit__/0`) costs its own file only. The count cannot tell
+two errors that cancel from none, which was accepted: both readings would have to be wrong
+about different tests of one suite.
+
+A suite that does not add up says so. Its results are right either way, so the only trace
+was each mutant's `selection` reading `:files`, which is also what the fix looks like where
+it works as designed — and the mismatch can be a project's own and permanent (a case module
+compiled with `register: false` whose tests carry an excluded tag: read off the filters,
+never run). The helper keeps the two counts for the files of such a suite (`miscounted`),
+`Coverage` marks them (`{:miscounted, derived, counted}` where the names would be), and
+`{:coverage_done, summary}` carries how many test files are affected
+(`CoverageProbe.unknown_exclusions/1`). A `--verbose` line, not a warning: nothing is
+wrong with the verdicts, and a permanent mismatch would warn on every run. Our own guard
+against the other cause, an ExUnit that prepares tags differently, is the runner tests
+that assert `selection: :tests` in a project whose helper excludes a tag.
+
+### The probe's census of test files `[done]` (2026-12-09)
+
+The probe's dump lists every test file the run loaded (`Coverage`'s `test_files`): the
+source of each ExUnit case module in a script Mix itself selected and required. What a run
+says of the tests its suites excluded is counted over it (`CoverageProbe.unknown_exclusions/1`).
+Mix's own selection rule —
+`test_pattern` before Elixir 1.17, `test_load_filters` since, per app, and applied to
+explicit paths too — is not re-derived; nor is `Code.required_files/0` any help, since it
+lists the files Mix required as well. Instead the helper installs a compiler tracer where
+the helpers end (`HelperTemplate.trace/2`), and a case script is a test file only where the
+tracer saw its compilation start in the worker Mix's parallel require gave that very file:
+the compiler notes each worker's file and parent in its process dictionary
+(`:elixir_compiler_file`, `:elixir_compiler_info`), and the parent must be the process that
+ran the test helpers. A case script loaded by the end of the test helpers, or from inside a
+test file, is not one: Mix did not select it. `HelperTemplate.helpers_loaded/0` marks, where
+each helper ends, the case scripts loaded since it began (`Recorder.tables_ast/1` notes the
+loaded modules then): an umbrella's apps run one after another in one VM, and a snapshot of
+everything loaded would leave an earlier app's test files out of the census. The two keys
+are the compiler's own, not an interface. Should a release move them, no script is
+recognised, and the census is empty: no verdict rests on it.
 
 ### Configurable mutators — `{module, opts}` `[done]`
 A custom mutator can be **parametrized**: a `:mutators` entry may be `{module, opts}`

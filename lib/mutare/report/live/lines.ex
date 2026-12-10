@@ -165,15 +165,48 @@ defmodule Mutare.Report.Live.Lines do
   the whole-suite news, if any, in every mode — a `⚠` when the probe degraded to run-all
   (naming why), a `↺` when mutants nobody asked to run the whole suite will (covered, too,
   from a process no test owns) — then, in verbose, the `✓` selection breakdown with the
-  derived cap. A `:full` run asked for whole-suite runs, so it gets no news line. Whole-suite
-  runs are the one cost that makes a run look stuck, so their line is not a verbose detail.
+  derived cap, and a `↺` when per-test selection is off for some test files because what
+  they exclude could not be established. A `:full` run asked for whole-suite runs, so it gets
+  no news line. Whole-suite runs are the one cost that makes a run look stuck, so their line
+  is not a verbose detail.
   """
   @spec coverage_notes(map(), boolean()) :: [String.t()]
   def coverage_notes(summary, verbose?) do
     Enum.reject(
-      [coverage_news(summary), if(verbose?, do: detail_line({:coverage_done, summary}))],
+      [
+        coverage_news(summary),
+        if(verbose?, do: detail_line({:coverage_done, summary})),
+        if(verbose?, do: exclusions_note(summary))
+      ],
       &is_nil/1
     )
+  end
+
+  # Whole covering files where single tests were asked for, and not by design: the probe
+  # could not say which tests these files' suites exclude
+  # (`Mutare.Runner.CoverageProbe.unknown_exclusions/1`), and a name re-includes an excluded
+  # test that shares it. Nothing else tells this from a mutant whose files run whole because
+  # such a test exists.
+  defp exclusions_note(%{
+         mode: :tests,
+         run_all?: false,
+         unknown_exclusions: %{test_files: files, miscounts: miscounts}
+       })
+       when files > 0 do
+    "  ↺ per-test selection is off for #{files} test file#{plural(files)}, whose mutants run " <>
+      "#{if files == 1, do: "it", else: "them"} whole: #{exclusions_unknown(miscounts)}"
+  end
+
+  defp exclusions_note(_summary), do: nil
+
+  defp exclusions_unknown([]),
+    do: "Mutare could not read which of their tests the suite's filters exclude"
+
+  defp exclusions_unknown(miscounts) do
+    Enum.map_join(miscounts, ", and ", fn {derived, counted} ->
+      "Mutare read #{derived} excluded test#{plural(derived)} off the suite's filters " <>
+        if(counted, do: "where ExUnit counted #{counted}", else: "and ExUnit gave no count")
+    end)
   end
 
   # Run-all: the reason, and what it costs.

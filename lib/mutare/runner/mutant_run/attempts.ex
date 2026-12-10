@@ -15,14 +15,15 @@ defmodule Mutare.Runner.MutantRun.Attempts do
   @boot_failure_retries 4
 
   @enforce_keys [:harness_budget, :harness_left, :boot_left, :confirmations_left, :duration_ms]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [earlier_timeout?: false]
 
   @opaque t :: %__MODULE__{
             harness_budget: non_neg_integer(),
             harness_left: non_neg_integer(),
             boot_left: non_neg_integer(),
             confirmations_left: non_neg_integer(),
-            duration_ms: non_neg_integer()
+            duration_ms: non_neg_integer(),
+            earlier_timeout?: boolean()
           }
 
   @type decision :: {:retry, :immediate | :backoff, t()} | {:confirm, t()} | {:done, Result.t()}
@@ -64,10 +65,14 @@ defmodule Mutare.Runner.MutantRun.Attempts do
          | confirmations_left: state.confirmations_left - 1,
            harness_left: state.harness_budget,
            boot_left: @boot_failure_retries,
-           duration_ms: duration
+           duration_ms: duration,
+           earlier_timeout?: state.earlier_timeout? or result.outcome == :timeout
        }}
     else
-      {:done, %{result | duration_ms: duration}}
+      # A pass or infrastructure failure ends unanimity. Only a unanimous kill can
+      # depend on an earlier timeout, whatever the final attempt reports.
+      earlier_timeout? = state.earlier_timeout? and OutcomePolicy.kill?(result.outcome)
+      {:done, %{result | duration_ms: duration, earlier_timeout?: earlier_timeout?}}
     end
   end
 end

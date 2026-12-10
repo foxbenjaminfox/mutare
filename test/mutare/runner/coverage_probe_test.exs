@@ -6,12 +6,30 @@ defmodule Mutare.Runner.CoverageProbeTest do
 
   # A coverage dump shaped exactly as `Mutare.Coverage.read_dump/1` returns (MapSets throughout).
   defp coverage(fields) do
+    test_names =
+      fields[:test_names] ||
+        Map.new(fields[:by_file] || %{}, fn {file, ids} ->
+          {file, Map.take(fields[:by_test] || %{}, ids)}
+        end)
+
+    # Each covering file's exclusions are known, and it has none, unless the test says.
+    excluded =
+      Map.new(
+        fields[:excluded] || Map.new(fields[:by_file] || %{}, fn {file, _} -> {file, []} end),
+        fn
+          {file, names} when is_list(names) -> {file, MapSet.new(names)}
+          {file, miscounted} -> {file, miscounted}
+        end
+      )
+
     %{
       aggregate: MapSet.new(fields[:aggregate] || []),
       by_file: Map.new(fields[:by_file] || %{}, fn {f, ids} -> {f, MapSet.new(ids)} end),
       unlabeled: MapSet.new(fields[:unlabeled] || []),
       by_test: Map.new(fields[:by_test] || %{}, fn {id, names} -> {id, MapSet.new(names)} end),
-      wholefile: MapSet.new(fields[:wholefile] || [])
+      test_names: test_names,
+      wholefile: MapSet.new(fields[:wholefile] || []),
+      excluded: excluded
     }
   end
 
@@ -26,7 +44,12 @@ defmodule Mutare.Runner.CoverageProbeTest do
           by_test: %{1 => ["test alpha", "test beta"]}
         )
 
-      assert {:selective, %{1 => {:tests, ["test/a_test.exs"], ["test alpha", "test beta"]}}} =
+      assert {:selective,
+              %{
+                1 =>
+                  {:tests, ["test/a_test.exs"],
+                   [{"test/a_test.exs", ["test alpha", "test beta"]}]}
+              }} =
                CoverageProbe.select(:tests, schema([1]), cov)
     end
 
@@ -35,12 +58,104 @@ defmodule Mutare.Runner.CoverageProbeTest do
         coverage(
           aggregate: [7],
           by_file: %{"test/a_test.exs" => [7], "test/b_test.exs" => [7]},
-          by_test: %{7 => ["test in b", "test in a"]}
+          test_names: %{
+            "test/a_test.exs" => %{7 => ["test shared"]},
+            "test/b_test.exs" => %{7 => ["test in b", "test shared"]}
+          }
         )
 
       assert {:selective,
-              %{7 => {:tests, ["test/a_test.exs", "test/b_test.exs"], ["test in a", "test in b"]}}} =
+              %{
+                7 =>
+                  {:tests, ["test/a_test.exs", "test/b_test.exs"],
+                   [
+                     {"test/a_test.exs", ["test shared"]},
+                     {"test/b_test.exs", ["test in b", "test shared"]}
+                   ]}
+              }} =
                CoverageProbe.select(:tests, schema([7]), cov)
+    end
+
+    # A name is one filter over every file Mix is given, and it wins over an excluded tag: the
+    # excluded test would run under the mutant, though no run with no mutant ever ran it.
+    test "a name an excluded test shares, in any covering file, keeps the covering files whole" do
+      fields = [
+        aggregate: [7],
+        by_file: %{"test/a_test.exs" => [7], "test/b_test.exs" => [7]},
+        test_names: %{
+          "test/a_test.exs" => %{7 => ["test shared"]},
+          "test/b_test.exs" => %{7 => ["test in b"]}
+        }
+      ]
+
+      whole = {:files, ["test/a_test.exs", "test/b_test.exs"]}
+      select = &CoverageProbe.select(:tests, schema([7]), coverage(fields ++ [excluded: &1]))
+
+      # In another file of the selection, or another module of the same file.
+      for file <- ["test/a_test.exs", "test/b_test.exs"] do
+        other = hd(["test/a_test.exs", "test/b_test.exs"] -- [file])
+        excluded = %{file => ["test shared"], other => []}
+        assert {:selective, %{7 => ^whole}} = select.(excluded)
+      end
+
+      # An excluded test no covering test shares a name with is left out either way.
+      unrelated = %{"test/a_test.exs" => ["test other"], "test/b_test.exs" => []}
+      assert {:selective, %{7 => {:tests, _files, _names}}} = select.(unrelated)
+    end
+
+    test "a covering file of a suite that did not add up keeps the covering files whole" do
+      cov =
+        coverage(
+          aggregate: [1],
+          by_file: %{"test/a_test.exs" => [1], "test/b_test.exs" => [1]},
+          by_test: %{1 => ["test alpha"]},
+          excluded: %{"test/a_test.exs" => [], "test/b_test.exs" => {:miscounted, 3, 2}}
+        )
+
+      assert {:selective, %{1 => {:files, ["test/a_test.exs", "test/b_test.exs"]}}} =
+               CoverageProbe.select(:tests, schema([1]), cov)
+    end
+
+    test "unknown_exclusions/1 counts the test files not known, and names each miscount once" do
+      coverage = fn excluded ->
+        %Mutare.Coverage{
+          aggregate: MapSet.new(),
+          by_file: %{},
+          unlabeled: MapSet.new(),
+          by_test: %{},
+          wholefile: MapSet.new(),
+          test_names: %{},
+          test_files: MapSet.new(for name <- ~w(a b c d), do: "test/#{name}_test.exs"),
+          excluded: excluded
+        }
+      end
+
+      known = for name <- ~w(a b c d), into: %{}, do: {"test/#{name}_test.exs", MapSet.new()}
+      assert CoverageProbe.unknown_exclusions(coverage.(known)) == %{test_files: 0, miscounts: []}
+      assert CoverageProbe.unknown_exclusions(nil) == %{test_files: 0, miscounts: []}
+
+      # `a` is known, `b` and `c` are of one suite that did not add up, `d` was not read.
+      mixed = %{
+        "test/a_test.exs" => MapSet.new(["test x"]),
+        "test/b_test.exs" => {:miscounted, 3, 2},
+        "test/c_test.exs" => {:miscounted, 3, 2}
+      }
+
+      assert CoverageProbe.unknown_exclusions(coverage.(mixed)) ==
+               %{test_files: 3, miscounts: [{3, 2}]}
+    end
+
+    test "a covering file whose exclusions are not known keeps the covering files whole" do
+      cov =
+        coverage(
+          aggregate: [1],
+          by_file: %{"test/a_test.exs" => [1], "test/b_test.exs" => [1]},
+          by_test: %{1 => ["test alpha"]},
+          excluded: %{"test/a_test.exs" => []}
+        )
+
+      assert {:selective, %{1 => {:files, ["test/a_test.exs", "test/b_test.exs"]}}} =
+               CoverageProbe.select(:tests, schema([1]), cov)
     end
 
     test "an id with a non-narrowable (setup_all/on_exit) attribution keeps its whole covering files" do
@@ -67,6 +182,13 @@ defmodule Mutare.Runner.CoverageProbeTest do
         )
 
       assert {:selective, %{3 => :suite}} = CoverageProbe.select(:tests, schema([3]), cov)
+    end
+
+    test "an id covered only from an unlabeled process runs the whole suite" do
+      cov = coverage(aggregate: [3], unlabeled: [3])
+
+      assert {:selective, %{3 => :suite}} = CoverageProbe.select(:tests, schema([3]), cov)
+      assert {:selective, %{3 => :suite}} = CoverageProbe.select(:coverage, schema([3]), cov)
     end
 
     test "a covered id with no per-test names falls back to whole covering files" do

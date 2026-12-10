@@ -45,6 +45,12 @@ defmodule Mutare.Runner.MutantRun.AttemptsTest do
     assert Enum.count(trace, &match?({_, :confirm}, &1)) == 2
   end
 
+  test "a final assertion failure retains the timeout unanimity depended on" do
+    {result, _} = run([:timeout, :failed], 0, 2)
+    assert result.outcome == :failed
+    assert result.earlier_timeout?
+  end
+
   test "a persistent startup kill spends its budget again for each confirmation" do
     {result, trace} = run(List.duplicate(:app_start_failure, 10), 0, 2)
     assert result.outcome == :app_start_failure
@@ -82,11 +88,19 @@ defmodule Mutare.Runner.MutantRun.AttemptsTest do
       confirmations = Enum.count(trace, &match?({_, :confirm}, &1))
       last = List.last(settled)
 
+      earlier_timeout? =
+        OutcomePolicy.kill?(last.outcome) and
+          Enum.any?(Enum.drop(settled, -1), &(&1.outcome == :timeout))
+
       length(trace) <= kills * (1 + harness + 4) and
         confirmations < kills and
         Enum.all?(Enum.drop(settled, -1), &OutcomePolicy.kill?(&1.outcome)) and
         (not OutcomePolicy.kill?(result.outcome) or length(settled) == kills) and
-        result == %{last | duration_ms: Enum.sum(Enum.map(settled, & &1.duration_ms))} and
+        result == %{
+          last
+          | duration_ms: Enum.sum(Enum.map(settled, & &1.duration_ms)),
+            earlier_timeout?: earlier_timeout?
+        } and
         valid_budgets?(trace, harness)
     end
   end

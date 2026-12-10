@@ -144,6 +144,7 @@ defmodule Mutare.Runner.MutantRun do
       partition: partition,
       site: site,
       status: OutcomePolicy.status(result.outcome),
+      earlier_timeout?: result.earlier_timeout?,
       duration_ms: result.duration_ms,
       output: result.output,
       exit_status: result.exit_status,
@@ -202,6 +203,17 @@ defmodule Mutare.Runner.MutantRun do
       "#{site_ref(site)} — no test ran: the tests the coverage probe saw cover this mutant " <>
         "were all excluded, or matched none of the names it recorded (a test whose name " <>
         "changes from run to run, say). Not counted as killed or survived."
+    )
+  end
+
+  # The run passed, but did not run all of its selection: a test file it named, or a test of
+  # a name it named.
+  defp warn_no_verdict(%Site{} = site, %{outcome: :selection_unrun}) do
+    Logger.warning(
+      "#{site_ref(site)} — the run passed, but did not run every test the coverage probe " <>
+        "saw cover this mutant: Mix ran a slice of the files it was given (a `test` alias " <>
+        "passing --partitions, say), or a name the probe recorded matched no test (a test " <>
+        "whose name changes from run to run, say). Not counted as killed or survived."
     )
   end
 

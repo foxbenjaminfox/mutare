@@ -105,6 +105,78 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert crashed.outcome == :failed_then_crashed
   end
 
+  test "a pass that did not load every selected file reaches no verdict" do
+    # The `test` alias passes `--partitions 2`: of `a` and `b` together Mix runs `a` alone.
+    %{project: project} =
+      Project.build(:witness_partitions, %{
+        "mix.exs" => """
+        defmodule WitnessPartitions.MixProject do
+          use Mix.Project
+
+          def project do
+            [app: :witness_partitions, version: "0.1.0", aliases: [test: ["test --partitions 2"]]]
+          end
+        end
+        """,
+        "test/a_test.exs" =>
+          "defmodule ATest do\n  use ExUnit.Case\n  test(\"a\", do: :ok)\nend\n",
+        "test/b_test.exs" =>
+          "defmodule BTest do\n  use ExUnit.Case\n  test(\"b\", do: :ok)\nend\n",
+        "test/test_helper.exs" =>
+          "ExUnit.start()\n" <> Macro.to_string(Command.FailureWitness.install_ast())
+      })
+
+    assert {_, 0} = Project.compile(project)
+
+    run =
+      &Command.timed_test(project, {:files, &1}, Mutare.Selector.baseline(),
+        partition: [{"MIX_TEST_PARTITION", "1"}]
+      )
+
+    assert %{outcome: :selection_unrun, exit_status: 0} =
+             run.(["test/a_test.exs", "test/b_test.exs"])
+
+    assert %{outcome: :passed} = run.(["test/b_test.exs"])
+  end
+
+  test "a named run passes only when a test of every name ran" do
+    # The helper excludes `:integration`, which a name re-includes; a skipped test never runs.
+    %{project: project} =
+      Project.build(:witness_names, %{
+        "test/a_test.exs" => """
+        defmodule ATest do
+          use ExUnit.Case
+
+          test "plain", do: :ok
+
+          @tag :integration
+          test "integration", do: :ok
+
+          @tag :skip
+          test "skipped", do: :ok
+        end
+        """,
+        "test/test_helper.exs" =>
+          "ExUnit.start(exclude: [:integration])\n" <>
+            Macro.to_string(Command.FailureWitness.install_ast())
+      })
+
+    assert {_, 0} = Project.compile(project)
+
+    run =
+      &Command.timed_test(
+        project,
+        {:tests, ["test/a_test.exs"], &1},
+        Mutare.Selector.baseline()
+      )
+
+    assert %{outcome: :passed} = run.(["test plain"])
+    assert %{outcome: :passed} = run.(["test integration", "test plain"])
+    assert %{outcome: :selection_unrun, exit_status: 0} = run.(["test gone", "test plain"])
+    assert %{outcome: :selection_unrun} = run.(["test plain", "test skipped"])
+    assert %{outcome: :no_test_ran} = run.(["test skipped"])
+  end
+
   test "a failure in an umbrella's earlier app outlives a later app's pass" do
     # `a` fails a test; `b` then passes one and halts at its teardown, off the exit-code
     # contract (a crash there would still exit with `a`'s failure code). The witness file is
@@ -157,55 +229,96 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert crashed.outcome == :failed_then_crashed
   end
 
-  test "whether a test ran is witnessed in an umbrella whose aliases replace the formatters" do
-    # Each app's `test` alias passes `--formatter`, which replaces the formatters its helper
+  # An umbrella app with one passing test, whose `test` alias is `aliases`.
+  defp witness_app(name, aliases) do
+    module = name |> to_string() |> Macro.camelize()
+
+    %{
+      files: %{
+        "mix.exs" => """
+        defmodule #{module}.MixProject do
+          use Mix.Project
+
+          def project do
+            [
+              app: #{inspect(name)},
+              version: "0.1.0",
+              build_path: "../../_build",
+              config_path: "../../config/config.exs",
+              deps_path: "../../deps",
+              lockfile: "../../mix.lock",
+              aliases: #{inspect(aliases)}
+            ]
+          end
+        end
+        """,
+        "lib/#{name}.ex" => "defmodule #{module} do\n  def one, do: 1\nend\n",
+        "test/#{name}_test.exs" => """
+        defmodule #{module}Test do
+          use ExUnit.Case
+          test "in #{name}", do: assert(#{module}.one() == 1)
+        end
+        """,
+        "test/test_helper.exs" =>
+          "ExUnit.start()\n" <> Macro.to_string(Command.FailureWitness.install_ast())
+      }
+    }
+  end
+
+  test "a named selection spans an umbrella when only one app replaces the formatter" do
+    # `b`'s `test` alias passes `--formatter`, which replaces the formatters its helper
     # configured, the witness's among them; and in an umbrella Mix only notes that an app's
     # filters excluded every test, where a single project's run would fail. So the
     # after-suite half of the witness is all that tells a run in which no named test ran
-    # from one in which one did.
-    app = fn name ->
-      module = name |> to_string() |> Macro.camelize()
+    # from one in which one did; and the census, which `a`'s formatter kept, speaks for
+    # `a`'s files alone.
+    %{umbrella: umbrella} =
+      Umbrella.build(:witness_alias, %{
+        a: witness_app(:a, []),
+        b: witness_app(:b, test: ["test --formatter ExUnit.CLIFormatter"])
+      })
 
-      %{
-        files: %{
-          "mix.exs" => """
-          defmodule #{module}.MixProject do
-            use Mix.Project
-
-            def project do
-              [
-                app: #{inspect(name)},
-                version: "0.1.0",
-                build_path: "../../_build",
-                config_path: "../../config/config.exs",
-                deps_path: "../../deps",
-                lockfile: "../../mix.lock",
-                aliases: [test: ["test --formatter ExUnit.CLIFormatter"]]
-              ]
-            end
-          end
-          """,
-          "lib/#{name}.ex" => "defmodule #{module} do\n  def one, do: 1\nend\n",
-          "test/#{name}_test.exs" => """
-          defmodule #{module}Test do
-            use ExUnit.Case
-            test "in #{name}", do: assert(#{module}.one() == 1)
-          end
-          """,
-          "test/test_helper.exs" =>
-            "ExUnit.start()\n" <> Macro.to_string(Command.FailureWitness.install_ast())
-        }
-      }
-    end
-
-    %{umbrella: umbrella} = Umbrella.build(:witness_alias, %{a: app.(:a), b: app.(:b)})
     assert {_, 0} = Project.compile(umbrella)
 
     files = ["apps/a/test/a_test.exs", "apps/b/test/b_test.exs"]
     run = &Command.timed_test(umbrella, {:tests, files, [&1]}, Mutare.Selector.baseline())
 
+    Command.RunDir.with_dir(fn dir ->
+      assert {_, 0} =
+               Command.Invocation.mix(umbrella, ["test" | files], Mutare.Selector.baseline(),
+                 failure_witness: dir
+               )
+
+      census = Command.FailureWitness.census(dir)
+      assert Command.selection_evidence(umbrella, {:files, [hd(files)]}, census) == :ran
+      assert Command.selection_evidence(umbrella, {:files, files}, census) == :unknown
+    end)
+
     assert %{outcome: :no_test_ran, exit_status: 0} = run.("test in neither")
     assert %{outcome: :passed} = run.("test in b")
+  end
+
+  test "an umbrella app Mix ran no test file of left its selected file out" do
+    # `b`'s `test` alias passes `--partitions 2`, and its one test file is in the other
+    # slice. Mix runs such a suite with no formatter at all, so that the after-suite
+    # callbacks still fire: nothing displaced the witness there, and the app loaded nothing.
+    # Read as an app the witness could not see, its file would count as run, and the mutant
+    # as surviving tests that never ran.
+    %{umbrella: umbrella} =
+      Umbrella.build(:witness_empty_slice, %{
+        a: witness_app(:a, []),
+        b: witness_app(:b, test: ["test --partitions 2"])
+      })
+
+    assert {_, 0} = Project.compile(umbrella)
+
+    files = ["apps/a/test/a_test.exs", "apps/b/test/b_test.exs"]
+    slice = [partition: [{"MIX_TEST_PARTITION", "2"}]]
+    run = &Command.timed_test(umbrella, &1, Mutare.Selector.baseline(), slice)
+
+    assert %{outcome: :selection_unrun, exit_status: 0} = run.({:files, files})
+    assert %{outcome: :selection_unrun} = run.({:tests, files, ["test in a", "test in b"]})
+    assert %{outcome: :passed} = run.({:files, [hd(files)]})
   end
 
   test "a run in which no named test ran reaches no verdict, rather than surviving" do
@@ -245,5 +358,44 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert [_ | _] = run.results
     assert Enum.all?(run.results, &(&1.status == :harness_error))
     assert log =~ "no test ran"
+  end
+
+  test "a same-named test in another file cannot vouch for a killer that never ran" do
+    %{project: project, sandbox: sandbox} =
+      Project.build(:partly_shifting_name, %{
+        "lib/calc.ex" => """
+        defmodule Calc do
+          def add(a, b), do: a + b
+        end
+        """,
+        "test/calc_test.exs" => """
+        defmodule CalcTest do
+          use ExUnit.Case
+          test "covers", do: Calc.add(2, 1)
+        end
+        """,
+        "test/killer_test.exs" => """
+        defmodule KillerTest do
+          use ExUnit.Case
+          name = if System.get_env("#{Mutare.Coverage.Recorder.env_var()}"), do: "covers", else: "renamed"
+          test name, do: assert(Calc.add(2, 1) == 3)
+        end
+        """
+      })
+
+    {result, log} =
+      with_log(fn ->
+        Mutare.run(project,
+          sandbox: sandbox,
+          keep_sandbox: false,
+          mutators: [Mutare.Mutators.Arithmetic],
+          max_harness_error_rate: nil
+        )
+      end)
+
+    assert {:ok, run} = result
+    assert [_ | _] = run.results
+    assert Enum.all?(run.results, &(&1.status == :harness_error))
+    assert log =~ "did not run every test"
   end
 end

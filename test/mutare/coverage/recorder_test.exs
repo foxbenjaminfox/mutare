@@ -123,6 +123,22 @@ defmodule Mutare.Coverage.RecorderTest do
 
       assert rendered =~ ":persistent_term.get(:mutare_probe, false)"
       assert rendered =~ "after_suite"
+      # The helper is handed ExUnit's filter decision: it calls nothing of ExUnit's by name.
+      assert rendered =~ ":mutare_cov.suite_finished(stats, decide)"
+
+      {_ast, called} =
+        Recorder.helper_source()
+        |> Code.string_to_quoted!()
+        |> Macro.prewalk([], fn
+          {{:., _, [{:__aliases__, _, [root | _]}, _fun]}, _, _} = node, acc ->
+            {node, [root | acc]}
+
+          node, acc ->
+            {node, acc}
+        end)
+
+      assert :Enum in called
+      refute :ExUnit in called
     end
   end
 

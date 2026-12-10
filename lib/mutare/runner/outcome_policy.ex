@@ -97,7 +97,12 @@ defmodule Mutare.Runner.OutcomePolicy do
     # The run exited clean, and no test ran in it: every selected test was excluded, or none
     # matched (a test's name changed since the probe recorded it). Nothing was tested, so
     # no verdict; the same selection runs the same tests again, so it is not retried.
-    no_test_ran: {:harness_error, :none}
+    no_test_ran: {:harness_error, :none},
+
+    # The run exited clean without loading every test file its selection named: Mix ran a
+    # slice of the list (a `test` alias passing `--partitions`). The mutant survived only
+    # the tests that ran, so no verdict; the same list runs the same slice, so not retried.
+    selection_unrun: {:harness_error, :none}
   }
 
   @doc "Every outcome this policy covers."

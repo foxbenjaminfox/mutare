@@ -15,7 +15,8 @@ defmodule Mutare.TestSelection do
   """
 
   @type files :: {:files, nonempty_list(Path.t())}
-  @type tests :: {:tests, nonempty_list(Path.t()), nonempty_list(String.t())}
+  @type names :: nonempty_list(String.t()) | nonempty_list({Path.t(), [String.t()]})
+  @type tests :: {:tests, nonempty_list(Path.t()), names()}
   @type app :: {:app, nonempty_list(Path.t())}
   @type covered :: :suite | files() | tests()
   @type runnable :: covered() | app()
@@ -28,6 +29,28 @@ defmodule Mutare.TestSelection do
   @spec tests(nonempty_list(Path.t()), nonempty_list(String.t())) :: tests()
   def tests([_ | _] = paths, [_ | _] = names),
     do: {:tests, Enum.sort(paths), Enum.sort(names)}
+
+  @doc """
+  Select the named tests that covered a mutant in each file. An empty group still
+  names a file to load.
+  Without a runnable name, run the covering files whole.
+  """
+  @spec covering_tests(nonempty_list({Path.t(), [String.t()]})) :: files() | tests()
+  def covering_tests([_ | _] = groups) do
+    groups = Enum.sort(Enum.map(groups, fn {file, names} -> {file, Enum.sort(names)} end))
+    paths = Enum.map(groups, &elem(&1, 0))
+
+    if Enum.any?(groups, fn {_, names} -> names != [] end),
+      do: {:tests, paths, groups},
+      else: {:files, paths}
+  end
+
+  @doc "The union of names Mix should include across the selected files."
+  @spec names(tests()) :: nonempty_list(String.t())
+  def names({:tests, _, [{_, _} | _] = groups}),
+    do: groups |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq() |> Enum.sort()
+
+  def names({:tests, _, names}), do: names
 
   @spec app(nonempty_list(Path.t())) :: app()
   def app([_ | _] = dirs), do: {:app, Enum.sort(dirs)}

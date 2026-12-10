@@ -63,10 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run makes one whole-suite run before its mutants instead of two when it can: the
   coverage probe, which runs no mutant, now also serves as the green baseline check and
   times the per-mutant cap. The plain baseline still runs when the probe fails, when
-  `--baseline-runs` is above 1, and when a mutant's test selection is the whole suite. A
-  scoped run (`--only`, `--line`, `--since`) of a Phoenix app with a two-minute suite saves
-  those two minutes. The `--events` phases follow: `baseline` comes after
-  `coverage_probe`, or not at all.
+  `--baseline-runs` is above 1 (first, as a flakiness check), and when a mutant's test
+  selection is the whole suite. A scoped run (`--only`, `--line`, `--since`) of a Phoenix app
+  with a two-minute suite saves those two minutes. The `--events` phases follow: `baseline`
+  comes after `coverage_probe`, or not at all.
 - OperandSwap no longer produces a swap that the expression around it cannot observe:
   a calendar or `Version` `compare/2` tested against `:eq` (or any atom except `:lt`/`:gt`),
   or `Date.diff/2` or `a - b` tested for equality with zero, never changes its result when
@@ -86,10 +86,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A mutant's run in which no test ran is no longer a survivor: it reached no verdict, and
   is a harness error with its own warning. This is what `mix test --only` calls "no test was
   executed" — every selected test excluded, or a test name recorded by the coverage probe
-  that no longer matches.
+  that no longer matches. The same goes for a run in which only some of the recorded names
+  matched a test: the tests that ran passed, but the one that would have killed may be the
+  test whose name changed.
 
 ### Fixed
 
+- A mutant is no longer reported killed by a test the suite's configuration excludes.
+  Under the default per-test selection, running a covering test by name also ran any test
+  of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the
+  same file or another covering file, and that test's failure counted as a kill though
+  no run had shown it passing. Such a mutant now runs its covering files whole, under the
+  suite's own filters, as `--per-file` does. Where Mutare cannot establish which tests a
+  suite excludes, every mutant its test files cover runs them whole, and `--verbose` says
+  so.
 - A mutator's renamed sibling of a bare imported call is written `Elixir.Mod.fun(…)`
   instead of bare when a bare call would not compile: when the module defines a function,
   macro or guard with a name/arity the import also provides (anywhere in the module,

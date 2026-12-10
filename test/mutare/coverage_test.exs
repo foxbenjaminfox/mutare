@@ -48,7 +48,15 @@ defmodule Mutare.CoverageTest do
 
   # A well-formed dump with nothing recorded — every key the helper writes, each empty.
   defp empty_dump,
-    do: %{aggregate: %{}, by_file: %{}, unlabeled: %{}, by_test: %{}, wholefile: %{}}
+    do: %{
+      aggregate: %{},
+      by_file: %{},
+      unlabeled: %{},
+      by_test: %{},
+      wholefile: %{},
+      test_names: %{},
+      test_files: []
+    }
 
   describe "read_dump/1" do
     @tag :tmp_dir
@@ -62,7 +70,9 @@ defmodule Mutare.CoverageTest do
         by_file: %{"test/a_test.exs" => %{nil => [1, 2]}, "test/b_test.exs" => %{nil => [3]}},
         unlabeled: %{nil => [2]},
         by_test: %{nil => %{1 => ["test alpha", "test beta"], 3 => ["test gamma"]}},
-        wholefile: %{nil => [3]}
+        wholefile: %{nil => [3]},
+        test_names: %{"test/a_test.exs" => %{nil => %{1 => ["test alpha", "test beta"]}}},
+        test_files: ["test/a_test.exs", "test/b_test.exs"]
       }
 
       File.write!(path, :erlang.term_to_binary(payload))
@@ -83,6 +93,62 @@ defmodule Mutare.CoverageTest do
       assert by_test[1] == MapSet.new(["test alpha", "test beta"])
       assert by_test[3] == MapSet.new(["test gamma"])
       assert wholefile == MapSet.new([3])
+    end
+
+    @tag :tmp_dir
+    test "reads each file's excluded test names; a dump without them knows none", %{tmp_dir: dir} do
+      path = Path.join(dir, "dump.terms")
+      excluded = %{"test/a_test.exs" => ["test service"], "test/b_test.exs" => []}
+      File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :excluded, excluded)))
+
+      assert {:ok, coverage} = Coverage.read_dump(path)
+
+      assert coverage.excluded == %{
+               "test/a_test.exs" => MapSet.new(["test service"]),
+               "test/b_test.exs" => MapSet.new()
+             }
+
+      File.write!(path, :erlang.term_to_binary(empty_dump()))
+      assert {:ok, %{excluded: none}} = Coverage.read_dump(path)
+      assert none == %{}
+
+      for bad <- [%{"test/a_test.exs" => [:service]}, %{a: []}, ["test/a_test.exs"]] do
+        File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :excluded, bad)))
+
+        assert capture_log(fn ->
+                 assert {:error, :bad_shape} = Coverage.read_dump(path)
+               end) =~ "unexpected shape"
+      end
+    end
+
+    @tag :tmp_dir
+    test "a file of a suite whose excluded tests did not add up is marked, not listed", %{
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "dump.terms")
+
+      dump =
+        Map.merge(empty_dump(), %{
+          excluded: %{"test/a_test.exs" => []},
+          miscounted: %{"test/b_test.exs" => {3, 2}, "test/c_test.exs" => {1, nil}}
+        })
+
+      File.write!(path, :erlang.term_to_binary(dump))
+      assert {:ok, coverage} = Coverage.read_dump(path)
+
+      assert coverage.excluded == %{
+               "test/a_test.exs" => MapSet.new(),
+               "test/b_test.exs" => {:miscounted, 3, 2},
+               "test/c_test.exs" => {:miscounted, 1, nil}
+             }
+
+      for bad <- [%{"test/b_test.exs" => 3}, %{"test/b_test.exs" => {-1, 2}}, %{b: {1, 2}}] do
+        File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :miscounted, bad)))
+
+        assert capture_log(fn ->
+                 assert {:error, :bad_shape} = Coverage.read_dump(path)
+               end) =~ "unexpected shape"
+      end
     end
 
     @tag :tmp_dir

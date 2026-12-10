@@ -104,6 +104,10 @@ defmodule Mutare.Sandbox.CommandTest do
     test "is a pass unless a witness that started saw no test run" do
       assert Command.outcome(0, "", :test_ran) == :passed
       assert Command.outcome(0, "", :no_test) == :no_test_ran
+      # A pass that did not load every selected file stands for none of them; a kill stands.
+      assert Command.outcome(0, "", :test_ran, false) == :selection_unrun
+      assert Command.outcome(0, "", :no_test, false) == :no_test_ran
+      assert Command.outcome(Exit.failure(), "", :test_failed, false) == :failed
       # No witness file: the formatter never started, which is no evidence either way.
       assert Command.outcome(0, "", :none) == :passed
     end
@@ -141,6 +145,213 @@ defmodule Mutare.Sandbox.CommandTest do
     end
   end
 
+  describe "ran_selection?/3" do
+    alias Mutare.Sandbox.Command.FailureWitness
+
+    @describetag :tmp_dir
+
+    defp census(files, tests),
+      do: %{
+        scopes: :all,
+        files: MapSet.new(files),
+        tests: Map.new(files, &{&1, MapSet.new(tests)}),
+        excluded: %{}
+      }
+
+    test "reads the census the witness formatter keeps", %{tmp_dir: tmp_dir} do
+      assert FailureWitness.census(tmp_dir) == :unknown
+
+      File.write!(Path.join(tmp_dir, "witnessed_suites"), ["+", Base.encode64("/s"), "\n"])
+      file = "/s/test/a\n_test.exs"
+      other = "/s/test/b_test.exs"
+
+      File.write!(
+        Path.join(tmp_dir, "test_files"),
+        Enum.map_join([file, other], "\n", &Base.encode64/1)
+      )
+
+      File.write!(Path.join(tmp_dir, "tests_ran"), [
+        "ran\t",
+        Base.encode64(file),
+        "\t",
+        Base.encode64("test x\ny"),
+        "\n"
+      ])
+
+      assert FailureWitness.census(tmp_dir) == %{
+               scopes: :all,
+               files: MapSet.new([file, other]),
+               tests: %{file => MapSet.new(["test x\ny"])},
+               excluded: %{}
+             }
+    end
+
+    test "a cleared directory holds no census, and no marker", %{tmp_dir: tmp_dir} do
+      for name <- ["test_files", "tests_ran", "failure_witness", "witnessed_suites"],
+          do: File.write!(Path.join(tmp_dir, name), "")
+
+      assert FailureWitness.clear(tmp_dir) == :ok
+      assert FailureWitness.census(tmp_dir) == :unknown
+      assert FailureWitness.take(tmp_dir) == :none
+      assert File.ls!(tmp_dir) == []
+    end
+
+    test "asks that every selected file was loaded", %{tmp_dir: tmp_dir} do
+      loaded = census([Path.join(tmp_dir, "test/a_test.exs")], ["test x"])
+
+      assert Command.ran_selection?(tmp_dir, {:files, ["test/a_test.exs"]}, loaded)
+      assert Command.ran_selection?(tmp_dir, {:tests, ["test/a_test.exs"], ["test x"]}, loaded)
+
+      refute Command.ran_selection?(
+               tmp_dir,
+               {:files, ["test/a_test.exs", "test/b_test.exs"]},
+               loaded
+             )
+
+      refute Command.ran_selection?(tmp_dir, {:files, ["test/a_test.exs"]}, census([], []))
+
+      # Mix decides what a whole run is; without a census nothing can be told.
+      assert Command.ran_selection?(tmp_dir, :suite, census([], []))
+      assert Command.ran_selection?(tmp_dir, {:app, ["apps/a"]}, census([], []))
+      assert Command.ran_selection?(tmp_dir, {:files, ["test/b_test.exs"]}, :unknown)
+    end
+
+    test "asks that a test of every selected name ran; loading asks only for the files", %{
+      tmp_dir: tmp_dir
+    } do
+      selection = {:tests, ["test/a_test.exs"], ["test x", "test y"]}
+      some = census([Path.join(tmp_dir, "test/a_test.exs")], ["test x"])
+
+      refute Command.ran_selection?(tmp_dir, selection, some)
+      assert Command.loaded_selection?(tmp_dir, selection, some)
+
+      all = census([Path.join(tmp_dir, "test/a_test.exs")], ["test x", "test y", "test z"])
+      assert Command.ran_selection?(tmp_dir, selection, all)
+      assert Command.ran_selection?(tmp_dir, selection, :unknown)
+    end
+
+    test "a census of a batch cannot establish what Mix runs for a directory alone", %{
+      tmp_dir: root
+    } do
+      batch = census([Path.join(root, "apps/a/test/a_test.exs")], ["test x"])
+
+      for app <- ["a", "b"] do
+        assert Command.selection_evidence(root, {:app, ["apps/#{app}/test"]}, batch) == :unknown
+      end
+    end
+
+    test "a name is looked for in the selection's own files", %{tmp_dir: tmp_dir} do
+      [a, b] = for name <- ["a", "b"], do: Path.join(tmp_dir, "test/#{name}_test.exs")
+
+      ran = %{
+        census([a, b], [])
+        | tests: %{a => MapSet.new(["test other"]), b => MapSet.new(["test x"])}
+      }
+
+      evidence = &Command.selection_evidence(tmp_dir, {:tests, &1, ["test x"]}, ran)
+
+      # `b`'s test of that name is another test: it does not stand for one `a` did not run.
+      assert evidence.(["test/a_test.exs"]) == :unrun
+      assert evidence.(["test/b_test.exs"]) == :ran
+      assert evidence.(["test/a_test.exs", "test/b_test.exs"]) == :ran
+    end
+
+    test "every covering file must run its own test of a shared name", %{tmp_dir: root} do
+      [a, b] = files = ["test/a.exs", "test/b.exs"]
+
+      selection =
+        Mutare.TestSelection.covering_tests([{a, ["test shared"]}, {b, ["test shared"]}])
+
+      [actual_a, actual_b] = Enum.map(files, &Path.join(root, &1))
+      both = census([actual_a, actual_b], ["test shared"])
+      changed = %{both | tests: Map.put(both.tests, actual_b, MapSet.new(["test renamed"]))}
+      assert Command.selection_evidence(root, selection, both) == :ran
+      assert Command.selection_evidence(root, selection, changed) == :unrun
+    end
+
+    test "a test that ran does not stand for an excluded one of the same name", %{
+      tmp_dir: tmp_dir
+    } do
+      [a, b] = for name <- ["a", "b"], do: Path.join(tmp_dir, "test/#{name}_test.exs")
+      ran = %{a => MapSet.new(["test x", "test y"]), b => MapSet.new(["test y"])}
+      plain = %{census([a, b], []) | tests: ran, excluded: %{b => MapSet.new(["test x"])}}
+      evidence = &Command.selection_evidence(tmp_dir, {:tests, &1, &2}, plain)
+      both = ["test/a_test.exs", "test/b_test.exs"]
+
+      # The selection's names re-include `b`'s excluded test, which the plain run skipped.
+      assert evidence.(both, ["test x"]) == :unrun
+      assert evidence.(["test/a_test.exs"], ["test x"]) == :ran
+      assert evidence.(both, ["test y"]) == :ran
+
+      # Two modules of one file may share a name, one of them excluded.
+      shared = %{plain | excluded: %{a => MapSet.new(["test x"])}}
+
+      assert Command.selection_evidence(
+               tmp_dir,
+               {:tests, ["test/a_test.exs"], ["test x"]},
+               shared
+             ) == :unrun
+
+      # The files were loaded all the same.
+      assert Command.loaded_selection?(tmp_dir, {:tests, both, ["test x"]}, plain)
+    end
+
+    test "an unwitnessed app leaves only its part of the selection unknown", %{tmp_dir: root} do
+      a = Path.join(root, "apps/a")
+      b = Path.join(root, "apps/b")
+
+      census = %{
+        census([Path.join(a, "a.exs")], ["test shared"])
+        | scopes: %{a => true, b => false}
+      }
+
+      evidence = &Command.selection_evidence(root, {:tests, &1, ["test shared"]}, census)
+
+      assert evidence.(["apps/a/a.exs"]) == :ran
+      assert evidence.(["apps/b/b.exs"]) == :unknown
+      assert evidence.(["apps/a/a.exs", "apps/b/b.exs"]) == :unknown
+      assert evidence.(["apps/a/missing.exs", "apps/b/b.exs"]) == :unrun
+    end
+
+    test "an app is found through a sandbox path its VM spelled otherwise", %{tmp_dir: tmp_dir} do
+      # Each app's directory is its VM's working directory, spelled through no symlink.
+      real = Path.join(tmp_dir, "real")
+      for app <- ["a", "b"], do: File.mkdir_p!(Path.join(real, "apps/#{app}/test"))
+      File.write!(Path.join(real, "apps/a/test/a_test.exs"), "")
+      linked = Path.join(tmp_dir, "linked")
+      File.ln_s!(real, linked)
+
+      census = %{
+        census([Path.join(real, "apps/a/test/a_test.exs")], [])
+        | scopes: %{Path.join(real, "apps/a") => true, Path.join(real, "apps/b") => false}
+      }
+
+      evidence = &Command.selection_evidence(linked, {:files, [&1]}, census)
+
+      assert evidence.("apps/a/test/a_test.exs") == :ran
+      assert evidence.("apps/a/test/other_test.exs") == :unrun
+      assert evidence.("apps/b/test/b_test.exs") == :unknown
+    end
+
+    test "matches a file the VM reached through the real directory", %{tmp_dir: tmp_dir} do
+      real = Path.join(tmp_dir, "real")
+      File.mkdir_p!(Path.join(real, "test"))
+      File.write!(Path.join(real, "test/a_test.exs"), "")
+      File.write!(Path.join(real, "test/b_test.exs"), "")
+      linked = Path.join(tmp_dir, "linked")
+      File.ln_s!(real, linked)
+      loaded = census([Path.join(real, "test/a_test.exs")], ["test shared"])
+
+      assert Command.ran_selection?(
+               linked,
+               {:tests, ["test/a_test.exs"], ["test shared"]},
+               loaded
+             )
+
+      refute Command.ran_selection?(linked, {:files, ["test/b_test.exs"]}, loaded)
+    end
+  end
+
   describe "FailureWitness.take/1" do
     alias Mutare.Sandbox.Command.FailureWitness
 
@@ -148,19 +359,19 @@ defmodule Mutare.Sandbox.CommandTest do
     test "reports and removes a witness file, and reports :none when there is none", %{
       tmp_dir: tmp_dir
     } do
-      path = FailureWitness.path(tmp_dir)
-      assert FailureWitness.take(path) == :none
+      path = Path.join(tmp_dir, "failure_witness")
+      assert FailureWitness.take(tmp_dir) == :none
 
       File.write!(path, "failed")
-      assert FailureWitness.take(path) == :test_failed
+      assert FailureWitness.take(tmp_dir) == :test_failed
       refute File.exists?(path)
 
       File.write!(path, "ran")
-      assert FailureWitness.take(path) == :test_ran
+      assert FailureWitness.take(tmp_dir) == :test_ran
       refute File.exists?(path)
 
       File.write!(path, "none")
-      assert FailureWitness.take(path) == :no_test
+      assert FailureWitness.take(tmp_dir) == :no_test
       refute File.exists?(path)
     end
 
@@ -168,11 +379,11 @@ defmodule Mutare.Sandbox.CommandTest do
     test "interrupted markers are absent evidence and leave the exit classification intact", %{
       tmp_dir: tmp_dir
     } do
-      path = FailureWitness.path(tmp_dir)
+      path = Path.join(tmp_dir, "failure_witness")
 
       for marker <- ["", "f", "faile", "r", "ra", "n", "non", "unknown"] do
         File.write!(path, marker)
-        assert FailureWitness.take(path) == :none
+        assert FailureWitness.take(tmp_dir) == :none
         refute File.exists?(path)
 
         for {status, outcome} <- [{1, :harness_error}, {124, :timeout}, {137, :sigkilled}] do

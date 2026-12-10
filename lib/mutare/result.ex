@@ -33,10 +33,25 @@ defmodule Mutare.Result do
           output: String.t() | nil,
           exit_status: non_neg_integer() | nil,
           selection: selection(),
-          partition: pos_integer() | nil
+          partition: pos_integer() | nil,
+          earlier_timeout?: boolean()
         }
 
-  defstruct [:site, :status, :duration_ms, :output, :exit_status, :selection, :partition]
+  defstruct [
+    :site,
+    :status,
+    :duration_ms,
+    :output,
+    :exit_status,
+    :selection,
+    :partition,
+    earlier_timeout?: false
+  ]
+
+  @doc "Whether a kill needed a timeout on any of its unanimous attempts."
+  @spec relies_on_timeout?(t()) :: boolean()
+  def relies_on_timeout?(%__MODULE__{} = result),
+    do: result.status == :timeout or result.earlier_timeout?
 
   # --- status classification -------------------------------------------------
   # The single home for the scoring semantics the reporters and the runner share (see

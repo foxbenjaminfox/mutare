@@ -128,8 +128,9 @@ defmodule Mutare.Sandbox.Command.Invocation do
       (`Mutare.Sandbox.CompilerOptions.compiler_env/0`).
     * `:coverage` (`{dump_path, root}`, or `nil`) — the coverage probe's capture
       flag, dump path and path-normalisation root (`Mutare.Coverage.Recorder`).
-    * `:failure_witness` (a path, or `nil`) — where the test bootstrap records that a
-      test failed (`Mutare.Sandbox.Command.FailureWitness`).
+    * `:failure_witness` (a directory, or `nil`) — where the test bootstrap records that a
+      test failed and which test files the run loaded
+      (`Mutare.Sandbox.Command.FailureWitness`).
     * `:test_names` (a path, or `nil`) — the file naming the only tests to run
       (`Mutare.Sandbox.Command.TestNames`).
     * `:max_heap_mb` (MB, or `nil`) — the per-process heap cap (`emulator_flags_env/1`).

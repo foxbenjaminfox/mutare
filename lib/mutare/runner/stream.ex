@@ -144,11 +144,15 @@ defmodule Mutare.Runner.Stream do
     {Enum.reverse(acc), stopped}
   end
 
-  # Report one accepted result. Under `:confirm_timeouts` a streamed `:timeout` is *provisional* —
-  # the sequential confirmation pass (`confirm_timeouts/2`) re-runs it and reports the final
-  # verdict, so no (possibly false) TIMEOUT line may land here.
-  defp report(%RunCtx{options: %Options{confirm_timeouts: true}}, %Result{status: :timeout}),
-    do: :ok
+  # Report one accepted result. Under `:confirm_timeouts` a kill that needed a timeout is
+  # *provisional* — the sequential confirmation pass (`confirm_timeouts/2`) re-runs it and
+  # reports the final verdict, so no (possibly false) TIMEOUT line may land here. That is a
+  # `:timeout`, and also a kill made over several `:kill_runs` attempts one of which timed
+  # out, whatever the last attempt reported (`Result.relies_on_timeout?/1`).
+  defp report(%RunCtx{options: %Options{confirm_timeouts: true}} = ctx, result) do
+    unless Result.relies_on_timeout?(result), do: ctx.reporter.(result)
+    :ok
+  end
 
   defp report(%RunCtx{reporter: reporter}, result) do
     reporter.(result)
@@ -190,7 +194,7 @@ defmodule Mutare.Runner.Stream do
     do: {results, false}
 
   def confirm_timeouts(%RunCtx{reporter: reporter, deadline: deadline} = ctx, results) do
-    case Enum.count(results, &(&1.status == :timeout)) do
+    case Enum.count(results, &Result.relies_on_timeout?/1) do
       0 ->
         {results, false}
 
@@ -201,28 +205,27 @@ defmodule Mutare.Runner.Stream do
         else
           ctx.on_phase.({:confirming_timeouts, count})
 
-          Enum.map_reduce(results, false, fn
-            %Result{status: :timeout, site: site} = provisional, stopped ->
-              if stopped or past_deadline?(deadline) do
+          Enum.map_reduce(results, false, fn provisional, stopped ->
+            cond do
+              not Result.relies_on_timeout?(provisional) ->
+                {provisional, stopped}
+
+              stopped or past_deadline?(deadline) ->
                 reporter.(provisional)
                 {provisional, true}
-              else
-                result = MutantRun.run(ctx, site)
+
+              true ->
+                result = MutantRun.run(ctx, provisional.site)
                 reporter.(result)
                 {result, false}
-              end
-
-            result, stopped ->
-              {result, stopped}
+            end
           end)
         end
     end
   end
 
   defp report_unconfirmed_timeouts(results, reporter) do
-    Enum.each(results, fn
-      %Result{status: :timeout} = result -> reporter.(result)
-      _result -> :ok
-    end)
+    for result <- results, Result.relies_on_timeout?(result), do: reporter.(result)
+    :ok
   end
 end

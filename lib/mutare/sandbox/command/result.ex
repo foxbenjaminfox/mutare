@@ -20,8 +20,9 @@ defmodule Mutare.Sandbox.Command.Result do
           outcome: Command.outcome(),
           exit_status: non_neg_integer(),
           output: String.t(),
-          duration_ms: non_neg_integer() | nil
+          duration_ms: non_neg_integer() | nil,
+          earlier_timeout?: boolean()
         }
 
-  defstruct [:outcome, :exit_status, :output, :duration_ms]
+  defstruct [:outcome, :exit_status, :output, :duration_ms, earlier_timeout?: false]
 end

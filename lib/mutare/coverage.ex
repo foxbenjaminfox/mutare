@@ -32,7 +32,7 @@ defmodule Mutare.Coverage do
       manufacture a false survivor.
 
   Two more keys carry the finer **test-case** granularity `:tests` selection uses
-  (both keyed by mutant id):
+  (both keyed by mutant id), and a third says where those tests live:
 
     * `:by_test` — `%{mutant id => MapSet(runnable test names)}`: the individual
       ExUnit tests (`test `/`doctest `/`property ` names) that covered each id, so a
@@ -42,11 +42,28 @@ defmodule Mutare.Coverage do
       context, not a single runnable test). `:tests` must run the whole file for such
       an id — narrowing to named tests would drop the covering context and
       manufacture a false survivor.
+    * `:test_names` — `%{test_file => %{mutant id => MapSet(runnable test names)}}`:
+      `:by_test` kept apart by the file each test is in, for a reader that keeps one
+      file's attribution apart from another's. A name two files share is listed under
+      each, against the ids its own test of that name covered.
+
+  The dump also describes test discovery:
+
+    * `:test_files` — every test file the run loaded: the source of each ExUnit case
+      module in a script `mix test` itself selected and required, whether or not its
+      tests covered anything. A case script loaded any other way — by a test helper,
+      or from inside a test file — is not one.
+    * `:excluded` — `%{test_file => [test names]}`: the tests each suite's filters
+      excluded, for every file of a suite where the helper's reading of those filters
+      adds up to ExUnit's own count of excluded tests. A file of any other suite is
+      absent, as is every file in an older dump.
+    * `:miscounted` — `%{test_file => {derived, counted}}`: the files of a suite where
+      it did not add up, with the helper's count and ExUnit's (`nil` if it gave none).
 
   `Mutare.Runner.CoverageProbe` reconciles them all. A valid empty aggregate means
   no emitted mutant was covered. The helper writes an explicit error if any
   capture table is missing, so lost capture data cannot masquerade as zero hits,
-  and it always writes all five keys — a dump missing one is malformed, not a
+  and it always writes all seven required keys — a dump missing one is malformed, not a
   partial capture, and is rejected like any other wrong shape.
 
   Schema dumps record `{file_namespace, local_id}` identities; standalone
@@ -80,17 +97,32 @@ defmodule Mutare.Coverage do
       covered it (`:tests` narrowing).
     * `wholefile` — ids with a labeled but non-narrowable attribution
       (`setup_all`/`on_exit`), which `:tests` must not narrow to named tests.
+    * `test_names` — per test file, the runnable test names in `by_test` its tests carry.
+    * `test_files` — the test files the run loaded.
+    * `excluded` — per test file the run loaded, the names of the tests its configuration
+      excluded (none, for most files). A file absent from it is one whose exclusions are
+      not known, and so is one marked `{:miscounted, derived, counted}`: there the probe's
+      reading of the suite's filters gave `derived` excluded tests and ExUnit counted
+      `counted`. `:tests` selection reads it, since naming a test re-includes every
+      excluded test of that name in the files it runs.
   """
   @type t :: %__MODULE__{
           aggregate: MapSet.t(Mutare.RuntimeId.t()),
           by_file: %{String.t() => MapSet.t(Mutare.RuntimeId.t())},
           unlabeled: MapSet.t(Mutare.RuntimeId.t()),
           by_test: %{Mutare.RuntimeId.t() => MapSet.t(String.t())},
-          wholefile: MapSet.t(Mutare.RuntimeId.t())
+          wholefile: MapSet.t(Mutare.RuntimeId.t()),
+          test_names: %{String.t() => %{Mutare.RuntimeId.t() => MapSet.t(String.t())}},
+          test_files: MapSet.t(String.t()),
+          excluded: %{String.t() => excluded()}
         }
 
-  @enforce_keys [:aggregate, :by_file, :unlabeled, :by_test, :wholefile]
-  defstruct @enforce_keys
+  @typedoc "What is known of the tests one test file's suite excluded (`t:t/0`'s `excluded`)."
+  @type excluded ::
+          MapSet.t(String.t()) | {:miscounted, non_neg_integer(), non_neg_integer() | nil}
+
+  @enforce_keys [:aggregate, :by_file, :unlabeled, :by_test, :wholefile, :test_names, :test_files]
+  defstruct @enforce_keys ++ [excluded: %{}]
 
   @doc """
   Read and decode the probe's coverage dump at `path`.
@@ -137,16 +169,33 @@ defmodule Mutare.Coverage do
          {:ok, unlabeled} <- id_set(decoded.unlabeled, lookup),
          {:ok, wholefile} <- id_set(decoded.wholefile, lookup),
          {:ok, by_file} <- map_values(decoded.by_file, &id_set(&1, lookup)),
-         {:ok, by_test} <- names_by_id(decoded.by_test, lookup) do
+         {:ok, by_test} <- names_by_id(decoded.by_test, lookup),
+         {:ok, test_names} <- map_values(decoded.test_names, &names_by_id(&1, lookup)) do
       {:ok,
        %__MODULE__{
          aggregate: aggregate,
          by_file: by_file,
          unlabeled: unlabeled,
          by_test: by_test,
-         wholefile: wholefile
+         wholefile: wholefile,
+         test_names: test_names,
+         test_files: MapSet.new(decoded.test_files),
+         excluded: excluded(decoded)
        }}
     end
+  end
+
+  # A file of a suite that did not add up has no known exclusions, whatever else names it.
+  defp excluded(decoded) do
+    known =
+      Map.new(Map.get(decoded, :excluded, %{}), fn {file, names} -> {file, MapSet.new(names)} end)
+
+    miscounted =
+      Map.new(Map.get(decoded, :miscounted, %{}), fn {file, {derived, counted}} ->
+        {file, {:miscounted, derived, counted}}
+      end)
+
+    Map.merge(known, miscounted)
   end
 
   # The identity translation: report ids through the index, or the runtime identities as
@@ -206,8 +255,8 @@ defmodule Mutare.Coverage do
   defp runtime_id(nil, id), do: id
   defp runtime_id(namespace, id), do: {namespace, id}
 
-  # The decoded payload must be a map carrying all five keys with the field types the rest of the
-  # module assumes (the helper always writes all five — `Mutare.Coverage.HelperTemplate`). A
+  # The decoded payload must be a map carrying all seven keys with the field types the rest of the
+  # module assumes (the helper always writes all seven — `Mutare.Coverage.HelperTemplate`). A
   # valid-but-wrong-shaped term (e.g. an atom, or a map missing a key) routes to `:bad_shape` →
   # the caller's run-all fallback, never a false `:no_coverage` and never an unhandled
   # `{:ok, term}` crashing the `with`.
@@ -219,18 +268,26 @@ defmodule Mutare.Coverage do
   # raises on a non-binary). Either would escape `read_dump/1` as an exception, contradicting the
   # documented `{:error, _}` contract. The traversal is O(dump) and runs once, right after a full
   # instrumented suite — free next to what it guards.
-  defp valid_shape(%{
-         aggregate: aggregate,
-         by_file: by_file,
-         unlabeled: unlabeled,
-         by_test: by_test,
-         wholefile: wholefile
-       }) do
+  defp valid_shape(
+         %{
+           aggregate: aggregate,
+           by_file: by_file,
+           unlabeled: unlabeled,
+           by_test: by_test,
+           wholefile: wholefile,
+           test_names: test_names,
+           test_files: test_files
+         } = dump
+       ) do
     if grouped_ids?(aggregate) and
+         map_of?(Map.get(dump, :excluded, %{}), &is_binary/1, &names?/1) and
+         map_of?(Map.get(dump, :miscounted, %{}), &is_binary/1, &counts?/1) and
+         map_of?(test_names, &is_binary/1, &grouped_names?/1) and
+         names?(test_files) and
          grouped_ids?(unlabeled) and
          grouped_ids?(wholefile) and
          map_of?(by_file, &is_binary/1, &grouped_ids?/1) and
-         map_of?(by_test, &namespace?/1, &names_by_id?/1),
+         grouped_names?(by_test),
        do: :ok,
        else: :bad_shape
   end
@@ -249,6 +306,15 @@ defmodule Mutare.Coverage do
   defp ids?(list), do: is_list(list) and Enum.all?(list, &id?/1)
 
   defp names?(list), do: is_list(list) and Enum.all?(list, &is_binary/1)
+
+  defp counts?({derived, counted}),
+    do:
+      is_integer(derived) and derived >= 0 and
+        (is_nil(counted) or (is_integer(counted) and counted >= 0))
+
+  defp counts?(_other), do: false
+
+  defp grouped_names?(map), do: map_of?(map, &namespace?/1, &names_by_id?/1)
 
   defp names_by_id?(map), do: map_of?(map, &id?/1, &names?/1)
 

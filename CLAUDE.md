@@ -257,10 +257,14 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   `Mutare.Sandbox.Command.Invocation` and their exit codes in `Mutare.Sandbox.Command.Exit`; the
   coverage contract (`MUTARE_COVERAGE`, immutable probe mode, recording readiness, the ETS tables, `:mutare_cov`, the dump
   file) in `Mutare.Coverage.Recorder`. The failure witness (`MUTARE_FAILURE_WITNESS`, the formatter and
-  after-suite callback the test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/3` reads
+  after-suite callback the test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/4` reads
   it to refine a harness error into a kill — NOTES "A test that failed before the run
-  crashed is a kill" — and a clean exit in which no test ran into `:no_test_ran`. A `:tests` selection's names reach the run the same way, as a file
-  (`MUTARE_TEST_NAMES`) the Mix launcher reads inside the VM, in `Mutare.Sandbox.Command.TestNames`. `Mutare.Transform` emits the selectors/coverage into the
+  crashed is a kill" — a clean exit in which no test ran into `:no_test_ran`, and one that, by the witness's census of the
+  test files the run loaded and the tests whose bodies ran, left out a selected file or name into `:selection_unrun` (NOTES "What a run ran is its census, not its arguments"). A `:tests` selection's names reach the run the same way, as a file
+  (`MUTARE_TEST_NAMES`) the Mix launcher reads inside the VM, in `Mutare.Sandbox.Command.TestNames`. A name is one
+  filter over every file of the run and beats an excluded tag, so the coverage helper notes the tests each suite excluded
+  (`HelperTemplate.suite_finished/2`, from ExUnit's own filter decision) and `CoverageProbe` names a mutant's tests only
+  where no covering file excludes a test of one of those names (NOTES "A name runs every test that bears it"). `Mutare.Transform` emits the selectors/coverage into the
   metamutant; `Mutare.Sandbox` emits the reader/watchers/helper into the bootstrap (and the
   owner-death watcher into `config/config.exs`, so it guards the one compile too — NOTES
   "Owner-death reaping"). Change one half in isolation and the metamutant stops responding. (The selection key is

@@ -15,7 +15,8 @@ defmodule Mutare.Coverage.HelperTemplate do
   # never a `Mutare.*` module.
   #
   # `hit/2` records into the shared ETS tables (`hit/1` is its form for a standalone transform's
-  # un-namespaced ids); `dump/1` (run by `after_suite`) serialises them to the dump file, mapping
+  # un-namespaced ids); `dump/1` (run by `after_suite`, through `suite_finished/2`, which first
+  # notes the tests the suite excluded) serialises them to the dump file, mapping
   # each test module to its source file. The label read is OTP-version tolerant:
   # `:proc_lib.get_label/1` on OTP 27+, the `:"$process_label"` process-dictionary key on OTP 26 and
   # earlier. Both `hit` forms return `true`; the spliced record discards the value, so this is a
@@ -48,6 +49,11 @@ defmodule Mutare.Coverage.HelperTemplate do
     seen_key: :mutare_cov_seen,
     label_key: :mutare_cov_label,
     anchor_key: :mutare_cov_anchor,
+    helper_start_key: :mutare_cov_helper_start,
+    helper_files_key: :mutare_cov_helper_files,
+    selected_table: :mutare_cov_selected,
+    mix_pid_key: :mutare_cov_mix_pid,
+    excluded_key: :mutare_cov_excluded,
     dump_path_env: "MUTARE_COV_DUMP",
     root_env: "MUTARE_COV_ROOT",
     dump_file: "mutare_cov.terms"
@@ -71,6 +77,13 @@ defmodule Mutare.Coverage.HelperTemplate do
   @seen_key @runtime.seen_key
   @label_key @runtime.label_key
   @anchor_key @runtime.anchor_key
+  @helper_start_key @runtime.helper_start_key
+  @helper_files_key @runtime.helper_files_key
+  @selected_table @runtime.selected_table
+  @mix_pid_key @runtime.mix_pid_key
+  @excluded_key @runtime.excluded_key
+  # What `@excluded_key` holds before any suite has finished (`note/4`).
+  @none_excluded %{modules: [], files: %{}, miscounted: %{}}
   @dump_path_env @runtime.dump_path_env
   @root_env @runtime.root_env
   @dump_file @runtime.dump_file
@@ -258,7 +271,7 @@ defmodule Mutare.Coverage.HelperTemplate do
   # Is `name` a **runnable** ExUnit test name — one `mix test --only test:<name>` can select? The
   # three ExUnit generators name their bodies `:"test …"`, `:"doctest …"`, `:"property …"` (the
   # embedded space cannot occur in an ordinary identifier, so it never collides with a target's own
-  # function). This is the exact rule `test_label/2`/`closure_test_label/1` key on — so a
+  # function). This is the exact rule `test_label/2`/`closure_test_label/2` key on — so a
   # `setup_all` (`:setup_all`, no space) and an `on_exit` closure (`-test …`, leading `-`) both
   # fail it and stay whole-file. Anything unexpected also fails → whole-file, the conservative side.
   defp filterable_name?(name) when is_atom(name) do
@@ -271,6 +284,105 @@ defmodule Mutare.Coverage.HelperTemplate do
   end
 
   defp filterable_name?(_), do: false
+
+  @doc false
+  # The after-suite callback (`Mutare.Coverage.Recorder.after_suite_ast/0`): note the tests
+  # the suite that just finished excluded, then write the dump. `stats` is what ExUnit hands
+  # the callback; `decide` is ExUnit's own filter decision under that suite's filters
+  # (`ExUnit.Filters.eval/4`, closed over them), handed in so that this module calls nothing
+  # of ExUnit's by name.
+  def suite_finished(stats, decide) do
+    note_excluded(stats, decide)
+    dump(stats)
+  end
+
+  # Which tests the suite's configuration excluded, by test file: what `:tests` selection
+  # must know, since naming a test re-includes every excluded test of that name. No event
+  # says so to an after-suite callback, and a formatter, which is told, can be displaced
+  # (`mix test --formatter`). So the decision is asked again of ExUnit's own function, over
+  # the tests of every case module loaded since the last suite finished (an umbrella runs
+  # one suite per app in one VM, each under its own filters, and calls this once per helper
+  # evaluated so far: a later call for the same suite finds no such module).
+  defp note_excluded(stats, decide) do
+    noted = :persistent_term.get(@excluded_key, @none_excluded)
+    seen = MapSet.new(noted.modules)
+    fresh = case_modules(&(not MapSet.member?(seen, &1)))
+    :persistent_term.put(@excluded_key, note(noted, fresh, stats, decide))
+  end
+
+  @doc false
+  # `noted` with the suite of the `fresh` case modules. The tags each test is decided on are
+  # prepared here as `ExUnit.Runner` prepares them, and that step is ExUnit's to change. So
+  # the suite's files are kept only where the answer adds up to ExUnit's own count of the
+  # tests it excluded (`stats`). Where it does not, their exclusions are unknown, and each
+  # is noted as `miscounted` with the two counts, for the run to say so.
+  def note(%{modules: modules, files: files, miscounted: miscounted}, fresh, stats, decide) do
+    {derived, suite} = excluded(fresh, decide)
+
+    counted =
+      case stats do
+        %{excluded: count} when is_integer(count) -> count
+        _ -> nil
+      end
+
+    noted = %{modules: fresh ++ modules, files: files, miscounted: miscounted}
+
+    if derived == counted do
+      merged = Map.merge(files, suite, fn _file, names, more -> Enum.uniq(names ++ more) end)
+      %{noted | files: merged}
+    else
+      suite =
+        for mod <- fresh, file = source_file(mod), file != nil, do: {file, {derived, counted}}
+
+      %{noted | miscounted: Map.merge(miscounted, Map.new(suite))}
+    end
+  end
+
+  @doc false
+  # `{count, %{file => names}}`: how many tests of the case `modules` `decide` excludes, as
+  # ExUnit counts them (a parameterized module runs, and counts, once per parameter map),
+  # and their names by source file. A file with a module that does not describe itself as
+  # an ExUnit case of the expected shape is left out: its exclusions are unknown.
+  def excluded(modules, decide) do
+    {count, files} =
+      Enum.reduce(modules, {0, %{}}, fn mod, {count, files} ->
+        {counted, names} =
+          case excluded_tests(mod, decide) do
+            {runs, names} -> {runs * length(names), names}
+            :unknown -> {0, :unknown}
+          end
+
+        case source_file(mod) do
+          nil -> {count + counted, files}
+          file -> {count + counted, Map.update(files, file, names, &join(&1, names))}
+        end
+      end)
+
+    {count, for({file, names} when is_list(names) <- files, into: %{}, do: {file, names})}
+  end
+
+  defp join(names, more) when is_list(names) and is_list(more), do: Enum.uniq(names ++ more)
+  defp join(_names, _more), do: :unknown
+
+  defp excluded_tests(mod, decide) do
+    with %{tests: tests} when is_list(tests) <- mod.__ex_unit__(),
+         true <- function_exported?(mod, :__ex_unit__, 1),
+         %{async?: async?, group: group, parameterize: parameterize} <- mod.__ex_unit__(:config),
+         true <- is_nil(parameterize) or is_list(parameterize),
+         true <- Enum.all?(tests, &match?(%{name: name, tags: %{}} when is_atom(name), &1)) do
+      context = %{module: mod, async: async?, test_group: group}
+
+      names =
+        for test <- tests,
+            tags = test.tags |> Map.merge(context) |> Map.put(:test, test.name),
+            match?({:excluded, _why}, decide.(tags, tests)),
+            do: Atom.to_string(test.name)
+
+      {if(parameterize, do: length(parameterize), else: 1), names}
+    else
+      _ -> :unknown
+    end
+  end
 
   def dump(_suite_result) do
     # Every umbrella app's `after_suite` calls this; the ETS tables are shared and accumulate-only,
@@ -308,23 +420,131 @@ defmodule Mutare.Coverage.HelperTemplate do
       # Per-test-case attribution: namespace → local id → the runnable test names that covered it.
       # Names are strings (the `{:test, name}` filter's value); `:tests` unions them with the
       # covering files from `by_file`. An id in a shared lib carries every covering test name.
-      by_test =
-        Enum.reduce(tests, %{}, fn {{_mod, name, id}}, acc ->
-          {namespace, local} = unqualify(id)
-          name = to_string(name)
+      by_test = grouped_names(tests)
 
-          Map.update(acc, namespace, %{local => [name]}, fn locals ->
-            Map.update(locals, local, [name], &[name | &1])
-          end)
-        end)
+      # Keep the file beside the id and name so re-probing a single file can replace
+      # precisely its contributions, including when two files share a test name.
+      test_names =
+        tests
+        |> Enum.group_by(fn {{mod, _name, _id}} -> source_file(mod) end)
+        |> Map.delete(nil)
+        |> Map.new(fn {file, entries} -> {file, grouped_names(entries)} end)
 
       %{
         aggregate: aggregate,
         by_file: by_file,
         unlabeled: unlabeled,
         by_test: by_test,
-        wholefile: wholefile
+        wholefile: wholefile,
+        test_names: test_names,
+        test_files: test_files(),
+        excluded: :persistent_term.get(@excluded_key, @none_excluded).files,
+        miscounted: :persistent_term.get(@excluded_key, @none_excluded).miscounted
       }
+    end
+  end
+
+  defp grouped_names(tests) do
+    Enum.reduce(tests, %{}, fn {{_mod, name, id}}, acc ->
+      {namespace, local} = unqualify(id)
+      name = to_string(name)
+
+      Map.update(acc, namespace, %{local => [name]}, fn locals ->
+        Map.update(locals, local, [name], &[name | &1])
+      end)
+    end)
+  end
+
+  # The test files the run loaded: the source of every ExUnit case module in a script that
+  # `mix test` itself selected and required (`trace/2`), after the test helpers. A case module
+  # compiled with the app (one in a support `.ex`, say) has a `.beam` on its code path and is
+  # not a test file `mix test` runs. Whether or not anything it covered was instrumented, so
+  # a file whose tests reached no mutant is listed too. Not a case script loaded any other
+  # way — required or evaluated from inside a test file, say: Mix did not select it, and its
+  # edits can change what the file that loads it covers. With no tracer installed (no helper
+  # ended), nothing is known to be one.
+  defp test_files do
+    case :ets.whereis(@selected_table) do
+      :undefined ->
+        []
+
+      table ->
+        for file <- scripts() -- :persistent_term.get(@helper_files_key, []),
+            :ets.member(table, file),
+            do: file
+    end
+  end
+
+  @doc false
+  # A compiler tracer, installed where the test helpers end (`Mutare.Coverage.Recorder.after_suite_ast/0`),
+  # so it sees Mix require the test files. Mix hands each to a worker of the parallel compiler,
+  # which notes in the worker's process dictionary the file it was given and, with its own
+  # pid, its parent's: the process that called the compiler, which is the one that ran the
+  # helpers (`helpers_loaded/0`). A file whose compilation starts in such a worker, under
+  # that very name, is one Mix selected. A script the file loads compiles in the same
+  # worker under another name, a worker of a compiler some test file started has another
+  # parent, and a script evaluated rather than required may start no compilation at all:
+  # none of them is noted, which is the point of asking for the positive. The two keys are
+  # the compiler's own; were they to move, nothing would be noted (NOTES "The probe's
+  # census of test files").
+  def trace(:start, %{file: file}) do
+    pid = self()
+    mix = :persistent_term.get(@mix_pid_key, nil)
+
+    if Process.get(:elixir_compiler_info) == {mix, pid} and
+         Process.get(:elixir_compiler_file) == file do
+      :ets.insert(@selected_table, {relative(file)})
+    end
+
+    :ok
+  end
+
+  def trace(_event, _env), do: :ok
+
+  @doc false
+  # Run where each test helper ends (`Mutare.Coverage.Recorder.after_suite_ast/0`). A case
+  # module's script loaded since the helper began (`Recorder.tables_ast/1` notes the modules
+  # loaded then) — the helper itself, or a support script it required — is no test file Mix
+  # selected, and it may configure the tests that are: its edits must not count as one file's.
+  # Only those: an umbrella's apps run one after another in one VM, so an earlier app's test
+  # files are loaded by the time a later app's helper ends.
+  def helpers_loaded do
+    # What `trace/2` needs: somewhere the compiler's workers can note a file, and the
+    # process that will call the compiler for the test files, which is this one.
+    if :ets.whereis(@selected_table) == :undefined do
+      :ets.new(@selected_table, [:named_table, :public, :set])
+    end
+
+    :persistent_term.put(@mix_pid_key, self())
+    before = MapSet.new(:persistent_term.get(@helper_start_key, []))
+    loaded = :persistent_term.get(@helper_files_key, [])
+    fresh = scripts(&(not MapSet.member?(before, &1)))
+    :persistent_term.put(@helper_files_key, Enum.uniq(loaded ++ fresh))
+  end
+
+  defp scripts(include? \\ fn _mod -> true end) do
+    for mod <- case_modules(include?),
+        file = source_file(mod),
+        file != nil,
+        uniq: true,
+        do: file
+  end
+
+  # The ExUnit case modules compiled in this VM: the ones a suite here can have run. One
+  # compiled with the app has a `.beam`, and registered with no suite.
+  defp case_modules(include?) do
+    for {mod, _loaded} <- :code.all_loaded(),
+        include?.(mod),
+        function_exported?(mod, :__ex_unit__, 0),
+        script_module?(mod),
+        do: mod
+  end
+
+  defp script_module?(mod) do
+    case :code.which(mod) do
+      [] -> true
+      path when is_list(path) -> Path.extname(List.to_string(path)) != ".beam"
+      _other -> false
     end
   end
 
@@ -793,10 +1013,14 @@ defmodule Mutare.Coverage.HelperTemplate do
       # Normalise against the absolute root (the umbrella/sandbox root the probe set), so an
       # umbrella app's cwd doesn't strip the `apps/<app>/` prefix. Unset (single app) ⇒ cwd, i.e.
       # the old `relative_to_cwd`.
-      root = System.get_env(@root_env) || File.cwd!()
-      source |> to_string() |> Path.relative_to(root)
+      relative(source)
     else
       _ -> nil
     end
+  end
+
+  defp relative(source) do
+    root = System.get_env(@root_env) || File.cwd!()
+    source |> to_string() |> Path.relative_to(root)
   end
 end
