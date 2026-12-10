@@ -70,6 +70,18 @@ defmodule Mutare.Runner.OutcomePolicyTest do
            }
   end
 
+  test "a broader run follows a survival, a retryable error, or a selection that did not run" do
+    assert Enum.sort(Enum.filter(OutcomePolicy.outcomes(), &OutcomePolicy.broaden?/1)) ==
+             Enum.sort([:passed, :harness_error, :boot_failure, :no_test_ran, :selection_unrun])
+  end
+
+  test "an empty selection broadens without retrying, while SIGKILL does neither" do
+    assert OutcomePolicy.retry(:no_test_ran) == :none
+    assert OutcomePolicy.broaden?(:no_test_ran)
+    assert OutcomePolicy.retry(:sigkilled) == :none
+    refute OutcomePolicy.broaden?(:sigkilled)
+  end
+
   defp outcome_type_atoms do
     {:ok, types} = Code.Typespec.fetch_types(Command)
 

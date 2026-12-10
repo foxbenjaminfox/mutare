@@ -587,6 +587,211 @@ defmodule Mutare.CoverageRunnerTest do
       assert Enum.all?(run.results, &(tests_run(&1.output) == 1))
     end
 
+    test "a mutant also covered from a bare spawn runs its covering test first" do
+      %{project: project, sandbox: sandbox} =
+        Project.build(:staged_cov, %{
+          "lib/calc.ex" => """
+          defmodule Calc do
+            def add(a, b), do: a + b
+            def double(x), do: x * 2
+          end
+          """,
+          # Both lines also run in a bare spawn, which no test owns, so both mutants need the
+          # whole suite unless a test kills them. The test checks `add` and not `double`.
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+            test "adds, in the foreground and the background" do
+              assert Calc.add(1, 2) == 3
+              _ = Calc.double(2)
+              {pid, ref} = spawn_monitor(fn -> {Calc.add(5, 5), Calc.double(4)} end)
+              assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+            end
+          end
+          """,
+          # A first stage is tried only when it is at most a quarter of the suite's files.
+          "test/idle_1_test.exs" => idle_test(1),
+          "test/idle_2_test.exs" => idle_test(2),
+          "test/idle_3_test.exs" => idle_test(3)
+        })
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+      {adds, doubles} = Enum.split_with(run.results, &(&1.site.line == 2))
+
+      # Killed by the covering test, which is all that ran.
+      assert [_ | _] = adds
+      assert Enum.all?(adds, &match?(%Result{status: :killed, selection: :files}, &1))
+      assert Enum.all?(adds, &(tests_run(&1.output) == 1))
+
+      # Not killed by it, so the whole suite decided.
+      assert [_ | _] = doubles
+      assert Enum.all?(doubles, &match?(%Result{status: :survived, selection: :suite}, &1))
+      assert Enum.all?(doubles, &(tests_run(&1.output) == 4))
+    end
+
+    test "a staged per-file run preserves a sibling test's initialization" do
+      %{project: project, sandbox: sandbox} =
+        Project.build(:staged_file_state, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/test_helper.exs" => "ExUnit.start(seed: 0)\n",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+
+            test "initializes state" do
+              :persistent_term.put(:initialized, true)
+            end
+
+            test "covers without detecting the mutation" do
+              assert :persistent_term.get(:initialized, false)
+              _ = Calc.add(1, 2)
+              {pid, ref} = spawn_monitor(fn -> Calc.add(3, 4) end)
+              assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+            end
+          end
+          """,
+          "test/idle_1_test.exs" => idle_test(1),
+          "test/idle_2_test.exs" => idle_test(2),
+          "test/idle_3_test.exs" => idle_test(3)
+        })
+
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 mutators: [:arithmetic],
+                 test_selection: :coverage
+               )
+
+      assert [%Result{status: :survived, selection: :suite, output: output}] = run.results
+      assert tests_run(output) == 5
+    end
+
+    test "a first stage that fails alone with no mutant leaves the verdict to the suite" do
+      # The covering file's `setup_all` needs a module another test file defines: the whole
+      # suite passes, the covering file alone does not. Its failure is no kill.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:staged_needs_sibling, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+
+            setup_all do
+              {:ok, shared: Shared.value()}
+            end
+
+            test "covers without detecting the mutation" do
+              _ = Calc.add(1, 2)
+              {pid, ref} = spawn_monitor(fn -> Calc.add(3, 4) end)
+              assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+            end
+          end
+          """,
+          "test/shared_test.exs" => "defmodule Shared do\n  def value, do: 1\nend\n",
+          "test/idle_1_test.exs" => idle_test(1),
+          "test/idle_2_test.exs" => idle_test(2),
+          "test/idle_3_test.exs" => idle_test(3)
+        })
+
+      for selection <- [:coverage, :tests] do
+        assert {:ok, run} =
+                 Mutare.run(project,
+                   sandbox: sandbox,
+                   mutators: [:arithmetic],
+                   test_selection: selection
+                 )
+
+        assert [_ | _] = run.results
+        assert Enum.all?(run.results, &match?(%Result{status: :survived, selection: :suite}, &1))
+      end
+    end
+
+    test "a first stage that hangs alone with no mutant leaves the verdict to the suite" do
+      # The covering file's `setup_all` waits for a module another test file defines: the
+      # whole suite passes, the covering file alone runs into the cap. Its timeout is no kill.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:staged_waits_for_sibling, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+
+            setup_all do
+              wait = fn wait ->
+                unless Code.ensure_loaded?(Shared) do
+                  Process.sleep(50)
+                  wait.(wait)
+                end
+              end
+
+              wait.(wait)
+              :ok
+            end
+
+            test "covers without detecting the mutation" do
+              _ = Calc.add(1, 2)
+              {pid, ref} = spawn_monitor(fn -> Calc.add(3, 4) end)
+              assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+            end
+          end
+          """,
+          "test/shared_test.exs" => "defmodule Shared do\n  def value, do: 1\nend\n",
+          "test/idle_1_test.exs" => idle_test(1),
+          "test/idle_2_test.exs" => idle_test(2),
+          "test/idle_3_test.exs" => idle_test(3)
+        })
+
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 mutators: [:arithmetic],
+                 test_selection: :coverage,
+                 timeout: 2_000
+               )
+
+      assert [_ | _] = run.results
+      assert Enum.all?(run.results, &match?(%Result{status: :survived, selection: :suite}, &1))
+    end
+
+    test "a staged run preserves exclusions when two modules share a test name" do
+      %{project: project, sandbox: sandbox} =
+        Project.build(:staged_excluded_name, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/test_helper.exs" => "ExUnit.start(exclude: [:integration])",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+            test "adds" do
+              _ = Calc.add(1, 2)
+              {pid, ref} = spawn_monitor(fn -> Calc.add(3, 4) end)
+              assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+            end
+          end
+
+          defmodule IntegrationTest do
+            use ExUnit.Case
+            @tag :integration
+            test "adds", do: assert(Calc.add(1, 2) == 3)
+          end
+          """,
+          "test/idle_1_test.exs" => idle_test(1),
+          "test/idle_2_test.exs" => idle_test(2),
+          "test/idle_3_test.exs" => idle_test(3)
+        })
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+      assert [%Result{status: :survived, selection: :suite}] = run.results
+    end
+
+    defp idle_test(n) do
+      """
+      defmodule Idle#{n}Test do
+        use ExUnit.Case
+        test "unrelated", do: assert(true)
+      end
+      """
+    end
+
     test "a coverage-attribution extension's declarations narrow selection to the owner's test" do
       # The fixture project has no Mutare dependency, so it defines the extension module itself
       # (in its test helper, which runs before Mutare's call to it), and its "request" writes

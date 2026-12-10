@@ -17,7 +17,10 @@ defmodule Mutare.Result do
   Which tests a mutant's run covered: the whole `:suite`, its owning `:app` and that
   app's dependents (a whole-suite run an umbrella narrowed), its covering test
   `:files`, or the covering `:tests` within them (`Mutare.Runner.CoverageProbe`).
-  `nil` for a mutant that launched no run (`ran?/1` is false).
+  A mutant that runs its covering tests before the whole suite (a staged selection,
+  `Mutare.TestSelection`) records the run that decided it: the covering tests when
+  they killed it, else the whole suite. `nil` for a mutant that launched no run
+  (`ran?/1` is false).
   """
   @type selection :: Mutare.TestSelection.shape() | nil
 

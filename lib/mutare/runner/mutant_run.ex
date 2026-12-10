@@ -12,7 +12,7 @@ defmodule Mutare.Runner.MutantRun do
   # Returns a `%Mutare.Result{}`; the streaming pass (`Mutare.Runner.Stream`) calls `run/2`.
 
   alias Mutare.{Result, Selector, Site, TestSelection}
-  alias Mutare.Runner.{Hydrate, OutcomePolicy, Partitions, RunCtx}
+  alias Mutare.Runner.{Hydrate, OutcomePolicy, Partitions, RunCtx, StageCheck}
   alias Mutare.Runner.MutantRun.Attempts
   alias Mutare.Sandbox.Command
   alias Mutare.Sandbox.Command.Output
@@ -39,16 +39,18 @@ defmodule Mutare.Runner.MutantRun do
   @doc """
   The tests `site`'s run selects, narrowed to its umbrella app — or `:no_coverage`, when
   the coverage probe found none that reach it. Every attempt and retry runs this one
-  selection; the result records its shape.
+  selection, or, staged, one of its stages; the result records the shape of the one whose
+  run decided it (`Mutare.TestSelection.decided_by/2` recovers it). A selective selection
+  arrives narrowed (`Mutare.Runner.CoverageProbe.scoped/4`); run-all is narrowed here.
   """
   @spec selection(RunCtx.t(), Site.t()) :: TestSelection.t()
   def selection(%RunCtx{selection: {:run_all, _degrade}} = ctx, site),
     do: TestSelection.narrow_to_app(:suite, site.file, ctx.scopes)
 
-  def selection(%RunCtx{selection: {:selective, outcomes}} = ctx, site) do
+  def selection(%RunCtx{selection: {:selective, outcomes}}, site) do
     case Map.fetch(outcomes, site.id) do
       {:ok, selection} ->
-        TestSelection.narrow_to_app(selection, site.file, ctx.scopes)
+        selection
 
       # A failed probe has the explicit :run_all variant. A selective result is total;
       # a missing id contradicts that internal contract rather than expressing uncertainty.
@@ -81,7 +83,7 @@ defmodule Mutare.Runner.MutantRun do
   defp run_mutant(%RunCtx{} = ctx, site, selection, partition) do
     id = Mutare.RuntimeId.of(site)
 
-    result = run_attempts(ctx, id, selection, partition)
+    {result, selection} = run_stages(ctx, id, selection, partition)
 
     case OutcomePolicy.warning(result.outcome) do
       :no_verdict -> warn_no_verdict(site, result)
@@ -91,6 +93,35 @@ defmodule Mutare.Runner.MutantRun do
     end
 
     record(site, result, selection, partition)
+  end
+
+  # A staged selection's first stage, and its broad one only when the first did not decide:
+  # a survivor, or no verdict a fresh run may get past (`OutcomePolicy.broaden?/1`), is the
+  # broad stage's to decide, and so is a kill in a stage that does not pass alone with no
+  # mutant (`StageCheck`), whether the stage fails alone or hangs. Any other kill, or a run
+  # that must not be repeated, stands.
+  # Returns the deciding result, charged with both stages' time, and its stage.
+  defp run_stages(ctx, id, {:staged, first, broad}, partition) do
+    first_result = run_attempts(ctx, id, first, partition)
+
+    if OutcomePolicy.broaden?(first_result.outcome) or
+         (OutcomePolicy.kill?(first_result.outcome) and not passes_alone?(ctx, first, partition)) do
+      result = run_attempts(ctx, id, broad, partition)
+      {%{result | duration_ms: first_result.duration_ms + result.duration_ms}, broad}
+    else
+      {first_result, first}
+    end
+  end
+
+  defp run_stages(ctx, id, selection, partition),
+    do: {run_attempts(ctx, id, selection, partition), selection}
+
+  # Run as `unmutated/3` runs a selection, on the mutant's own partition slot, and under the
+  # mutant's cap: the answer holds for that cap and that partition.
+  defp passes_alone?(ctx, selection, partition) do
+    StageCheck.green?(ctx.stage_checks, {selection, ctx.cap, partition}, fn ->
+      run_attempts(ctx, Selector.baseline(), selection, partition).outcome == :passed
+    end)
   end
 
   # One selected run, including infrastructure retries and kill confirmations. Only

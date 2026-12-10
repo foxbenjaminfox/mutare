@@ -176,7 +176,7 @@ have routes.
   jq -r '.files | to_entries[] | .key as $f | .value.mutants[]
          | select(.status == "Survived")
          | "\($f):\(.location.start.line)  \(.mutatorName)  → \(.replacement)"' mutare.json
-  # how many mutants had to run the whole suite (the slow ones)
+  # how many mutants the whole suite decided (the slow ones)
   jq '[.files[].mutants[] | select(.testSelection == "suite")] | length' mutare.json
   ```
 

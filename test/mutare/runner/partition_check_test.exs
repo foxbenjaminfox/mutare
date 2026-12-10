@@ -64,6 +64,7 @@ defmodule Mutare.Runner.PartitionCheckTest do
       scopes: %{},
       partitions: Partitions.new(nil, 1),
       deadline: nil,
+      stage_checks: Mutare.Runner.StageCheck.new(),
       on_start: fn _ -> :ok end,
       reporter: fn _ -> :ok end,
       on_phase: &send(test_pid, {:phase, &1})

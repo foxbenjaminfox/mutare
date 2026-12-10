@@ -36,8 +36,13 @@ defmodule Mutare.Runner.CoverageProbe do
       bare spawn, a `setup`-registered `on_exit` closure, or a `setup_all` whose work
       happened in a spawned `Task`) runs the whole suite — even if some file *also*
       attributes it, since that partial attribution would otherwise mask the
-      unlabeled coverage and produce a false survivor; a mutant that never ran at all
-      is `:no_coverage` (skipped, and kept out of the score's denominator).
+      unlabeled coverage and produce a false survivor. When some files do attribute
+      it, and they are at most a quarter of the test files the whole-suite run would
+      run (`scoped/4`), the mutant runs its whole covering files first, and the whole
+      suite only if they do not kill it (a staged selection, `Mutare.TestSelection`).
+      Both modes run whole files here to preserve the broad stage's test exclusions.
+      A mutant that never ran at all is `:no_coverage` (skipped, and kept out of the
+      score's denominator).
     * `:full` — no per-file selection: every covered mutant runs the whole suite,
       the rest are `:no_coverage`. Safest for suites with cross-file dependencies —
       including a `setup_all` with cross-module global side effects, which `:coverage`
@@ -156,8 +161,9 @@ defmodule Mutare.Runner.CoverageProbe do
   @all_known %{test_files: 0, miscounts: []}
 
   @doc """
-  Build the per-mutant test selection (see `t:selection/0`), with what the probe could not
-  establish of the tests its test files exclude (`t:unknown_exclusions/0`).
+  Build the per-mutant test selection (see `t:selection/0`), with the test files the probe
+  saw the suite load (`Mutare.Coverage`'s `test_files`; none under run-all) and what it
+  could not establish of the tests they exclude (`t:unknown_exclusions/0`).
 
   Never fails: every uncertainty degrades to the conservative run-all. The
   green check and timing live in `Mutare.Runner.Baseline`, which runs first.
@@ -177,7 +183,7 @@ defmodule Mutare.Runner.CoverageProbe do
   when a probe run has already failed before this one.
   """
   @spec run(Path.t(), Schema.t(), :tests | :coverage | :full, keyword()) ::
-          {selection(), unknown_exclusions()}
+          {selection(), MapSet.t(Path.t()), unknown_exclusions()}
   def run(sandbox, %Schema{} = schema, mode, opts \\ [])
       when mode in [:tests, :coverage, :full] do
     # Absolute paths: an umbrella runs each app's suite with cwd = the app dir, so
@@ -189,13 +195,13 @@ defmodule Mutare.Runner.CoverageProbe do
 
     with :ok <- attempt_probe(sandbox, root, dump, opts, attempts),
          {:ok, coverage} <- Coverage.read_dump(dump, Mutare.RuntimeId.index(schema.sites)) do
-      {select(mode, schema, coverage), unknown_exclusions(coverage)}
+      {select(mode, schema, coverage), coverage.test_files, unknown_exclusions(coverage)}
     else
       {:error, %{cause: _} = degrade} ->
-        {{:run_all, degrade}, @all_known}
+        {{:run_all, degrade}, MapSet.new(), @all_known}
 
       {:error, error} ->
-        {{:run_all, %{cause: :dump_unreadable, error: error}}, @all_known}
+        {{:run_all, %{cause: :dump_unreadable, error: error}}, MapSet.new(), @all_known}
     end
   end
 
@@ -249,9 +255,59 @@ defmodule Mutare.Runner.CoverageProbe do
   end
 
   @doc """
+  `selection` as it will run, once the umbrella scopes are known: each whole-suite run
+  narrowed to its mutant's app and that app's dependents (`Mutare.TestSelection.narrow_to_app/3`,
+  `scopes` from `Mutare.Project.app_test_scopes/3`), and each staged selection kept staged only
+  where its first stage is small next to the run it stands before: its files at most a quarter
+  of the test files (`test_files`, the probe's census) the broad stage would run. A whole-suite
+  kill stops at its first failure, so what it costs over a first-stage kill is loading, and
+  running ahead of the killer, the files the first stage leaves out; a survivor pays for the
+  first stage on top of the whole suite. Run-all passes through: it is narrowed per mutant as
+  it runs. Pure.
+  """
+  @spec scoped(selection(), Schema.t(), %{optional(atom()) => [Path.t()]}, MapSet.t(Path.t())) ::
+          selection()
+  def scoped({:run_all, _degrade} = selection, _schema, _scopes, _test_files), do: selection
+
+  def scoped({:selective, outcomes}, %Schema{sites: sites}, scopes, test_files) do
+    files = Map.new(sites, &{&1.id, &1.file})
+
+    narrowed =
+      Map.new(outcomes, fn {id, outcome} ->
+        {id, TestSelection.narrow_to_app(outcome, Map.fetch!(files, id), scopes)}
+      end)
+
+    # Many mutants share a broad stage (an umbrella app's scope), and counting its files
+    # walks the census: once per distinct stage, not per mutant.
+    broad_sizes =
+      for({_id, {:staged, _first, broad}} <- narrowed, uniq: true, do: broad)
+      |> Map.new(&{&1, MapSet.size(broad_files(&1, test_files))})
+
+    {:selective,
+     Map.new(narrowed, fn {id, outcome} -> {id, worth_staging(outcome, broad_sizes)} end)}
+  end
+
+  defp worth_staging({:staged, {:files, files}, broad} = staged, broad_sizes) do
+    if length(files) * 4 > Map.fetch!(broad_sizes, broad),
+      do: broad,
+      else: staged
+  end
+
+  defp worth_staging(outcome, _broad_sizes), do: outcome
+
+  defp broad_files(:suite, test_files), do: test_files
+
+  defp broad_files({:app, dirs}, test_files) do
+    MapSet.filter(test_files, fn file ->
+      Enum.any?(dirs, &String.starts_with?(file, String.trim_trailing(&1, "/") <> "/"))
+    end)
+  end
+
+  @doc """
   Summarise a `t:selection/0` for display (the `{:coverage_done, …}` phase event
   `Mutare.Report.Live` renders): how many mutants run under each `Mutare.TestSelection` shape —
-  `tests`, `files`, `suite` — versus were skipped as `no_coverage`. A whole-suite
+  `tests`, `files`, `suite` (an umbrella app's narrowing of one included) — versus were
+  skipped as `no_coverage`. A whole-suite
   run under `:tests`/`:coverage` is the slowdown nobody asked for, so it is counted
   apart, never folded into a "covered" total. `{:run_all, degrade}` (coverage unusable
   or uncertain) carries no per-mutant counts — every covered mutant runs the whole
@@ -262,24 +318,38 @@ defmodule Mutare.Runner.CoverageProbe do
           tests: non_neg_integer(),
           files: non_neg_integer(),
           suite: non_neg_integer(),
+          staged: non_neg_integer(),
           no_coverage: non_neg_integer(),
           run_all?: boolean(),
           degrade: degrade() | nil
         }
   def summarize({:run_all, degrade}),
-    do: %{tests: 0, files: 0, suite: 0, no_coverage: 0, run_all?: true, degrade: degrade}
+    do: %{
+      tests: 0,
+      files: 0,
+      suite: 0,
+      staged: 0,
+      no_coverage: 0,
+      run_all?: true,
+      degrade: degrade
+    }
 
   def summarize({:selective, outcomes}) do
     counts =
-      Enum.reduce(outcomes, %{tests: 0, files: 0, suite: 0, no_coverage: 0}, fn
-        {_id, selection}, acc -> Map.update!(acc, TestSelection.shape(selection), &(&1 + 1))
+      Enum.reduce(outcomes, %{tests: 0, files: 0, suite: 0, staged: 0, no_coverage: 0}, fn
+        {_id, {:staged, _first, _broad} = selection}, acc ->
+          acc |> Map.update!(:staged, &(&1 + 1)) |> Map.update!(count(selection), &(&1 + 1))
+
+        {_id, selection}, acc ->
+          Map.update!(acc, count(selection), &(&1 + 1))
       end)
 
     Map.merge(counts, %{run_all?: false, degrade: nil})
   end
 
   @doc """
-  The ids whose run is the whole suite (`:suite`) in a selective selection — what
+  The ids whose run is the whole suite (`:suite`, or its umbrella app's narrowing of it),
+  staged or not, in a selective selection — what
   the live display marks in flight, so a run that takes fifty times its neighbours is
   explained on the line that shows it. `:all` under run-all. Pure.
   """
@@ -287,11 +357,11 @@ defmodule Mutare.Runner.CoverageProbe do
   def broad_ids({:run_all, _degrade}), do: :all
 
   def broad_ids({:selective, outcomes}),
-    do: for({id, :suite} <- outcomes, into: MapSet.new(), do: id)
+    do: for({id, selection} <- outcomes, broad?(selection), into: MapSet.new(), do: id)
 
   @doc """
-  Does `selection` hold a whole-suite run — run-all, or any `:suite` outcome
-  (`:full` mode's covered mutants; an id covered only from an unlabeled process)?
+  Does `selection` hold a whole-suite run — run-all, or any whole-suite or app outcome,
+  staged or not (`:full` mode's covered mutants; an id covered from an unlabeled process)?
   `Mutare.Runner` reads the umbrella dependency graph (a Mix boot) only when it does,
   since that graph narrows nothing else. Pure.
   """
@@ -299,7 +369,20 @@ defmodule Mutare.Runner.CoverageProbe do
   def broad_runs?({:run_all, _degrade}), do: true
 
   def broad_runs?({:selective, outcomes}),
-    do: Enum.any?(outcomes, &match?({_id, :suite}, &1))
+    do: Enum.any?(outcomes, fn {_id, selection} -> broad?(selection) end)
+
+  defp broad?(selection), do: shape(selection) in [:suite, :app]
+
+  # The counter a selection adds to: an app's run is its umbrella's narrowing of a whole-suite
+  # one, which the summary's `app_scoped?` says apart.
+  defp count(selection) do
+    case shape(selection) do
+      :app -> :suite
+      shape -> shape
+    end
+  end
+
+  defp shape(selection), do: TestSelection.shape(selection)
 
   # Run the probe, retrying a failed attempt while attempts remain; `:ok` on a green
   # run, else `{:error, degrade}` naming why (`t:degrade/0`). A cap overrun
@@ -382,11 +465,15 @@ defmodule Mutare.Runner.CoverageProbe do
   `run/4` handles probe failures and unusable dumps before selection. Exposed so
   the mode reconciliation — including `:tests` narrowing and its whole-file/whole-suite
   fallbacks — is unit-testable without spawning a probe.
+
+  A whole-suite mutant some files also cover is staged here wherever it can be
+  (`Mutare.TestSelection.staged/1`); `scoped/4` keeps the staging only where it is worth it.
   """
   @spec select(:tests | :coverage | :full, Schema.t(), Coverage.t()) ::
           {:selective, %{pos_integer() => outcome()}}
   def select(mode, %Schema{} = schema, coverage) do
     outcomes = Map.new(schema.sites, fn %{id: id} -> {id, outcome(mode, id, coverage)} end)
+
     {:selective, outcomes}
   end
 
@@ -402,26 +489,38 @@ defmodule Mutare.Runner.CoverageProbe do
   #     suite. This dominates attribution on purpose: an id can be attributed to
   #     file A (a test there touches the line) *and* be covered via an unlabeled
   #     process. Trusting the partial attribution would run only A and miss the
-  #     unlabeled killer — a false survivor.
+  #     unlabeled killer — a false survivor. Running A *first* is another matter: a
+  #     kill there is a kill, and only a mutant A does not kill needs the whole
+  #     suite, so an id some file attributes is staged (`TestSelection.staged/1`).
   #   * otherwise → only the files that attributed it (a `setup_all` attributes to
   #     its own module's file via the `__ex_unit__/2` stacktrace recovery, and a
   #     test-registered `on_exit` via its closure frame, so neither is forced to
   #     whole-suite — see `Mutare.Coverage.Recorder`).
-  defp outcome(:coverage, id, %{aggregate: aggregate, unlabeled: unlabeled, by_file: by_file}) do
+  defp outcome(
+         :coverage,
+         id,
+         %{aggregate: aggregate, unlabeled: unlabeled, by_file: by_file}
+       ) do
     cond do
-      not MapSet.member?(aggregate, id) -> :no_coverage
-      MapSet.member?(unlabeled, id) -> :suite
-      true -> by_file |> covering_files(id) |> file_selection()
+      not MapSet.member?(aggregate, id) ->
+        :no_coverage
+
+      MapSet.member?(unlabeled, id) ->
+        case file_selection(covering_files(by_file, id)) do
+          :suite -> :suite
+          {:files, _} = first -> TestSelection.staged(first)
+        end
+
+      true ->
+        by_file |> covering_files(id) |> file_selection()
     end
   end
 
   # `:tests` refines the `:coverage` decision: it narrows a whole-file selection to the
   # individual covering tests when — and only when — every attribution of the id is a concrete,
-  # runnable test. It reuses `:coverage` verbatim for everything else, so all of that mode's
-  # conservatism is inherited unchanged: `:no_coverage` and the whole-suite (`:suite`)
-  # unlabeled/degraded cases pass through, and an id in `wholefile` (covered via a
-  # `setup_all`/`on_exit`, not a single test) keeps its whole covering files — narrowing
-  # would drop the covering context.
+  # runnable test. A staged kill must also be a kill under the broad stage's filters.
+  # Including a name can re-include an excluded test of the same name in another module,
+  # so stages keep the whole covering files and the suite's own filters.
   defp outcome(:tests, id, coverage) do
     case outcome(:coverage, id, coverage) do
       {:files, files} = base ->

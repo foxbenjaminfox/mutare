@@ -60,5 +60,36 @@ defmodule Mutare.TestSelectionTest do
                  selection
       end
     end
+
+    test "a staged run keeps the covering files and narrows its broad stage" do
+      first = TestSelection.tests(["apps/web/test/web_test.exs"], ["test alpha"])
+
+      assert TestSelection.narrow_to_app(
+               TestSelection.staged(first),
+               "apps/core/lib/core.ex",
+               @scopes
+             ) ==
+               {:staged, {:files, ["apps/web/test/web_test.exs"]},
+                {:app, ["apps/core/test", "apps/web/test"]}}
+    end
+  end
+
+  describe "staged/1" do
+    test "has its broad stage's shape, and names the stage a result's shape came from" do
+      first = TestSelection.files(["test/a_test.exs"])
+      staged = TestSelection.staged(first)
+
+      assert TestSelection.shape(staged) == :suite
+      assert TestSelection.decided_by(staged, :files) == first
+      assert TestSelection.decided_by(staged, :suite) == :suite
+      assert TestSelection.decided_by(first, :files) == first
+    end
+
+    test "takes only a narrow first stage" do
+      # Through `apply/3`: the type checker rightly rejects these calls written out.
+      for broad <- [:suite, {:app, ["apps/a/test"]}] do
+        assert_raise FunctionClauseError, fn -> apply(TestSelection, :staged, [broad]) end
+      end
+    end
   end
 end

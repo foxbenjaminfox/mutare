@@ -11,10 +11,16 @@ defmodule Mutare.Runner.OutcomePolicy do
   # status — `:boot_failure` and `:sigkilled` are harness errors by verdict, refined only so the
   # runner can retry and warn about them differently — and no reporter sees an outcome.
   #
-  # Each row states two independent facts, the status and the retry budget. Everything
-  # else is derived from them, so the relationships cannot drift:
+  # Each row states two independent facts, the status and the retry budget. These govern
+  # the remaining decisions, with the outcome-specific exceptions called out below:
   #
   #   * `kill?/1` — the status is a kill (`Mutare.Result.kill?/1`).
+  #   * `broaden?/1` — whether a broader run may follow a run that ended so: a survival, which
+  #     the broader run may overturn, or a harness error with a retry budget, which a fresh run
+  #     may get past. `:no_test_ran` and `:selection_unrun` also broaden: changing selection
+  #     may run tests where repeating it would not. Never a kill, nor `:sigkilled`: a kill is final wherever its
+  #     selection passes with no mutant, which is a fact about the selection, not the outcome
+  #     (`Mutare.Runner.StageCheck`).
   #   * `warning/1` — `:no_verdict` for every outcome recorded as `:harness_error`;
   #     `:contended_kill` for a kill that draws on the boot-contention budget, whose
   #     signature a startup stampede also produces and which is believed only once that
@@ -124,6 +130,22 @@ defmodule Mutare.Runner.OutcomePolicy do
   """
   @spec kill?(Command.outcome()) :: boolean()
   def kill?(outcome), do: Result.kill?(status(outcome))
+
+  @doc """
+  Whether a broader run of the same mutant may follow a run that ended in `outcome` — a
+  staged selection's broad stage after its first (`Mutare.TestSelection`): after a
+  survival, a harness error a retry is allowed to get past, or `:no_test_ran` or
+  `:selection_unrun`, which a broader selection may fix without retrying the same one. Never
+  after a kill or `:sigkilled`.
+  """
+  @spec broaden?(Command.outcome()) :: boolean()
+  def broaden?(outcome) do
+    case status(outcome) do
+      :survived -> true
+      :harness_error -> outcome in [:no_test_ran, :selection_unrun] or retry(outcome) != :none
+      _kill -> false
+    end
+  end
 
   @doc "What `outcome` warrants telling the user once it is recorded."
   @spec warning(Command.outcome()) :: warning()

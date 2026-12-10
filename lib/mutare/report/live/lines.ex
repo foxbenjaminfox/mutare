@@ -221,11 +221,19 @@ defmodule Mutare.Report.Live.Lines do
     covered = suite + summary.tests + summary.files
 
     "  ↺ #{suite} of #{covered} covered mutant#{plural(covered)} run#{if(suite == 1, do: "s")} " <>
-      "#{broad_label(summary)}: their line ran in a process no test owns (a spawned process, " <>
-      "a setup's on_exit, work still running after its test), where any test might see its effects"
+      "#{broad_label(summary)}#{staged_note(summary)}: their line ran in a process no test owns " <>
+      "(a spawned process, a setup's on_exit, work still running after its test), where any " <>
+      "test might see its effects"
   end
 
   defp coverage_news(_summary), do: nil
+
+  defp staged_note(%{staged: staged, suite: suite}) when staged > 0 do
+    some = if staged == suite, do: "all", else: "#{staged}"
+    " (#{some} only if the tests that cover them do not kill them first)"
+  end
+
+  defp staged_note(_summary), do: ""
 
   defp degrade_reason(%{cause: :probe_failed, exit_status: status}),
     do: "coverage probe exited #{status} (its output is logged above)"

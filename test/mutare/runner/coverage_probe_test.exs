@@ -33,7 +33,10 @@ defmodule Mutare.Runner.CoverageProbeTest do
     }
   end
 
-  defp schema(ids), do: %Schema{sites: Enum.map(ids, &%Site{id: &1})}
+  defp schema(ids, file \\ "lib/a.ex"),
+    do: %Schema{sites: Enum.map(ids, &%Site{id: &1, file: file})}
+
+  defp test_files(n), do: MapSet.new(for i <- 1..n, do: "test/t#{i}_test.exs")
 
   describe "select/3 — :tests mode narrows to covering test cases" do
     test "a narrowable id selects covering files and test names" do
@@ -172,7 +175,7 @@ defmodule Mutare.Runner.CoverageProbeTest do
                CoverageProbe.select(:tests, schema([2]), cov)
     end
 
-    test "an unlabeled id runs the whole suite (never narrowed)" do
+    test "an unlabeled id runs its covering tests first, then the whole suite" do
       cov =
         coverage(
           aggregate: [3],
@@ -181,7 +184,75 @@ defmodule Mutare.Runner.CoverageProbeTest do
           unlabeled: [3]
         )
 
-      assert {:selective, %{3 => :suite}} = CoverageProbe.select(:tests, schema([3]), cov)
+      assert {:selective, %{3 => {:staged, {:files, ["test/a_test.exs"]}, :suite}}} =
+               CoverageProbe.select(:tests, schema([3]), cov)
+    end
+
+    test "an unlabeled id runs the whole suite outright when its first stage would not be small" do
+      cov =
+        coverage(
+          aggregate: [3],
+          by_file: %{"test/a_test.exs" => [3], "test/b_test.exs" => [3]},
+          by_test: %{3 => ["test alpha"]},
+          unlabeled: [3]
+        )
+
+      selection = CoverageProbe.select(:tests, schema([3]), cov)
+
+      # Two covering files of seven is more than a quarter; of eight, it is not. With no
+      # test files known, nothing is staged.
+      assert {:selective, %{3 => :suite}} =
+               CoverageProbe.scoped(selection, schema([3]), %{}, test_files(7))
+
+      assert {:selective, %{3 => {:staged, _, :suite}}} =
+               CoverageProbe.scoped(selection, schema([3]), %{}, test_files(8))
+
+      assert {:selective, %{3 => :suite}} =
+               CoverageProbe.scoped(selection, schema([3]), %{}, MapSet.new())
+    end
+
+    test "an umbrella measures the first stage against the app its broad stage runs" do
+      cov =
+        coverage(
+          aggregate: [3],
+          by_file: %{"apps/core/test/a_test.exs" => [3]},
+          by_test: %{3 => ["test alpha"]},
+          unlabeled: [3]
+        )
+
+      schema = schema([3], "apps/core/lib/core.ex")
+      selection = CoverageProbe.select(:tests, schema, cov)
+      scopes = %{core: ["apps/core/test"]}
+
+      core = for i <- 1..2, do: "apps/core/test/c#{i}_test.exs"
+      admin = for i <- 1..20, do: "apps/admin/test/a#{i}_test.exs"
+
+      # One file of the app's two is half of what the broad stage runs, though not of the
+      # umbrella's twenty-two: the app's run alone decides.
+      assert {:selective, %{3 => {:app, ["apps/core/test"]}}} =
+               CoverageProbe.scoped(selection, schema, scopes, MapSet.new(core ++ admin))
+
+      core = for i <- 1..4, do: "apps/core/test/c#{i}_test.exs"
+
+      assert {:selective, %{3 => {:staged, {:files, _}, {:app, ["apps/core/test"]}}}} =
+               CoverageProbe.scoped(selection, schema, scopes, MapSet.new(core ++ admin))
+    end
+
+    test "both modes stage whole files for mixed setup, named and unlabeled hits" do
+      cov =
+        coverage(
+          aggregate: [3],
+          by_file: %{"test/a_test.exs" => [3]},
+          by_test: %{3 => ["test alpha"]},
+          wholefile: [3],
+          unlabeled: [3]
+        )
+
+      staged = {:staged, {:files, ["test/a_test.exs"]}, :suite}
+      assert {:selective, %{3 => ^staged}} = CoverageProbe.select(:tests, schema([3]), cov)
+
+      assert {:selective, %{3 => ^staged}} =
+               CoverageProbe.select(:coverage, schema([3]), cov)
     end
 
     test "an id covered only from an unlabeled process runs the whole suite" do
@@ -225,7 +296,15 @@ defmodule Mutare.Runner.CoverageProbeTest do
         assert selection == {:selective, %{1 => :no_coverage, 2 => :no_coverage}}
 
         assert CoverageProbe.summarize(selection) ==
-                 %{tests: 0, files: 0, suite: 0, no_coverage: 2, run_all?: false, degrade: nil}
+                 %{
+                   tests: 0,
+                   files: 0,
+                   suite: 0,
+                   staged: 0,
+                   no_coverage: 2,
+                   run_all?: false,
+                   degrade: nil
+                 }
 
         refute CoverageProbe.broad_runs?(selection)
         assert CoverageProbe.broad_ids(selection) == MapSet.new()
@@ -234,6 +313,21 @@ defmodule Mutare.Runner.CoverageProbeTest do
   end
 
   describe "select/3 — :coverage and :full are unchanged by the per-test data" do
+    test ":coverage stages an unlabeled id's covering files ahead of the whole suite" do
+      cov =
+        coverage(
+          aggregate: [3],
+          by_file: %{"test/a_test.exs" => [3]},
+          by_test: %{3 => ["test alpha"]},
+          unlabeled: [3]
+        )
+
+      assert {:selective, %{3 => {:staged, {:files, ["test/a_test.exs"]}, :suite}}} =
+               CoverageProbe.select(:coverage, schema([3]), cov)
+
+      assert {:selective, %{3 => :suite}} = CoverageProbe.select(:full, schema([3]), cov)
+    end
+
     test ":coverage runs whole covering files, ignoring by_test" do
       cov =
         coverage(
@@ -258,7 +352,15 @@ defmodule Mutare.Runner.CoverageProbeTest do
       degrade = %{cause: :probe_failed, exit_status: 1}
 
       assert CoverageProbe.summarize({:run_all, degrade}) ==
-               %{tests: 0, files: 0, suite: 0, no_coverage: 0, run_all?: true, degrade: degrade}
+               %{
+                 tests: 0,
+                 files: 0,
+                 suite: 0,
+                 staged: 0,
+                 no_coverage: 0,
+                 run_all?: true,
+                 degrade: degrade
+               }
     end
 
     test "a selective selection counts each run shape apart from no-coverage" do
@@ -269,18 +371,36 @@ defmodule Mutare.Runner.CoverageProbeTest do
            2 => {:files, ["test/a_test.exs"]},
            3 => :no_coverage,
            4 => {:tests, ["test/b_test.exs"], ["test alpha"]},
-           5 => :no_coverage
+           5 => :no_coverage,
+           6 => {:staged, {:files, ["test/a_test.exs"]}, :suite}
          }}
 
+      # A staged run is a whole-suite run, counted apart as well.
       assert CoverageProbe.summarize(selection) ==
-               %{tests: 1, files: 1, suite: 1, no_coverage: 2, run_all?: false, degrade: nil}
+               %{
+                 tests: 1,
+                 files: 1,
+                 suite: 2,
+                 staged: 1,
+                 no_coverage: 2,
+                 run_all?: false,
+                 degrade: nil
+               }
     end
 
     test "an all-covered selection reports zero no-coverage" do
       selection = {:selective, %{1 => :suite, 2 => :suite}}
 
       assert CoverageProbe.summarize(selection) ==
-               %{tests: 0, files: 0, suite: 2, no_coverage: 0, run_all?: false, degrade: nil}
+               %{
+                 tests: 0,
+                 files: 0,
+                 suite: 2,
+                 staged: 0,
+                 no_coverage: 0,
+                 run_all?: false,
+                 degrade: nil
+               }
     end
   end
 
@@ -292,15 +412,34 @@ defmodule Mutare.Runner.CoverageProbeTest do
            1 => :suite,
            2 => {:files, ["test/a_test.exs"]},
            3 => :no_coverage,
-           4 => :suite
+           4 => :suite,
+           5 => {:staged, {:files, ["test/a_test.exs"]}, :suite},
+           6 => {:app, ["apps/a/test"]}
          }}
 
-      assert CoverageProbe.broad_ids(selection) == MapSet.new([1, 4])
+      assert CoverageProbe.broad_ids(selection) == MapSet.new([1, 4, 5, 6])
       assert CoverageProbe.broad_runs?(selection)
 
       run_all = {:run_all, %{cause: :probe_timed_out, cap_ms: 1_000}}
       assert CoverageProbe.broad_ids(run_all) == :all
       assert CoverageProbe.broad_runs?(run_all)
+    end
+  end
+
+  describe "scoped/4" do
+    test "narrows each whole-suite run to its mutant's umbrella app" do
+      schema = %Schema{
+        sites: [%Site{id: 1, file: "apps/core/lib/core.ex"}, %Site{id: 2, file: "lib/root.ex"}]
+      }
+
+      selection = {:selective, %{1 => :suite, 2 => :suite}}
+      scopes = %{core: ["apps/core/test"]}
+
+      assert CoverageProbe.scoped(selection, schema, scopes, MapSet.new()) ==
+               {:selective, %{1 => {:app, ["apps/core/test"]}, 2 => :suite}}
+
+      run_all = {:run_all, %{cause: :probe_timed_out, cap_ms: 1_000}}
+      assert CoverageProbe.scoped(run_all, schema, scopes, MapSet.new()) == run_all
     end
   end
 end

@@ -5,9 +5,13 @@ defmodule Mutare.TestSelection do
   `:suite` runs everything; `{:files, paths}` runs whole files;
   `{:tests, paths, names}` narrows those files to the named tests; and
   `{:app, dirs}` runs an umbrella app and its dependents' test directories.
-  `:no_coverage` launches no run. File, directory, and name lists are nonempty:
-  an empty attribution must be resolved explicitly to a broader selection, never
-  passed along as an accidental whole-suite command.
+  `{:staged, first, broad}` runs `first`, the whole covering files, and the
+  broad one (`:suite` or an app) only when `first` does not kill the mutant: a
+  mutant that must run the whole suite but that some tests are known to cover
+  is usually killed by them, in a fraction of the time. Its shape is the broad
+  one's. `:no_coverage` launches no run. File, directory, and name lists are
+  nonempty: an empty attribution must be resolved explicitly to a broader
+  selection, never passed along as an accidental whole-suite command.
 
   The constructors enforce nonemptiness and sort for deterministic execution.
   Coverage summaries and result labels read `shape/1`; only
@@ -18,9 +22,12 @@ defmodule Mutare.TestSelection do
   @type names :: nonempty_list(String.t()) | nonempty_list({Path.t(), [String.t()]})
   @type tests :: {:tests, nonempty_list(Path.t()), names()}
   @type app :: {:app, nonempty_list(Path.t())}
-  @type covered :: :suite | files() | tests()
-  @type runnable :: covered() | app()
-  @type t :: runnable() | :no_coverage
+  @type narrow :: files() | tests()
+  @type broad :: :suite | app()
+  @type staged :: {:staged, files(), broad()}
+  @type covered :: :suite | narrow() | staged()
+  @type runnable :: :suite | narrow() | app()
+  @type t :: runnable() | staged() | :no_coverage
   @type shape :: :suite | :files | :tests | :app
 
   @spec files(nonempty_list(Path.t())) :: files()
@@ -55,11 +62,28 @@ defmodule Mutare.TestSelection do
   @spec app(nonempty_list(Path.t())) :: app()
   def app([_ | _] = dirs), do: {:app, Enum.sort(dirs)}
 
+  @doc "The whole suite, after the covering files run with the suite's configured exclusions."
+  @spec staged(narrow()) :: staged()
+  def staged({:files, [_ | _]} = first), do: {:staged, first, :suite}
+  def staged({:tests, [_ | _] = paths, [_ | _]}), do: staged(files(paths))
+
+  @doc """
+  The runnable selection of `selection` whose run decided a result of `shape`: for a staged
+  selection, the broad stage when `shape` is its shape, else the first; any other selection
+  is its own.
+  """
+  @spec decided_by(runnable() | staged(), shape()) :: runnable()
+  def decided_by({:staged, first, broad}, shape),
+    do: if(shape(broad) == shape, do: broad, else: first)
+
+  def decided_by(selection, _shape), do: selection
+
   @spec shape(t()) :: shape() | :no_coverage
   def shape(:suite), do: :suite
   def shape({:files, [_ | _]}), do: :files
   def shape({:tests, [_ | _], [_ | _]}), do: :tests
   def shape({:app, [_ | _]}), do: :app
+  def shape({:staged, _first, broad}), do: shape(broad)
   def shape(:no_coverage), do: :no_coverage
 
   @doc """
@@ -82,6 +106,9 @@ defmodule Mutare.TestSelection do
       [_ | _] = dirs -> app(dirs)
     end
   end
+
+  def narrow_to_app({:staged, first, :suite}, file, scopes),
+    do: {:staged, first, narrow_to_app(:suite, file, scopes)}
 
   def narrow_to_app(selection, _file, _scopes), do: selection
 end

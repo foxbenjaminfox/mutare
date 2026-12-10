@@ -171,7 +171,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   is the one env builder every sandbox `mix` goes through (named run options, no raw env passthrough),
   and `reserved_env_names/0` is *derived* from it.
 - **`Mutare.Runner`** (+ `Compile`, `Baseline`, `CoverageProbe`, `AppGraph`, `Stream`, `MutantRun`,
-  `OutcomePolicy`, `Partitions`, `PartitionCheck`, `RunCtx`) — the orchestrator, now thin: it sequences the phases and owns sandbox
+  `StageCheck`, `OutcomePolicy`, `Partitions`, `PartitionCheck`, `RunCtx`) — the orchestrator, now thin: it sequences the phases and owns sandbox
   lifecycle + the run-level harness-error abort guard, delegating the heavy concerns to submodules.
   `Compile` is the one compile + poison-recovery loop, whose every round `Compile.Recovery` decides
   as a pure function (abort, or a plan of what to drop); `Baseline` checks the suite is green;
@@ -184,7 +184,9 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   `:boot_failure` budget, the never-retried `:sigkilled` OOM-kill case + `:max_heap_mb` containment,
   `:kill_runs` unanimous reruns), taking each outcome's retry budget, kill-ness, warning and
   result status from the one table in `OutcomePolicy` (outcomes and statuses stay two vocabularies);
-  `MutantRun.Attempts` decides retries and confirmations as pure transitions; `PartitionCheck`, after
+  `MutantRun.Attempts` decides retries and confirmations as pure transitions; `StageCheck` answers,
+  once per stage, whether a staged selection's first stage passes alone with no mutant, without
+  which its kill does not stand (NOTES "A first stage's kill rests on the stage alone"); `PartitionCheck`, after
   the stream, reruns one kill per partition there with no mutant and warns where it fails
   (NOTES "A partition's kills are checked by rerunning one with no mutant"). `RunCtx` is the
   per-run invariant bundle threaded to `Stream`/`MutantRun`.

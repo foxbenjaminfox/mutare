@@ -25,7 +25,7 @@ defmodule Mutare.Runner.PartitionCheck do
   # Verdicts are left as recorded: the warning names the partition so the user can repair
   # it and rerun. NOTES "A partition's kills are checked by rerunning one with no mutant".
 
-  alias Mutare.{Result, Site}
+  alias Mutare.{Result, Site, TestSelection}
   alias Mutare.Run.BrokenPartition
   alias Mutare.Runner.{MutantRun, OutcomePolicy, RunCtx}
   alias Mutare.Sandbox.Command.Output
@@ -98,9 +98,10 @@ defmodule Mutare.Runner.PartitionCheck do
 
   defp own_selection(%RunCtx{selection: selection}, _kill), do: selection
 
-  # The kill's tests, rerun on its own partition with no mutant.
+  # The kill's tests, rerun on its own partition with no mutant: of a staged selection, the
+  # stage that killed.
   defp rerun(%RunCtx{} = ctx, %Result{site: site, partition: partition} = kill) do
-    selection = MutantRun.selection(ctx, site)
+    selection = ctx |> MutantRun.selection(site) |> TestSelection.decided_by(kill.selection)
     failed_on_partition(kill, selection, MutantRun.unmutated(ctx, selection, partition))
   end
 

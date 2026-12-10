@@ -83,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `{:macro_poison, …}` phase event counts, for each macro, only the mutants that round
   newly drops; it used to include mutants an earlier round had already dropped.
 
+- A mutant that must run the whole suite because a process no test owns also runs its
+  line now tries its whole covering files first, preserving the suite's test exclusions.
+  It does so when those files make up at most a quarter of the suite (in an umbrella,
+  its app's suite). The whole suite follows if the first stage passes or another run
+  could resolve an inconclusive result. An OS kill ends that mutant's run. Most such
+  mutants die in the covering files, in a fraction of a whole-suite run. The result (and the JSON
+  `testSelection`) records the run that decided it, its duration both runs, and the `↺`
+  notice says how many of the whole-suite mutants try their covering tests first.
 - A mutant's run in which no test ran is no longer a survivor: it reached no verdict, and
   is a harness error with its own warning. This is what `mix test --only` calls "no test was
   executed" — every selected test excluded, or a test name recorded by the coverage probe

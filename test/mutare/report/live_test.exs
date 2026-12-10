@@ -307,6 +307,7 @@ defmodule Mutare.Report.LiveTest do
         tests: 120,
         files: 6,
         suite: 0,
+        staged: 0,
         no_coverage: 8,
         run_all?: false,
         degrade: nil,
@@ -369,6 +370,11 @@ defmodule Mutare.Report.LiveTest do
                  "process no test owns (a spawned process, a setup's on_exit, work still " <>
                  "running after its test), where any test might see its effects"
              ]
+
+      assert [
+               "  ↺ 14 of 140 covered mutants run the whole suite (9 only if the tests that " <>
+                 "cover them do not kill them first): their line ran in a process" <> _
+             ] = Lines.coverage_notes(%{summary | staged: 9}, false)
 
       # Verbose adds the breakdown after the news.
       assert [news, "  ✓ coverage: " <> _] = Lines.coverage_notes(summary, true)

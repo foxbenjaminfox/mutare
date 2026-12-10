@@ -41,8 +41,10 @@ defmodule Mutare.Report.Events do
         `column` point at the stage. A column, here and in `column`, counts graphemes, as
         Elixir's columns do — not bytes, code points or UTF-16 units — so on a line with
         non-ASCII text, slice by graphemes or find `original` on the line;
-      * `duration_ms`, `selection` — how long the mutant's test run took, and which tests it ran
-        (`tests`, `files`, `app` or `suite`); absent for a mutant that launched no run (one
+      * `duration_ms`, `selection` — how long the mutant's test runs took, and which tests
+        the run that decided its verdict ran (`tests`, `files`, `app` or `suite`): a mutant
+        that tried its covering tests before the whole suite counts both runs' time, under
+        the selection of the one that decided. Absent for a mutant that launched no run (one
         `no_coverage`, `ignored` or `poisoned`);
       * `note`, `reason` — an advisory note from the mutator, and why a mutant was ignored or why
         its run reached no verdict; each absent when there is none.

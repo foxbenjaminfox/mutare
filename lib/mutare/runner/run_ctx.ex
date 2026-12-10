@@ -18,6 +18,8 @@ defmodule Mutare.Runner.RunCtx do
   #   * `partitions` — the per-worker partition pool (`Mutare.Runner.Partitions`), `:disabled`
   #     when `:partition_env` is unset.
   #   * `deadline` — the monotonic instant the `:time_budget` expires, or `nil` (`Stream.deadline/1`).
+  #   * `stage_checks` — whether each staged selection's first stage passes alone with no
+  #     mutant under the cap, as far as the run has asked (`Mutare.Runner.StageCheck`).
   #   * `hydrate` — the deferred-diff hydrator (`Mutare.Runner.Hydrate`), or `nil` for the eager
   #     path; it fills a displayed survivor's diff code in just before it reaches the reporter.
   #   * `on_start` / `reporter` / `on_phase` — the live-progress hooks, already resolved to a
@@ -34,6 +36,7 @@ defmodule Mutare.Runner.RunCtx do
           scopes: %{optional(atom()) => [String.t()]},
           partitions: term(),
           deadline: integer() | nil,
+          stage_checks: Mutare.Runner.StageCheck.t(),
           hydrate: %Mutare.Runner.Hydrate{} | nil,
           on_start: (term() -> any()),
           reporter: (term() -> any()),
@@ -49,6 +52,7 @@ defmodule Mutare.Runner.RunCtx do
     :scopes,
     :partitions,
     :deadline,
+    :stage_checks,
     :on_start,
     :reporter,
     :on_phase

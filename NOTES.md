@@ -5576,7 +5576,8 @@ it — of `a` and `c` together, `a` alone, though each alone runs — so a survi
 had met only `a`'s tests. The failure witness now keeps a census beside its marker: the file
 of each test module whose run ExUnit announces — before it filters tests, so a file whose
 tests were all excluded counts as loaded (`FailureWitness.census/1`). A clean run that did
-not load every file its selection named is `:selection_unrun`, no verdict. Without a census — an alias that replaces
+not load every file its selection named is `:selection_unrun`, no verdict, and a staged
+selection broadens past it as past `:no_test_ran`. Without a census — an alias that replaces
 the formatters (`--formatter`) displaces the witness — nothing can be told, and the mutant's
 own verdict stands as before. A file is matched by the path the target's VM spelled it with,
 and failing that by device and inode: the VM spells it through the real directory, which a
@@ -5588,9 +5589,10 @@ match nothing now — a name built from the clock, as the last test of
 pass: the census saw the file, and the mutant survived a selection whose killer never ran.
 The witness now also lists each test whose body ran (passed or failed; not excluded, skipped
 or invalidated by `setup_all`), by the name a selection gives it. A pass is
-`:selection_unrun` unless a test of every selected name ran (`Command.ran_selection?/3`).
-Such a selection stays without a verdict, as one that ran no test already did; running its
-files whole instead would give one, at the price of a second run per such mutant.
+`:selection_unrun` unless a test of every selected name ran (`Command.ran_selection?/3`). An
+unstaged `:tests` selection that comes back `:selection_unrun` stays without a verdict, as
+one that ran no test already did; broadening it to its files would give one, and costs a new
+kind of stage.
 
 **A name is a test of one file, and a census is one app's** (2026-12-09). The census listed
 names without their files, as the `test:` filter matches them, so a test that ran in one
@@ -5627,7 +5629,7 @@ stop the run, and here nothing is wrong with the suite. `Coverage` carries the n
 suite excluded, per test file, and `CoverageProbe.named_selection/3` names a mutant's
 covering tests only
 where no covering file excludes a test of one of those names. Elsewhere the covering files
-run whole, as `--per-file` runs them.
+run whole, as `--per-file` runs them and as a staged first stage does for the same reason.
 Selecting by `file:line` instead of by name would run exactly the covering tests and need
 no fallback, at the price of recording each test's line and of a second vocabulary beside
 names; not done.
@@ -5668,9 +5670,9 @@ that assert `selection: :tests` in a project whose helper excludes a tag.
 ### The probe's census of test files `[done]` (2026-12-09)
 
 The probe's dump lists every test file the run loaded (`Coverage`'s `test_files`): the
-source of each ExUnit case module in a script Mix itself selected and required. What a run
-says of the tests its suites excluded is counted over it (`CoverageProbe.unknown_exclusions/1`).
-Mix's own selection rule —
+source of each ExUnit case module in a script Mix itself selected and required. Staging
+measures a first stage against it (below, "A whole-suite mutant tries its covering tests
+first"), and the tests a suite excluded are kept per file of it. Mix's own selection rule —
 `test_pattern` before Elixir 1.17, `test_load_filters` since, per app, and applied to
 explicit paths too — is not re-derived; nor is `Code.required_files/0` any help, since it
 lists the files Mix required as well. Instead the helper installs a compiler tracer where
@@ -5684,7 +5686,7 @@ each helper ends, the case scripts loaded since it began (`Recorder.tables_ast/1
 loaded modules then): an umbrella's apps run one after another in one VM, and a snapshot of
 everything loaded would leave an earlier app's test files out of the census. The two keys
 are the compiler's own, not an interface. Should a release move them, no script is
-recognised, and the census is empty: no verdict rests on it.
+recognised and no mutant is staged: slower, never wrong.
 
 ### Configurable mutators — `{module, opts}` `[done]`
 A custom mutator can be **parametrized**: a `:mutators` entry may be `{module, opts}`
@@ -9470,6 +9472,62 @@ synchronously, after it has handled every event, before `mix test` returns. The 
 creates its file when it starts, holding `none` (exclusively: an umbrella's later suite must
 not erase an earlier one's mark), so a missing file still means only that no witness ran — a
 `mix test` with no Mutare bootstrap — and is no evidence.
+
+### A whole-suite mutant tries its covering tests first, when they are few `[done]` (2026-10-13)
+
+A mutant hit in a process no test owns runs the whole suite even when tests also cover it,
+because those tests are not known to be all that can see it. That rule guards against false
+*survivors*; nothing about it asks the whole suite to find a kill, and most such mutants are
+killed. So `CoverageProbe` may give one a staged selection (`TestSelection.staged/1`): its
+covering tests first, and the whole suite only when they do not kill it. A kill in the first
+stage is the kind of kill a narrowed selection already reports; a survivor still faces the whole
+suite, so the verdict a mutant could get is unchanged, except through the test-order and
+isolation effects every narrowed run has. Both modes run whole covering files in the first stage. Including a test
+by name can re-include an excluded same-named test from a second module in the file.
+That test could then kill a mutant the configured whole suite would let survive. Running the
+file with the suite's filters preserves its exclusions and its siblings' initialization.
+
+**Only when the first stage is at most a quarter of the test files the broad stage runs.** A
+whole-suite kill stops at its first failure, so what it costs over a first-stage kill is
+loading, and running ahead of the killer, the files the first stage leaves out; a survivor
+pays for the first stage on top of the whole suite. The count is of the suite's test files
+as the probe saw them loaded (`Coverage`'s `test_files`), and of only those under the app's
+test directories when an umbrella narrows the broad stage to an app
+(`CoverageProbe.scoped/4`, which narrows and decides together once the scopes are known). The
+first version measured against a count of every `*_test.exs` in the umbrella —
+a dependency's tests and fixture projects' included — and staged a mutant of a small app
+whose broad stage ran the very files its first stage had.
+
+**What follows a first stage is the outcome policy's to say** (`OutcomePolicy.broaden?/1`):
+a survival, which the whole suite may overturn, a harness error a retry may get past, or
+`:no_test_ran`, where the broad stage may run tests the first stage left out.
+The last is not retried with the same selection: broadening and retrying answer different
+questions. Not a kill, and never `:sigkilled`: the first version ran the
+whole suite after a first stage the OOM killer reaped (`:sigkilled`), which re-detonated the
+same blowup on the host — what "SIGKILL is never retried" exists to prevent.
+
+**A first stage's kill rests on the stage alone** (`Runner.StageCheck`). The probe's green
+whole suite says nothing about a part of it run alone: a covering file's `setup_all` may need a
+module another test file defines, and alone it fails before it reaches the mutation. Such a
+mutant ran the whole suite before staging, so the first version turned a survivor into a false
+kill. A first-stage kill now stands only once that stage has passed with no mutant, run as
+`MutantRun.unmutated/3` runs a selection; otherwise the broad stage decides. A timeout is
+checked like any other kill: a `setup_all` that waits for a process another test file starts
+hangs alone, and every mutant staged there would time out.
+
+The answer is kept per selection, cap and partition for the run, so mutants sharing a first
+stage pay for one check per partition. Per partition, because the probe runs the whole suite
+on partition 1: a stage can pass alone there on what that left in the database and fail
+alone on partition 2, where the partition check would only have warned of the false kill.
+A narrowed selection that is not staged takes the same isolation risk as before, by design
+("each test file is taken not to change what another covers").
+
+The result records the stage that decided (`Result.selection`, the JSON `testSelection`), and
+its time covers both stages; the partition check reruns the deciding stage
+(`TestSelection.decided_by/2`). The stage's shape is the broad one everywhere a selection is
+counted before the run: `broad_runs?/1` still times the cap on a plain baseline, and the `↺`
+notice says how many of its mutants try their covering tests first. A fresh sandbox stages
+too: the census comes with every probe.
 
 ### Whole-suite runs are announced `[done]` (2026-09-22)
 Prompted by the observation that a run which falls back to the whole suite "looks stuck", or

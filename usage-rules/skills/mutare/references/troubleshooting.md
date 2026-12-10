@@ -129,9 +129,11 @@ suppressing the mutant.
   the `test/test_helper.exs` Mutare wrapped and the probe records nothing. Set the same
   directories as `test_paths:` in `.mutare.exs`.
 - **Whole-suite fallbacks.** A mutant whose code runs in a process no test can be
-  traced to runs the whole suite. After the coverage probe, a `↺` line says how many
-  mutants will. `--verbose` tags each one's line `(whole suite)`, and the JSON marks
-  it `testSelection: "suite"`. Application-supervised processes are
+  traced to runs the whole suite, after the tests that do cover it when they are few
+  (a quarter of the suite's files at most): a kill there settles it. After the
+  coverage probe, a `↺` line says how many
+  mutants may. `--verbose` tags each line the whole suite decided `(whole suite)`,
+  and the JSON marks it `testSelection: "suite"`. Application-supervised processes are
   the usual source, and so are browser-driven tests (Wallaby, Playwright): their
   requests run in server processes. In a Phoenix project using the Ecto SQL sandbox,
   listing `Mutare.Phoenix.Ecto` (from `mutare_phoenix_ecto`) under `:extensions`

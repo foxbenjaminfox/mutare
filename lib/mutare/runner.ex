@@ -76,6 +76,7 @@ defmodule Mutare.Runner do
     PartitionCheck,
     Partitions,
     RunCtx,
+    StageCheck,
     Stream
   }
 
@@ -157,7 +158,8 @@ defmodule Mutare.Runner do
     * `{:baseline_done, ms}`
     * `{:coverage_done, summary}` — the probe's per-mutant selection, once the umbrella
       scopes are known: `Mutare.Runner.CoverageProbe.summarize/1`'s counts (`tests`,
-      `files`, `suite`, `no_coverage`, `run_all?`, `degrade`) plus `cap_ms` (the derived
+      `files`, `suite`, `staged` — the whole-suite runs that try covering tests first —,
+      `no_coverage`, `run_all?`, `degrade`) plus `cap_ms` (the derived
       per-mutant cap), `mode` (the `:test_selection`), `app_scoped?` (an umbrella narrows
       each whole-suite run to the owning app and its dependents), `broad_ids` (the
       mutant ids that run the whole suite, or `:all` under run-all) and
@@ -308,6 +310,10 @@ defmodule Mutare.Runner do
     # displayed survivor's diff code on demand, since the scan skipped it.
     hydrate = Hydrate.maybe_new(schema, context)
 
+    # Whether each staged first stage passes alone with no mutant, asked once per stage.
+    # Owned here like the two above.
+    stage_checks = StageCheck.new()
+
     try do
       # The baseline + coverage probe are sequential (pre-pool), so they share one
       # fixed partition (`1`) — a partitioned suite still needs a valid database.
@@ -337,8 +343,11 @@ defmodule Mutare.Runner do
         # Per owning app, the test dirs a whole-suite run may be narrowed to (the app +
         # its declared dependents). Empty for a single project, and when nothing broad
         # will run — see `app_scopes/3` and `Mutare.TestSelection.narrow_to_app/3`.
-        selection = prepared.selection
-        scopes = app_scopes(context.project, sandbox, selection)
+        scopes = app_scopes(context.project, sandbox, prepared.selection)
+
+        selection =
+          CoverageProbe.scoped(prepared.selection, schema, scopes, prepared.test_files)
+
         cap = prepared.cap
 
         # The selection's breakdown, the derived cap, and — for the display to mark each
@@ -382,6 +391,7 @@ defmodule Mutare.Runner do
           # Read here, as the per-mutant phase begins, so compile/baseline/probe are not
           # charged against the budget.
           deadline: Stream.deadline(options.time_budget),
+          stage_checks: stage_checks,
           hydrate: hydrate,
           on_start: Context.hook(context, :on_start),
           reporter: Context.hook(context, :reporter),
@@ -411,12 +421,14 @@ defmodule Mutare.Runner do
     after
       Partitions.stop(partitions)
       Hydrate.stop(hydrate)
+      StageCheck.stop(stage_checks)
     end
   end
 
   # What the per-mutant phase starts from, under the fixed (pre-pool) run options `opts`
-  # (partition, heap cap, schedulers, project root): the per-mutant selection, the cap, and
-  # the whole-suite time it was scaled from.
+  # (partition, heap cap, schedulers, project root): the per-mutant selection, the test files
+  # the suite has (what staging is measured against), the cap, and the whole-suite time it
+  # was scaled from.
   #
   # One whole-suite run gives the green check, the timing and the selection when it can: the
   # probe runs no mutant, so a green probe has checked what the baseline checks, and on a
@@ -437,6 +449,7 @@ defmodule Mutare.Runner do
       {:ok,
        %{
          selection: found.selection,
+         test_files: found.test_files,
          unknown_exclusions: found.unknown_exclusions,
          cap: timeout_cap(baseline_ms, schema, options),
          baseline_ms: baseline_ms
@@ -453,8 +466,8 @@ defmodule Mutare.Runner do
     do: run_baseline(on_phase, sandbox, options, opts)
 
   # The coverage of this run's mutants and the probe that found it: `found` carries the
-  # selection, the probe's time when it was green, and the plain baseline's when one had to
-  # decide (`not_green/7`).
+  # selection, the suite's test files, the probe's time when it was green, and the plain
+  # baseline's when one had to decide (`not_green/7`).
   defp covered(schema, sandbox, %Context{options: options} = context, opts, plain_ms) do
     on_phase = Context.hook(context, :on_phase)
     probe_cap = probe_cap(plain_ms, schema, options)
@@ -467,6 +480,7 @@ defmodule Mutare.Runner do
         {:ok,
          %{
            selection: CoverageProbe.select(options.test_selection, schema, coverage),
+           test_files: coverage.test_files,
            unknown_exclusions: CoverageProbe.unknown_exclusions(coverage),
            probe_ms: ms,
            plain_ms: nil
@@ -499,9 +513,9 @@ defmodule Mutare.Runner do
            ) do
       cap = probe_cap(plain_ms, schema, options)
 
-      {selection, unknown_exclusions} =
+      {selection, test_files, unknown_exclusions} =
         if why == :overran and not (is_integer(cap) and cap > failed_cap) do
-          {{:run_all, %{cause: :probe_timed_out, cap_ms: failed_cap}},
+          {{:run_all, %{cause: :probe_timed_out, cap_ms: failed_cap}}, MapSet.new(),
            CoverageProbe.unknown_exclusions(nil)}
         else
           on_phase.(:coverage_probe)
@@ -515,6 +529,7 @@ defmodule Mutare.Runner do
       {:ok,
        %{
          selection: selection,
+         test_files: test_files,
          unknown_exclusions: unknown_exclusions,
          probe_ms: nil,
          plain_ms: plain_ms
