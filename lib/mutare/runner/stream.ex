@@ -13,11 +13,15 @@ defmodule Mutare.Runner.Stream do
   alias Mutare.{Duration, Options, Result}
   alias Mutare.Runner.{MutantRun, Partitions, RunCtx}
 
+  # An accepted verdict is a Result. Only runs still awaiting confirmation
+  # retain their command outcome and have yet to be reported.
+  @type collected :: Result.t() | MutantRun.t()
+
   # Run every site concurrently (one partition slot per lane) and collect in source order,
   # reporting each accepted result — stopping early at the Nth survivor (`--max-survivors`) or
   # when a task launched after the wall-clock budget elapsed (`--time-budget`) skips its real
   # run, whichever comes first. Returns `{results, stopped_early?}`.
-  @spec stream_and_collect(RunCtx.t(), [Mutare.Site.t()]) :: {[Result.t()], boolean()}
+  @spec stream_and_collect(RunCtx.t(), [Mutare.Site.t()]) :: {[collected()], boolean()}
   def stream_and_collect(%RunCtx{options: %Options{} = options} = ctx, sites) do
     # Set once the survivor cap is reached or the launch deadline has elapsed: tasks that start
     # *after* it skip their real run, letting the collector **drain** the rest of the stream cheaply
@@ -128,10 +132,9 @@ defmodule Mutare.Runner.Stream do
         {:ok, _result}, {acc, survivors, true} ->
           {acc, survivors, true}
 
-        {:ok, result}, {acc, survivors, false} ->
-          report(ctx, result)
+        {:ok, %MutantRun{result: result} = run}, {acc, survivors, false} ->
+          acc = [accept(ctx, run) | acc]
           survivors = survivors + survivor_count(result)
-          acc = [result | acc]
 
           if stop_now?(survivors, options.max_survivors) do
             :atomics.put(capped, 1, 1)
@@ -149,14 +152,10 @@ defmodule Mutare.Runner.Stream do
   # reports the final verdict, so no (possibly false) TIMEOUT line may land here. That is a
   # `:timeout`, and also a kill made over several `:kill_runs` attempts one of which timed
   # out, whatever the last attempt reported (`Result.relies_on_timeout?/1`).
-  defp report(%RunCtx{options: %Options{confirm_timeouts: true}} = ctx, result) do
-    unless Result.relies_on_timeout?(result), do: ctx.reporter.(result)
-    :ok
-  end
-
-  defp report(%RunCtx{reporter: reporter}, result) do
-    reporter.(result)
-    :ok
+  defp accept(ctx, run) do
+    if ctx.options.confirm_timeouts and Result.relies_on_timeout?(run.result),
+      do: run,
+      else: MutantRun.report(run, ctx.reporter)
   end
 
   # Stop once the survivor cap is reached. The wall-clock launch budget is enforced in the task
@@ -189,43 +188,28 @@ defmodule Mutare.Runner.Stream do
   # survivors past the requested cap — the honest reading of a run that was already
   # stopped early. With `:confirm_timeouts` off (`--no-confirm-timeouts`) the streamed
   # verdicts stand as reported.
-  @spec confirm_timeouts(RunCtx.t(), [Result.t()]) :: {[Result.t()], boolean()}
-  def confirm_timeouts(%RunCtx{options: %Options{confirm_timeouts: false}}, results),
-    do: {results, false}
-
+  @spec confirm_timeouts(RunCtx.t(), [collected()]) :: {[Result.t()], boolean()}
   def confirm_timeouts(%RunCtx{reporter: reporter, deadline: deadline} = ctx, results) do
-    case Enum.count(results, &Result.relies_on_timeout?/1) do
+    case Enum.count(results, &match?(%MutantRun{}, &1)) do
       0 ->
         {results, false}
 
       count ->
-        if past_deadline?(deadline) do
-          report_unconfirmed_timeouts(results, reporter)
-          {results, true}
-        else
-          ctx.on_phase.({:confirming_timeouts, count})
+        expired = past_deadline?(deadline)
+        unless expired, do: ctx.on_phase.({:confirming_timeouts, count})
 
-          Enum.map_reduce(results, false, fn provisional, stopped ->
-            cond do
-              not Result.relies_on_timeout?(provisional) ->
-                {provisional, stopped}
+        Enum.map_reduce(results, expired, fn
+          %Result{} = result, stopped ->
+            {result, stopped}
 
-              stopped or past_deadline?(deadline) ->
-                reporter.(provisional)
-                {provisional, true}
-
-              true ->
-                result = MutantRun.run(ctx, provisional.site)
-                reporter.(result)
-                {result, false}
+          %MutantRun{} = provisional, stopped ->
+            if stopped or past_deadline?(deadline) do
+              {MutantRun.report(provisional, reporter), true}
+            else
+              confirmed = MutantRun.run(ctx, provisional.result.site)
+              {MutantRun.report(confirmed, reporter), false}
             end
-          end)
-        end
+        end)
     end
-  end
-
-  defp report_unconfirmed_timeouts(results, reporter) do
-    for result <- results, Result.relies_on_timeout?(result), do: reporter.(result)
-    :ok
   end
 end

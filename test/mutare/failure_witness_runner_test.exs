@@ -81,6 +81,50 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert log =~ "a test failed with this mutation active, then the run crashed"
   end
 
+  test "a provisional crash kill overturned by timeout confirmation emits no kill warning", %{
+    project: project,
+    sandbox: sandbox
+  } do
+    File.write!(Path.join(project, "test/calc_test.exs"), """
+    defmodule CalcTest do
+      use ExUnit.Case
+      test "add" do
+        if Calc.add(2, 1) != 3 do
+          case File.read("attempt") do
+            {:error, :enoent} ->
+              File.write!("attempt", "timeout")
+              System.halt(#{Command.Exit.timeout()})
+            {:ok, "timeout"} ->
+              File.write!("attempt", "crash")
+              flunk("crash the formatter")
+            {:ok, "crash"} ->
+              :ok
+          end
+        end
+      end
+    end
+    """)
+
+    parent = self()
+
+    {result, log} =
+      with_log(fn ->
+        Mutare.run(project,
+          sandbox: sandbox,
+          mutators: [:arithmetic],
+          kill_runs: 2,
+          confirm_timeouts: true,
+          reporter: fn result -> send(parent, {:reported, result.status}) end
+        )
+      end)
+
+    assert {:ok, %{results: [%{status: :survived}]}} = result
+    assert File.read!(Path.join(sandbox, "attempt")) == "crash"
+    assert_received {:reported, :survived}
+    refute_received {:reported, _}
+    refute log =~ "Counted as killed"
+  end
+
   test "the witness reports a failure the exit code lost, and nothing on a pass", %{
     project: project
   } do

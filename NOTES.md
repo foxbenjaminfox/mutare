@@ -4722,6 +4722,13 @@ workers", round four), and the default `:workers` dropped to half the
 schedulers, later clamped at 4 (see "Parallel workers"). Per-covering-file caps
 would be tighter and more precise — still a refinement.
 
+With multiple `:kill_runs`, an earlier timeout can make a later crash or startup
+failure provisional too. The worker returns a `MutantRun` with the deciding
+command's outcome. The collector keeps it until it accepts the verdict, then
+`MutantRun.report/2` warns and hands the reporter the public `Result`. If the
+deadline prevents confirmation, the original warning goes out with the original
+verdict. A replacement verdict brings its own warning.
+
 ### Parallel workers (M4 done) `[refine]`
 The per-mutant phase runs `:workers` mutants concurrently (default: **half**
 `System.schedulers_online/0`, **clamped to 1..4**) via `Task.async_stream` in the

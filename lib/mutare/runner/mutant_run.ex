@@ -8,8 +8,8 @@ defmodule Mutare.Runner.MutantRun do
   # reruns — taking every per-outcome decision (which budget a retry draws on, what counts as a
   # kill, what to warn about, which `Mutare.Result` status to record) from
   # `Mutare.Runner.OutcomePolicy`. `MutantRun.Attempts` owns the pure transitions
-  # between attempts; this module runs commands, sleeps and reports their final result.
-  # Returns a `%Mutare.Result{}`; the streaming pass (`Mutare.Runner.Stream`) calls `run/2`.
+  # between attempts. Stream calls `run/2` in the worker and `report/2` only when the
+  # collector accepts its verdict, after timeout confirmation if needed.
 
   alias Mutare.{Result, Selector, Site, TestSelection}
   alias Mutare.Runner.{Hydrate, OutcomePolicy, Partitions, RunCtx, StageCheck}
@@ -19,6 +19,12 @@ defmodule Mutare.Runner.MutantRun do
 
   require Logger
 
+  # Keep the deciding command's outcome until we know whether to warn. Neither
+  # discarded stragglers nor overturned provisional kills reach the reporter.
+  @enforce_keys [:result]
+  defstruct [:result, :outcome]
+  @type t :: %__MODULE__{result: Result.t(), outcome: Command.outcome() | nil}
+
   @doc """
   Run one mutant: announce its start (`on_start`), check out a partition slot for the run and
   its harness retries (`Mutare.Runner.Partitions`), classify + run it, and fill in a displayed
@@ -26,14 +32,30 @@ defmodule Mutare.Runner.MutantRun do
   path or a killed/no-coverage result — see `Mutare.Runner.Hydrate`). The one sequence both the
   async stream and the sequential timeout-confirmation pass share.
   """
-  @spec run(RunCtx.t(), Site.t()) :: Result.t()
+  @spec run(RunCtx.t(), Site.t()) :: t()
   def run(%RunCtx{} = ctx, %Site{} = site) do
     ctx.on_start.(site)
 
-    result =
+    run =
       Partitions.with_slot(ctx.partitions, fn partition -> classify(ctx, site, partition) end)
 
-    Hydrate.result(ctx.hydrate, result)
+    %{run | result: Hydrate.result(ctx.hydrate, run.result)}
+  end
+
+  @doc "Issue the accepted run's warning and report its verdict exactly once."
+  @spec report(t(), (Result.t() -> term())) :: Result.t()
+  def report(%__MODULE__{result: result, outcome: outcome}, reporter) do
+    if outcome do
+      case OutcomePolicy.warning(outcome) do
+        :no_verdict -> warn_no_verdict(result, outcome)
+        :contended_kill -> warn_contended_kill(result.site, result)
+        :crashed_after_kill -> warn_crashed_after_kill(result.site, result)
+        :none -> :ok
+      end
+    end
+
+    reporter.(result)
+    result
   end
 
   @doc """
@@ -61,20 +83,18 @@ defmodule Mutare.Runner.MutantRun do
 
   # `partition` is the run's partition slot (`nil` when partitioning is off), handed to every
   # attempt as its `:partition` run option and recorded on the result.
-  defp classify(_ctx, %Site{poisoned: true} = site, _partition) do
-    %Result{site: site, status: :poisoned, duration_ms: 0, output: nil}
-  end
-
-  defp classify(_ctx, %Site{ignored: true} = site, _partition) do
-    %Result{site: site, status: :ignored, duration_ms: 0, output: nil}
-  end
+  defp classify(_ctx, %Site{poisoned: true} = site, _partition), do: skipped(site, :poisoned)
+  defp classify(_ctx, %Site{ignored: true} = site, _partition), do: skipped(site, :ignored)
 
   defp classify(%RunCtx{} = ctx, site, partition) do
     case selection(ctx, site) do
-      :no_coverage -> %Result{site: site, status: :no_coverage, duration_ms: 0, output: nil}
+      :no_coverage -> skipped(site, :no_coverage)
       selection -> run_mutant(ctx, site, selection, partition)
     end
   end
+
+  defp skipped(site, status),
+    do: %__MODULE__{result: %Result{site: site, status: status, duration_ms: 0}}
 
   # The executor alone owns time and jitter; Attempts returns a backoff decision.
   @boot_retry_base_ms 150
@@ -85,14 +105,7 @@ defmodule Mutare.Runner.MutantRun do
 
     {result, selection} = run_stages(ctx, id, selection, partition)
 
-    case OutcomePolicy.warning(result.outcome) do
-      :no_verdict -> warn_no_verdict(site, result)
-      :contended_kill -> warn_contended_kill(site, result)
-      :crashed_after_kill -> warn_crashed_after_kill(site, result)
-      :none -> :ok
-    end
-
-    record(site, result, selection, partition)
+    %__MODULE__{result: record(site, result, selection, partition), outcome: result.outcome}
   end
 
   # A staged selection's first stage, and its broad one only when the first did not decide:
@@ -205,7 +218,7 @@ defmodule Mutare.Runner.MutantRun do
   # from output (the boot crash erased its own diagnostic), so rather than send the
   # user to output that can't help, we name the actual fix — it is almost always
   # startup contention across concurrent workers.
-  defp warn_no_verdict(%Site{} = site, %{outcome: :boot_failure} = result) do
+  defp warn_no_verdict(%Result{site: site} = result, :boot_failure) do
     Logger.warning(
       "#{site_ref(site)} — the sandbox node died during boot " <>
         "(exit #{result.exit_status}). Its underlying error couldn't reach a torn-down " <>
@@ -222,7 +235,7 @@ defmodule Mutare.Runner.MutantRun do
   # made to allocate unboundedly. Deliberately not retried (see `OutcomePolicy`),
   # and the actionable mitigation — a per-process heap cap on the sandbox runs —
   # is named here.
-  defp warn_no_verdict(%Site{} = site, %{outcome: :sigkilled} = result) do
+  defp warn_no_verdict(%Result{site: site} = result, :sigkilled) do
     Logger.warning(
       "#{site_ref(site)} — the OS killed the run with SIGKILL " <>
         "(exit #{result.exit_status}). This is usually the kernel OOM killer: a mutation can " <>
@@ -238,7 +251,7 @@ defmodule Mutare.Runner.MutantRun do
   # The selection named tests, and none of them ran: the coverage probe saw them run, so they
   # are excluded now, or no longer carry the names it recorded (a name built from something
   # that differs from run to run).
-  defp warn_no_verdict(%Site{} = site, %{outcome: :no_test_ran}) do
+  defp warn_no_verdict(%Result{site: site}, :no_test_ran) do
     Logger.warning(
       "#{site_ref(site)} — no test ran: the tests the coverage probe saw cover this mutant " <>
         "were all excluded, or matched none of the names it recorded (a test whose name " <>
@@ -248,7 +261,7 @@ defmodule Mutare.Runner.MutantRun do
 
   # The run passed, but did not run all of its selection: a test file it named, or a test of
   # a name it named.
-  defp warn_no_verdict(%Site{} = site, %{outcome: :selection_unrun}) do
+  defp warn_no_verdict(%Result{site: site}, :selection_unrun) do
     Logger.warning(
       "#{site_ref(site)} — the run passed, but did not run every test the coverage probe " <>
         "saw cover this mutant: Mix ran a slice of the files it was given (a `test` alias " <>
@@ -257,7 +270,7 @@ defmodule Mutare.Runner.MutantRun do
     )
   end
 
-  defp warn_no_verdict(%Site{} = site, result) do
+  defp warn_no_verdict(%Result{site: site} = result, _outcome) do
     Logger.warning(
       "#{site_ref(site)} failed at the harness level " <>
         "(exit #{result.exit_status}) — the suite never reached a verdict (a compile error, " <>
@@ -270,7 +283,7 @@ defmodule Mutare.Runner.MutantRun do
   # survivor diff a user would normally read has no failing test behind it. Say what
   # happened, once, so a startup kill is never mistaken for a mis-scored infra blip.
   # `:app_start_failure` is the one contended kill; another would need its own message.
-  defp warn_contended_kill(%Site{} = site, %{outcome: :app_start_failure} = result) do
+  defp warn_contended_kill(%Site{} = site, result) do
     Logger.warning(
       "#{site_ref(site)} — the target's application would not start with this " <>
         "mutation active (exit #{result.exit_status}), and kept refusing across the " <>
