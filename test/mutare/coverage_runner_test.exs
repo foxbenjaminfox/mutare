@@ -23,6 +23,37 @@ defmodule Mutare.CoverageRunnerTest do
   # higher-volume default mutators (literals) are excluded for determinism/speed.
   @probe [Mutare.Mutators.Arithmetic, Mutare.Mutators.Relational]
 
+  test "the probe's dump stays in the sandbox reached through nested links and .." do
+    %{base: base, project: project} =
+      Project.build(:linked_probe, %{
+        "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+        "test/calc_test.exs" => """
+        defmodule CalcTest do
+          use ExUnit.Case
+          test "adds", do: assert(Calc.add(1, 2) == 3)
+        end
+        """
+      })
+
+    # `link` reaches `real/parent`: its target's `..` is taken from where `sub` leads, not
+    # from where `sub` is written. Read as written, it names `parent`, another directory.
+    File.mkdir_p!(Path.join(base, "real/inside"))
+    File.mkdir_p!(Path.join(base, "real/parent"))
+    File.ln_s!("real/inside", Path.join(base, "sub"))
+    File.ln_s!("sub/../parent", Path.join(base, "link"))
+    sandbox = Path.join(base, "link/sandbox")
+
+    outside = Path.join([base, "parent/sandbox", Recorder.dump_file()])
+    File.mkdir_p!(Path.dirname(outside))
+    File.write!(outside, "keep")
+
+    assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+    assert File.read!(outside) == "keep"
+    assert {:ok, coverage} = Coverage.read_dump(Path.join(sandbox, Recorder.dump_file()))
+    assert coverage.test_files == MapSet.new(["test/calc_test.exs"])
+    assert [%Result{status: :killed, selection: :tests}] = run.results
+  end
+
   describe "no-coverage skipping (end to end)" do
     test "selecting only uncovered code skips it even when the probe records no hits" do
       %{project: project, sandbox: sandbox} =

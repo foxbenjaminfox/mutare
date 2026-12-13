@@ -19,7 +19,7 @@ defmodule Mutare.Sandbox.Paths do
   @spec validate!(Path.t(), Path.t()) :: :ok
   def validate!(root, sandbox) do
     root = resolve_path(root)
-    expanded_sandbox = Path.expand(sandbox)
+    expanded_sandbox = Path.absname(sandbox)
 
     # Two interpretations of where the sandbox *actually* lands, both checked against the project
     # root because materialisation `rm_rf!`s and rewrites that directory — if either resolves
@@ -56,7 +56,7 @@ defmodule Mutare.Sandbox.Paths do
   @doc """
   `path`, absolute, through no symbolic link: each component resolved in turn, so the result
   spells it as the OS reports a working directory there (`File.cwd!/0` in a VM started in it).
-  A component that does not exist ends the resolution; the rest is joined as written.
+  Missing components are treated as ordinary directories that may yet be created.
   """
   @spec resolve(Path.t()) :: Path.t()
   def resolve(path), do: resolve_path(path)
@@ -94,14 +94,20 @@ defmodule Mutare.Sandbox.Paths do
 
   # Resolve symlinks component-by-component so an existing symlinked parent
   # cannot make a lexically external sandbox land inside the project tree.
-  defp resolve_path(path, links_left \\ 40) do
-    path
-    |> Path.expand()
-    |> Path.split()
-    |> then(fn [root | parts] -> resolve_parts(root, parts, links_left) end)
+  defp resolve_path(path) do
+    [root | parts] = Path.split(Path.absname(path))
+    resolve_parts(root, parts, 40)
   end
 
   defp resolve_parts(path, [], _links_left), do: path
+
+  # A link target can itself traverse a link before "..". Only the directory
+  # reached after following that link tells us which parent to take.
+  defp resolve_parts(path, [".." | rest], links_left),
+    do: resolve_parts(Path.dirname(path), rest, links_left)
+
+  defp resolve_parts(path, ["." | rest], links_left),
+    do: resolve_parts(path, rest, links_left)
 
   defp resolve_parts(path, [part | rest], links_left) do
     candidate = Path.join(path, part)
@@ -111,25 +117,23 @@ defmodule Mutare.Sandbox.Paths do
         raise ArgumentError, "cannot validate path with more than 40 symbolic links"
 
       {:ok, target} ->
-        target =
-          case Path.type(target) do
-            :absolute -> target
-            _ -> Path.expand(target, path)
-          end
+        parts = Path.split(target)
 
-        resolve_path(join_parts(target, rest), links_left - 1)
+        case Path.type(target) do
+          :absolute ->
+            [root | target_parts] = parts
+            resolve_parts(root, target_parts ++ rest, links_left - 1)
 
-      {:error, :einval} ->
+          _ ->
+            resolve_parts(path, parts ++ rest, links_left - 1)
+        end
+
+      {:error, reason} when reason in [:einval, :enoent] ->
         resolve_parts(candidate, rest, links_left)
-
-      {:error, :enoent} ->
-        join_parts(candidate, rest)
 
       {:error, reason} ->
         raise ArgumentError,
               "cannot validate path #{inspect(candidate)}: #{:file.format_error(reason)}"
     end
   end
-
-  defp join_parts(path, parts), do: Enum.reduce(parts, path, &Path.join(&2, &1))
 end
