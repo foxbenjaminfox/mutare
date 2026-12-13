@@ -21,8 +21,8 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   failure has. The formatter creates the marker when it starts, holding `none`, unless an
   earlier suite of the same run (an umbrella's other app) already did — then it starts from
   what that suite wrote, so a failure there stays final across the run. Beside it, the
-  formatter keeps a census (`census/1`): the file of each test module the run started, and the
-  name of each test whose body ran. `Mutare.Sandbox.Command.timed_test/4` arms it with the
+  formatter keeps a census (`census/1`): each test module the run started, and each test
+  whose body ran. `Mutare.Sandbox.Command.timed_test/4` arms it with the
   run's private directory (`Mutare.Sandbox.Command.RunDir`) through the `:failure_witness` run
   option of `Mutare.Sandbox.Command.Invocation`, and reads it back with `take/1` and
   `census/1`.
@@ -34,11 +34,11 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   project's `test` alias may pass it. That run has no witness to a failure before a crash, but
   the callback, which no option displaces, still says whether a test ran.
 
-  The callback also notes whether the formatter witnessed the suite it follows (`census/1`'s
-  `scopes`): an umbrella runs one suite per app, and an alias may displace the formatter in
-  one of them only, whose files the census then cannot speak for. A suite Mix matched no test
-  file for runs with no formatter at all, by Mix's own doing. Nothing was displaced there, so
-  it counts as witnessed: it loaded nothing.
+  The callback also notes whether the formatter witnessed the suite it follows: an umbrella
+  runs one suite per app, and an alias may displace the formatter in one of them only. The
+  census then holds part of what the run ran, and is no census (`census/1`'s `:unknown`). A
+  suite Mix matched no test file for runs with no formatter at all, by Mix's own doing.
+  Nothing was displaced there, so it counts as witnessed: it ran nothing.
 
   ## What the evidence proves
 
@@ -82,25 +82,23 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   # The files the witness keeps in the run's directory. Spelled once here, and read by the
   # snippet in the target's VM.
   @marker "failure_witness"
-  @files_census "test_files"
+  @modules_census "modules_started"
   @tests_census "tests_ran"
   @suites "witnessed_suites"
 
   @typedoc """
-  What a run ran, by its witness: the `files` of the test modules it started, as the target's
-  VM spelled them (absolute paths), and the `tests` whose bodies ran, by the name a `:tests`
-  selection gives them (`Mutare.TestSelection`), grouped by test module file.
-  `excluded` names tests a plain suite filtered out and a named selection can re-include.
-  `scopes` is `:all` for a complete census. When only part of an umbrella participated,
-  it records participation by app directory. With no formatter the census is `:unknown`.
+  What a run ran, by its witness: the test `modules` it started, and the `tests` whose bodies
+  ran, each by module and name (`t:Mutare.TestSelection.test_id/0`). `:unknown` when the
+  witness did not see every suite of the run, or saw none.
+
+  Modules and names are what the probe attributed coverage to (`Mutare.Coverage`'s
+  `test_names` and `test_modules`), so the two are joined on them and on nothing else. A
+  test file's path is spelled by whoever asks — ExUnit, the compiler, Mix's arguments, the
+  sandbox through a symlink or not — and a census keyed by it has to reconcile the
+  spellings (NOTES "What a run ran is its census, not its arguments").
   """
   @type census ::
-          %{
-            scopes: :all | %{Path.t() => boolean()},
-            files: MapSet.t(Path.t()),
-            tests: %{Path.t() => MapSet.t(String.t())},
-            excluded: %{Path.t() => MapSet.t(String.t())}
-          }
+          %{modules: MapSet.t(String.t()), tests: MapSet.t(Mutare.TestSelection.test_id())}
           | :unknown
 
   @doc "Read the marker the witness left in `run_dir`, and remove it."
@@ -122,70 +120,40 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   end
 
   @doc """
-  What the run in `run_dir` ran (`t:census/0`).
+  What the run in `run_dir` ran (`t:census/0`). To be read after a clean exit only, when the
+  witness has written all it will.
 
-  The formatter lists the file of every test module whose run ExUnit announces. ExUnit
-  announces each module before it filters its tests, so a file whose tests were all excluded
-  is listed too — it was loaded — and a file Mix never required is not. Mix decides what a
-  list of paths runs: a `test` alias passing `--partitions` runs a slice of it, and the files
-  say which.
+  The formatter lists every test module whose run ExUnit announces. ExUnit announces each
+  module before it filters its tests, so a module whose tests were all excluded is listed
+  too — its file was loaded — and one in a file Mix never required is not. Mix decides what
+  a list of paths runs: a `test` alias passing `--partitions` runs a slice of it, and the
+  modules say which.
 
-  A test is listed as run when it finishes passed or failed: its body ran. One skipped is not,
-  nor one invalidated by its module's failed `setup_all`. A run's filters do not say which
-  tests it ran either: a `:tests` selection's names re-include tests the suite's own
-  configuration excludes (`--include` wins over `--exclude`), so a plain run of the same file
-  may skip a test the mutant's ran; and a name the coverage probe recorded may match no test
-  now, while another name in the same file still does. So a run given no names also lists the
-  tests it excluded: a test that ran cannot then stand for an excluded one of the same name,
-  in the same file or another the selection names. Each test is written on a line of its
-  own, its module's file and its name in Base64, since either may hold a newline.
+  A test is listed as run when it finishes passed or failed: its body ran. One excluded or
+  skipped is not, nor one invalidated by its module's failed `setup_all`. A run's filters do
+  not say which tests it ran: a name the coverage probe recorded may match no test now, while
+  another name of the selection still does. Each test is written on a line of its own, its
+  module and its name in Base64, since a name may hold a newline.
   """
   @spec census(Path.t()) :: census()
   def census(run_dir) do
     with {:ok, suites} <- File.read(Path.join(run_dir, @suites)),
-         {:ok, files} <- File.read(Path.join(run_dir, @files_census)),
+         [_ | _] = marks <- lines(suites),
+         true <- Enum.all?(marks, &(&1 == "+")),
+         {:ok, modules} <- File.read(Path.join(run_dir, @modules_census)),
          {:ok, tests} <- File.read(Path.join(run_dir, @tests_census)) do
-      census = %{
-        scopes: scopes(suites),
-        files: MapSet.new(lines(files), &Base.decode64!/1),
-        tests: %{},
-        excluded: %{}
+      %{
+        modules: MapSet.new(lines(modules), &Base.decode64!/1),
+        tests:
+          MapSet.new(lines(tests), fn line ->
+            [mod, name] = String.split(line, "\t")
+            {Base.decode64!(mod), Base.decode64!(name)}
+          end)
       }
-
-      Enum.reduce(lines(tests), census, fn line, census ->
-        [status, file, name] = String.split(line, "\t")
-        key = census_key(status)
-        file = Base.decode64!(file)
-        name = Base.decode64!(name)
-
-        Map.update!(
-          census,
-          key,
-          &Map.update(&1, file, MapSet.new([name]), fn names -> MapSet.put(names, name) end)
-        )
-      end)
     else
-      {:error, :enoent} -> :unknown
+      _unwitnessed -> :unknown
     end
   end
-
-  # Earlier apps' after_suite hooks can be called again for a later suite. Each
-  # records the current suite's participation; any unwitnessed run of an app
-  # makes the combined census uncertain there.
-  defp scopes(suites) do
-    apps =
-      for line <- lines(suites), reduce: %{} do
-        apps ->
-          <<mark, dir::binary>> = line
-          seen? = mark == ?+
-          Map.update(apps, Base.decode64!(dir), seen?, &(&1 and seen?))
-      end
-
-    if Enum.all?(Map.values(apps)), do: :all, else: apps
-  end
-
-  defp census_key("ran"), do: :tests
-  defp census_key("excluded"), do: :excluded
 
   defp lines(data), do: String.split(data, "\n", trim: true)
 
@@ -195,7 +163,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
   """
   @spec clear(Path.t()) :: :ok
   def clear(run_dir) do
-    for name <- [@marker, @files_census, @tests_census, @suites],
+    for name <- [@marker, @modules_census, @tests_census, @suites],
         do: File.rm(Path.join(run_dir, name))
 
     :ok
@@ -230,8 +198,7 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
               @impl true
               def init(_opts) do
                 :persistent_term.put({__MODULE__, :participated}, true)
-                plain? = is_nil(System.get_env(unquote(Mutare.Sandbox.Command.TestNames.env())))
-                {:ok, %{marker: start(), files: [], tests: [], plain?: plain?}}
+                {:ok, %{marker: start(), modules: [], tests: []}}
               end
 
               # What the suite's statistics say, for a run whose formatters were replaced
@@ -247,17 +214,14 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
                   }) do
                 # Mix runs a suite it matched no test file for with no formatter at all, so
                 # that the after-suite callbacks still fire. Nothing was displaced there, and
-                # nothing was loaded: the empty census is the whole of what the app ran.
+                # nothing ran: the empty census is the whole of what the app ran. A suite
+                # that counted a test had its formatters taken some other way.
                 witnessed? =
                   :persistent_term.get({__MODULE__, :participated}, false) or
-                    Application.get_env(:ex_unit, :formatters) == []
+                    (total == 0 and Application.get_env(:ex_unit, :formatters) == [])
 
-                mark = if witnessed?, do: "+", else: "-"
-
-                _ =
-                  File.write(census(unquote(@suites)), [mark, Base.encode64(File.cwd!()), "\n"], [
-                    :append
-                  ])
+                mark = if witnessed?, do: "+\n", else: "-\n"
+                _ = File.write(census(unquote(@suites)), mark, [:append])
 
                 state = start()
 
@@ -287,14 +251,14 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
               # `ExUnit.RunnerStats`' failure count, read off the same two events.
               @impl true
               def handle_cast({:test_finished, %{state: {:failed, _}} = test}, state) do
-                {:noreply, record_test(mark(state, :failed), test, "ran")}
+                {:noreply, record_test(mark(state, :failed), test)}
               end
 
               def handle_cast({:test_finished, %{state: {:invalid, _}}}, state),
                 do: {:noreply, mark(state, :failed)}
 
               def handle_cast({:test_finished, %{state: nil} = test}, state),
-                do: {:noreply, record_test(mark(state, :ran), test, "ran")}
+                do: {:noreply, record_test(mark(state, :ran), test)}
 
               def handle_cast({:module_finished, %{state: {:failed, _}, tests: tests}}, state) do
                 if Enum.any?(tests, &is_nil(&1.state)),
@@ -302,39 +266,23 @@ defmodule Mutare.Sandbox.Command.FailureWitness do
                   else: {:noreply, state}
               end
 
-              def handle_cast(
-                    {:test_finished, %{state: {:excluded, _}} = test},
-                    %{plain?: true} = state
-                  ),
-                  do: {:noreply, record_test(state, test, "excluded")}
-
-              def handle_cast({:module_started, %{name: mod, file: file}}, state)
-                  when is_binary(file) do
-                encoded = Base.encode64(file)
-                Process.put({__MODULE__, mod}, encoded)
-                {:noreply, %{state | files: [[encoded, "\n"] | state.files]}}
-              end
+              def handle_cast({:module_started, %{name: mod}}, state),
+                do: {:noreply, %{state | modules: [[encode(mod), "\n"] | state.modules]}}
 
               def handle_cast({:suite_finished, _times}, state) do
-                _ = File.write(census(unquote(@files_census)), state.files, [:append])
+                _ = File.write(census(unquote(@modules_census)), state.modules, [:append])
                 _ = File.write(census(unquote(@tests_census)), state.tests, [:append])
-                {:noreply, %{state | files: [], tests: []}}
+                {:noreply, %{state | modules: [], tests: []}}
               end
 
               def handle_cast(_event, state), do: {:noreply, state}
 
-              defp record_test(state, %{module: mod, name: name}, status) do
-                line = [
-                  status,
-                  "\t",
-                  Process.get({__MODULE__, mod}),
-                  "\t",
-                  Base.encode64(Atom.to_string(name)),
-                  "\n"
-                ]
-
+              defp record_test(state, %{module: mod, name: name}) do
+                line = [encode(mod), "\t", encode(name), "\n"]
                 %{state | tests: [line | state.tests]}
               end
+
+              defp encode(atom), do: Base.encode64(Atom.to_string(atom))
 
               defp mark(state, mark), do: %{state | marker: witness(state.marker, mark)}
 

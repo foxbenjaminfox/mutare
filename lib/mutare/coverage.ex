@@ -42,10 +42,10 @@ defmodule Mutare.Coverage do
       context, not a single runnable test). `:tests` must run the whole file for such
       an id — narrowing to named tests would drop the covering context and
       manufacture a false survivor.
-    * `:test_names` — `%{test_file => %{mutant id => MapSet(runnable test names)}}`:
-      `:by_test` kept apart by the file each test is in, for a reader that keeps one
-      file's attribution apart from another's. A name two files share is listed under
-      each, against the ids its own test of that name covered.
+    * `:test_names` — `%{test_file => %{mutant id => MapSet({module, name})}}`:
+      `:by_test` kept apart by the file each test is in, each test with its module. A name
+      two modules share is listed under each, against the ids its own test of that name
+      covered.
 
   The dump also describes test discovery:
 
@@ -53,6 +53,9 @@ defmodule Mutare.Coverage do
       module in a script `mix test` itself selected and required, whether or not its
       tests covered anything. A case script loaded any other way — by a test helper,
       or from inside a test file — is not one.
+    * `:test_modules` — `%{test_file => [module]}`: the test modules of each file that
+      the run saw cover something, which any run of that file starts. Absent from an older
+      dump.
     * `:excluded` — `%{test_file => [test names]}`: the tests each suite's filters
       excluded, for every file of a suite where the helper's reading of those filters
       adds up to ExUnit's own count of excluded tests. A file of any other suite is
@@ -97,8 +100,9 @@ defmodule Mutare.Coverage do
       covered it (`:tests` narrowing).
     * `wholefile` — ids with a labeled but non-narrowable attribution
       (`setup_all`/`on_exit`), which `:tests` must not narrow to named tests.
-    * `test_names` — per test file, the runnable test names in `by_test` its tests carry.
+    * `test_names` — per test file, the covering tests in `by_test`, each by module and name.
     * `test_files` — the test files the run loaded.
+    * `test_modules` — per test file, its test modules that covered something.
     * `excluded` — per test file the run loaded, the names of the tests its configuration
       excluded (none, for most files). A file absent from it is one whose exclusions are
       not known, and so is one marked `{:miscounted, derived, counted}`: there the probe's
@@ -112,8 +116,11 @@ defmodule Mutare.Coverage do
           unlabeled: MapSet.t(Mutare.RuntimeId.t()),
           by_test: %{Mutare.RuntimeId.t() => MapSet.t(String.t())},
           wholefile: MapSet.t(Mutare.RuntimeId.t()),
-          test_names: %{String.t() => %{Mutare.RuntimeId.t() => MapSet.t(String.t())}},
+          test_names: %{
+            String.t() => %{Mutare.RuntimeId.t() => MapSet.t(Mutare.TestSelection.test_id())}
+          },
           test_files: MapSet.t(String.t()),
+          test_modules: %{String.t() => MapSet.t(String.t())},
           excluded: %{String.t() => excluded()}
         }
 
@@ -122,7 +129,7 @@ defmodule Mutare.Coverage do
           MapSet.t(String.t()) | {:miscounted, non_neg_integer(), non_neg_integer() | nil}
 
   @enforce_keys [:aggregate, :by_file, :unlabeled, :by_test, :wholefile, :test_names, :test_files]
-  defstruct @enforce_keys ++ [excluded: %{}]
+  defstruct @enforce_keys ++ [test_modules: %{}, excluded: %{}]
 
   @doc """
   Read and decode the probe's coverage dump at `path`.
@@ -180,6 +187,10 @@ defmodule Mutare.Coverage do
          wholefile: wholefile,
          test_names: test_names,
          test_files: MapSet.new(decoded.test_files),
+         test_modules:
+           Map.new(Map.get(decoded, :test_modules, %{}), fn {file, modules} ->
+             {file, MapSet.new(modules)}
+           end),
          excluded: excluded(decoded)
        }}
     end
@@ -282,12 +293,13 @@ defmodule Mutare.Coverage do
     if grouped_ids?(aggregate) and
          map_of?(Map.get(dump, :excluded, %{}), &is_binary/1, &names?/1) and
          map_of?(Map.get(dump, :miscounted, %{}), &is_binary/1, &counts?/1) and
-         map_of?(test_names, &is_binary/1, &grouped_names?/1) and
+         map_of?(test_names, &is_binary/1, &grouped?(&1, fn tests -> test_ids?(tests) end)) and
          names?(test_files) and
+         map_of?(Map.get(dump, :test_modules, %{}), &is_binary/1, &names?/1) and
          grouped_ids?(unlabeled) and
          grouped_ids?(wholefile) and
          map_of?(by_file, &is_binary/1, &grouped_ids?/1) and
-         grouped_names?(by_test),
+         grouped?(by_test, &names?/1),
        do: :ok,
        else: :bad_shape
   end
@@ -305,7 +317,12 @@ defmodule Mutare.Coverage do
 
   defp ids?(list), do: is_list(list) and Enum.all?(list, &id?/1)
 
-  defp names?(list), do: is_list(list) and Enum.all?(list, &is_binary/1)
+  defp names?(list), do: list_of?(list, &is_binary/1)
+
+  defp test_ids?(list),
+    do: list_of?(list, &match?({mod, name} when is_binary(mod) and is_binary(name), &1))
+
+  defp list_of?(list, element?), do: is_list(list) and Enum.all?(list, element?)
 
   defp counts?({derived, counted}),
     do:
@@ -314,9 +331,9 @@ defmodule Mutare.Coverage do
 
   defp counts?(_other), do: false
 
-  defp grouped_names?(map), do: map_of?(map, &namespace?/1, &names_by_id?/1)
-
-  defp names_by_id?(map), do: map_of?(map, &id?/1, &names?/1)
+  # `%{namespace => %{local id => entries}}`, as the per-test attributions are grouped.
+  defp grouped?(map, entries?),
+    do: map_of?(map, &namespace?/1, fn by_id -> map_of?(by_id, &id?/1, entries?) end)
 
   # `Map.to_list/1` rather than enumerating `map` directly: a struct is a map, and enumerating one
   # that implements `Enumerable` (a `MapSet`, say) yields bare elements the `{k, v}` clause would

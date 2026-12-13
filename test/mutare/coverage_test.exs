@@ -71,8 +71,13 @@ defmodule Mutare.CoverageTest do
         unlabeled: %{nil => [2]},
         by_test: %{nil => %{1 => ["test alpha", "test beta"], 3 => ["test gamma"]}},
         wholefile: %{nil => [3]},
-        test_names: %{"test/a_test.exs" => %{nil => %{1 => ["test alpha", "test beta"]}}},
-        test_files: ["test/a_test.exs", "test/b_test.exs"]
+        test_names: %{
+          "test/a_test.exs" => %{
+            nil => %{1 => [{"Elixir.ATest", "test alpha"}, {"Elixir.ATest", "test beta"}]}
+          }
+        },
+        test_files: ["test/a_test.exs", "test/b_test.exs"],
+        test_modules: %{"test/a_test.exs" => ["Elixir.ATest"], "test/b_test.exs" => []}
       }
 
       File.write!(path, :erlang.term_to_binary(payload))
@@ -83,8 +88,21 @@ defmodule Mutare.CoverageTest do
                 by_file: by_file,
                 unlabeled: unlabeled,
                 by_test: by_test,
-                wholefile: wholefile
+                wholefile: wholefile,
+                test_names: test_names,
+                test_modules: test_modules
               }} = Coverage.read_dump(path)
+
+      assert test_names == %{
+               "test/a_test.exs" => %{
+                 1 => MapSet.new([{"Elixir.ATest", "test alpha"}, {"Elixir.ATest", "test beta"}])
+               }
+             }
+
+      assert test_modules == %{
+               "test/a_test.exs" => MapSet.new(["Elixir.ATest"]),
+               "test/b_test.exs" => MapSet.new()
+             }
 
       assert aggregate == MapSet.new([1, 2, 3])
       assert by_file["test/a_test.exs"] == MapSet.new([1, 2])

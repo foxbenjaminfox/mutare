@@ -17,6 +17,7 @@ defmodule Mutare.Runner.StreamTest do
       partitions: Partitions.new(nil, 1),
       deadline: System.monotonic_time(:millisecond) - 1,
       stage_checks: StageCheck.new(),
+      test_modules: %{},
       on_start: fn _ -> flunk("started a run past the deadline") end,
       on_phase: fn _ -> flunk("announced a confirmation past the deadline") end,
       reporter: fn result -> send(self(), {:reported, result.site.id}) end

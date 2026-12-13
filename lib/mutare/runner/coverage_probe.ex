@@ -63,7 +63,10 @@ defmodule Mutare.Runner.CoverageProbe do
 
   Every name emitted is a test that actually ran in one of the included files during the
   probe. Should none of them match when the mutant runs (a name that varies between runs),
-  no test runs, and the run reaches no verdict (`:no_test_ran`) rather than a survival.
+  no test runs, and the run reaches no verdict (`:no_test_ran`) rather than a survival. The
+  selection carries each covering test with its module, and a clean run that did not run one
+  of them reaches no verdict either (`:selection_unrun`,
+  `Mutare.Sandbox.Command.ran_selection?/3`).
 
   And a name runs nothing the probe did not. Mix applies the names as one filter over every
   file it is given, and an included name wins over an excluded tag, so naming a covering
@@ -161,9 +164,8 @@ defmodule Mutare.Runner.CoverageProbe do
   @all_known %{test_files: 0, miscounts: []}
 
   @doc """
-  Build the per-mutant test selection (see `t:selection/0`), with the test files the probe
-  saw the suite load (`Mutare.Coverage`'s `test_files`; none under run-all) and what it
-  could not establish of the tests they exclude (`t:unknown_exclusions/0`).
+  Build the per-mutant test selection (see `t:selection/0`), with the coverage it was
+  decided from (`nil` under run-all).
 
   Never fails: every uncertainty degrades to the conservative run-all. The
   green check and timing live in `Mutare.Runner.Baseline`, which runs first.
@@ -183,7 +185,7 @@ defmodule Mutare.Runner.CoverageProbe do
   when a probe run has already failed before this one.
   """
   @spec run(Path.t(), Schema.t(), :tests | :coverage | :full, keyword()) ::
-          {selection(), MapSet.t(Path.t()), unknown_exclusions()}
+          {selection(), Coverage.t() | nil}
   def run(sandbox, %Schema{} = schema, mode, opts \\ [])
       when mode in [:tests, :coverage, :full] do
     # Absolute paths: an umbrella runs each app's suite with cwd = the app dir, so
@@ -195,13 +197,13 @@ defmodule Mutare.Runner.CoverageProbe do
 
     with :ok <- attempt_probe(sandbox, root, dump, opts, attempts),
          {:ok, coverage} <- Coverage.read_dump(dump, Mutare.RuntimeId.index(schema.sites)) do
-      {select(mode, schema, coverage), coverage.test_files, unknown_exclusions(coverage)}
+      {select(mode, schema, coverage), coverage}
     else
       {:error, %{cause: _} = degrade} ->
-        {{:run_all, degrade}, MapSet.new(), @all_known}
+        {{:run_all, degrade}, nil}
 
       {:error, error} ->
-        {{:run_all, %{cause: :dump_unreadable, error: error}}, MapSet.new(), @all_known}
+        {{:run_all, %{cause: :dump_unreadable, error: error}}, nil}
     end
   end
 
@@ -549,7 +551,7 @@ defmodule Mutare.Runner.CoverageProbe do
     groups =
       for file <- files, do: {file, Enum.to_list(get_in(coverage.test_names, [file, id]) || [])}
 
-    names = for {_file, names} <- groups, name <- names, into: MapSet.new(), do: name
+    names = for {_file, tests} <- groups, {_module, name} <- tests, into: MapSet.new(), do: name
 
     if Enum.all?(files, &names_run_only_covering?(coverage.excluded, &1, names)),
       do: TestSelection.covering_tests(groups),

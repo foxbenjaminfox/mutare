@@ -150,44 +150,55 @@ defmodule Mutare.Sandbox.CommandTest do
 
     @describetag :tmp_dir
 
-    defp census(files, tests),
-      do: %{
-        scopes: :all,
-        files: MapSet.new(files),
-        tests: Map.new(files, &{&1, MapSet.new(tests)}),
-        excluded: %{}
+    # A census in which each of `modules` ran each of `names`.
+    defp census(modules, names) do
+      %{
+        modules: MapSet.new(modules),
+        tests: for(mod <- modules, name <- names, into: MapSet.new(), do: {mod, name})
       }
+    end
+
+    defp write_census(dir, suites, modules, tests) do
+      File.write!(Path.join(dir, "witnessed_suites"), Enum.map(suites, &[&1, "\n"]))
+
+      File.write!(
+        Path.join(dir, "modules_started"),
+        Enum.map(modules, &[Base.encode64(&1), "\n"])
+      )
+
+      File.write!(
+        Path.join(dir, "tests_ran"),
+        Enum.map(tests, fn {mod, name} ->
+          [Base.encode64(mod), "\t", Base.encode64(name), "\n"]
+        end)
+      )
+    end
 
     test "reads the census the witness formatter keeps", %{tmp_dir: tmp_dir} do
       assert FailureWitness.census(tmp_dir) == :unknown
 
-      File.write!(Path.join(tmp_dir, "witnessed_suites"), ["+", Base.encode64("/s"), "\n"])
-      file = "/s/test/a\n_test.exs"
-      other = "/s/test/b_test.exs"
-
-      File.write!(
-        Path.join(tmp_dir, "test_files"),
-        Enum.map_join([file, other], "\n", &Base.encode64/1)
-      )
-
-      File.write!(Path.join(tmp_dir, "tests_ran"), [
-        "ran\t",
-        Base.encode64(file),
-        "\t",
-        Base.encode64("test x\ny"),
-        "\n"
-      ])
+      tests = [{"Elixir.ATest", "test x\ny"}]
+      write_census(tmp_dir, ["+", "+"], ["Elixir.ATest", "Elixir.BTest"], tests)
 
       assert FailureWitness.census(tmp_dir) == %{
-               scopes: :all,
-               files: MapSet.new([file, other]),
-               tests: %{file => MapSet.new(["test x\ny"])},
-               excluded: %{}
+               modules: MapSet.new(["Elixir.ATest", "Elixir.BTest"]),
+               tests: MapSet.new(tests)
              }
     end
 
+    test "a suite the witness did not see leaves no census", %{tmp_dir: tmp_dir} do
+      # An umbrella app whose alias replaced the formatters: what the other apps ran is not
+      # what the run ran.
+      write_census(tmp_dir, ["+", "-"], ["Elixir.ATest"], [])
+      assert FailureWitness.census(tmp_dir) == :unknown
+
+      # No suite finished at all.
+      write_census(tmp_dir, [], [], [])
+      assert FailureWitness.census(tmp_dir) == :unknown
+    end
+
     test "a cleared directory holds no census, and no marker", %{tmp_dir: tmp_dir} do
-      for name <- ["test_files", "tests_ran", "failure_witness", "witnessed_suites"],
+      for name <- ["modules_started", "tests_ran", "failure_witness", "witnessed_suites"],
           do: File.write!(Path.join(tmp_dir, name), "")
 
       assert FailureWitness.clear(tmp_dir) == :ok
@@ -196,159 +207,81 @@ defmodule Mutare.Sandbox.CommandTest do
       assert File.ls!(tmp_dir) == []
     end
 
-    test "asks that every selected file was loaded", %{tmp_dir: tmp_dir} do
-      loaded = census([Path.join(tmp_dir, "test/a_test.exs")], ["test x"])
+    @modules %{
+      "test/a_test.exs" => MapSet.new(["Elixir.ATest"]),
+      "test/b_test.exs" => MapSet.new(["Elixir.BTest", "Elixir.BOtherTest"])
+    }
 
-      assert Command.ran_selection?(tmp_dir, {:files, ["test/a_test.exs"]}, loaded)
-      assert Command.ran_selection?(tmp_dir, {:tests, ["test/a_test.exs"], ["test x"]}, loaded)
+    test "asks that every test module of every selected file started" do
+      ran_a = census(["Elixir.ATest"], ["test x"])
+
+      assert Command.ran_selection?({:files, ["test/a_test.exs"]}, @modules, ran_a)
 
       refute Command.ran_selection?(
-               tmp_dir,
                {:files, ["test/a_test.exs", "test/b_test.exs"]},
-               loaded
+               @modules,
+               ran_a
              )
 
-      refute Command.ran_selection?(tmp_dir, {:files, ["test/a_test.exs"]}, census([], []))
+      refute Command.ran_selection?({:files, ["test/a_test.exs"]}, @modules, census([], []))
 
-      # Mix decides what a whole run is; without a census nothing can be told.
-      assert Command.ran_selection?(tmp_dir, :suite, census([], []))
-      assert Command.ran_selection?(tmp_dir, {:app, ["apps/a"]}, census([], []))
-      assert Command.ran_selection?(tmp_dir, {:files, ["test/b_test.exs"]}, :unknown)
+      # Both of `b`'s modules, not one of them.
+      one_of_b = census(["Elixir.BTest"], [])
+      refute Command.ran_selection?({:files, ["test/b_test.exs"]}, @modules, one_of_b)
+
+      both_of_b = census(["Elixir.BTest", "Elixir.BOtherTest"], [])
+      assert Command.ran_selection?({:files, ["test/b_test.exs"]}, @modules, both_of_b)
     end
 
-    test "asks that a test of every selected name ran; loading asks only for the files", %{
-      tmp_dir: tmp_dir
-    } do
+    test "a file the probe saw no test module in asks for none" do
+      assert Command.ran_selection?({:files, ["test/c_test.exs"]}, @modules, census([], []))
+      assert Command.ran_selection?({:files, ["test/a_test.exs"]}, %{}, census([], []))
+    end
+
+    test "Mix decides what a whole run is, and without a census nothing can be told" do
+      assert Command.ran_selection?(:suite, @modules, census([], []))
+      assert Command.ran_selection?({:app, ["apps/a"]}, @modules, census([], []))
+      assert Command.ran_selection?({:files, ["test/b_test.exs"]}, @modules, :unknown)
+
       selection = {:tests, ["test/a_test.exs"], ["test x", "test y"]}
-      some = census([Path.join(tmp_dir, "test/a_test.exs")], ["test x"])
-
-      refute Command.ran_selection?(tmp_dir, selection, some)
-      assert Command.loaded_selection?(tmp_dir, selection, some)
-
-      all = census([Path.join(tmp_dir, "test/a_test.exs")], ["test x", "test y", "test z"])
-      assert Command.ran_selection?(tmp_dir, selection, all)
-      assert Command.ran_selection?(tmp_dir, selection, :unknown)
+      assert Command.ran_selection?(selection, @modules, :unknown)
     end
 
-    test "a census of a batch cannot establish what Mix runs for a directory alone", %{
-      tmp_dir: root
-    } do
-      batch = census([Path.join(root, "apps/a/test/a_test.exs")], ["test x"])
+    test "asks that a test of every selected name ran" do
+      selection = {:tests, ["test/a_test.exs"], ["test x", "test y"]}
 
-      for app <- ["a", "b"] do
-        assert Command.selection_evidence(root, {:app, ["apps/#{app}/test"]}, batch) == :unknown
-      end
+      refute Command.ran_selection?(selection, @modules, census(["Elixir.ATest"], ["test x"]))
+
+      all = census(["Elixir.ATest"], ["test x", "test y", "test z"])
+      assert Command.ran_selection?(selection, @modules, all)
     end
 
-    test "a name is looked for in the selection's own files", %{tmp_dir: tmp_dir} do
-      [a, b] = for name <- ["a", "b"], do: Path.join(tmp_dir, "test/#{name}_test.exs")
-
-      ran = %{
-        census([a, b], [])
-        | tests: %{a => MapSet.new(["test other"]), b => MapSet.new(["test x"])}
-      }
-
-      evidence = &Command.selection_evidence(tmp_dir, {:tests, &1, ["test x"]}, ran)
-
-      # `b`'s test of that name is another test: it does not stand for one `a` did not run.
-      assert evidence.(["test/a_test.exs"]) == :unrun
-      assert evidence.(["test/b_test.exs"]) == :ran
-      assert evidence.(["test/a_test.exs", "test/b_test.exs"]) == :ran
-    end
-
-    test "every covering file must run its own test of a shared name", %{tmp_dir: root} do
-      [a, b] = files = ["test/a.exs", "test/b.exs"]
+    test "a covering test is the test of its own module" do
+      [a, b] = ["test/a_test.exs", "test/b_test.exs"]
 
       selection =
-        Mutare.TestSelection.covering_tests([{a, ["test shared"]}, {b, ["test shared"]}])
+        Mutare.TestSelection.covering_tests([
+          {a, [{"Elixir.ATest", "test shared"}]},
+          {b, [{"Elixir.BTest", "test shared"}]}
+        ])
 
-      [actual_a, actual_b] = Enum.map(files, &Path.join(root, &1))
-      both = census([actual_a, actual_b], ["test shared"])
-      changed = %{both | tests: Map.put(both.tests, actual_b, MapSet.new(["test renamed"]))}
-      assert Command.selection_evidence(root, selection, both) == :ran
-      assert Command.selection_evidence(root, selection, changed) == :unrun
-    end
+      started = MapSet.new(["Elixir.ATest", "Elixir.BTest", "Elixir.BOtherTest"])
 
-    test "a test that ran does not stand for an excluded one of the same name", %{
-      tmp_dir: tmp_dir
-    } do
-      [a, b] = for name <- ["a", "b"], do: Path.join(tmp_dir, "test/#{name}_test.exs")
-      ran = %{a => MapSet.new(["test x", "test y"]), b => MapSet.new(["test y"])}
-      plain = %{census([a, b], []) | tests: ran, excluded: %{b => MapSet.new(["test x"])}}
-      evidence = &Command.selection_evidence(tmp_dir, {:tests, &1, &2}, plain)
-      both = ["test/a_test.exs", "test/b_test.exs"]
-
-      # The selection's names re-include `b`'s excluded test, which the plain run skipped.
-      assert evidence.(both, ["test x"]) == :unrun
-      assert evidence.(["test/a_test.exs"], ["test x"]) == :ran
-      assert evidence.(both, ["test y"]) == :ran
-
-      # Two modules of one file may share a name, one of them excluded.
-      shared = %{plain | excluded: %{a => MapSet.new(["test x"])}}
-
-      assert Command.selection_evidence(
-               tmp_dir,
-               {:tests, ["test/a_test.exs"], ["test x"]},
-               shared
-             ) == :unrun
-
-      # The files were loaded all the same.
-      assert Command.loaded_selection?(tmp_dir, {:tests, both, ["test x"]}, plain)
-    end
-
-    test "an unwitnessed app leaves only its part of the selection unknown", %{tmp_dir: root} do
-      a = Path.join(root, "apps/a")
-      b = Path.join(root, "apps/b")
-
-      census = %{
-        census([Path.join(a, "a.exs")], ["test shared"])
-        | scopes: %{a => true, b => false}
+      both = %{
+        modules: started,
+        tests: MapSet.new([{"Elixir.ATest", "test shared"}, {"Elixir.BTest", "test shared"}])
       }
 
-      evidence = &Command.selection_evidence(root, {:tests, &1, ["test shared"]}, census)
+      assert Command.ran_selection?(selection, @modules, both)
 
-      assert evidence.(["apps/a/a.exs"]) == :ran
-      assert evidence.(["apps/b/b.exs"]) == :unknown
-      assert evidence.(["apps/a/a.exs", "apps/b/b.exs"]) == :unknown
-      assert evidence.(["apps/a/missing.exs", "apps/b/b.exs"]) == :unrun
-    end
-
-    test "an app is found through a sandbox path its VM spelled otherwise", %{tmp_dir: tmp_dir} do
-      # Each app's directory is its VM's working directory, spelled through no symlink.
-      real = Path.join(tmp_dir, "real")
-      for app <- ["a", "b"], do: File.mkdir_p!(Path.join(real, "apps/#{app}/test"))
-      File.write!(Path.join(real, "apps/a/test/a_test.exs"), "")
-      linked = Path.join(tmp_dir, "linked")
-      File.ln_s!(real, linked)
-
-      census = %{
-        census([Path.join(real, "apps/a/test/a_test.exs")], [])
-        | scopes: %{Path.join(real, "apps/a") => true, Path.join(real, "apps/b") => false}
+      # `BTest`'s test was renamed: `ATest`'s of that name does not stand for it, nor does
+      # the one in another module of the same file.
+      renamed = %{
+        modules: started,
+        tests: MapSet.new([{"Elixir.ATest", "test shared"}, {"Elixir.BOtherTest", "test shared"}])
       }
 
-      evidence = &Command.selection_evidence(linked, {:files, [&1]}, census)
-
-      assert evidence.("apps/a/test/a_test.exs") == :ran
-      assert evidence.("apps/a/test/other_test.exs") == :unrun
-      assert evidence.("apps/b/test/b_test.exs") == :unknown
-    end
-
-    test "matches a file the VM reached through the real directory", %{tmp_dir: tmp_dir} do
-      real = Path.join(tmp_dir, "real")
-      File.mkdir_p!(Path.join(real, "test"))
-      File.write!(Path.join(real, "test/a_test.exs"), "")
-      File.write!(Path.join(real, "test/b_test.exs"), "")
-      linked = Path.join(tmp_dir, "linked")
-      File.ln_s!(real, linked)
-      loaded = census([Path.join(real, "test/a_test.exs")], ["test shared"])
-
-      assert Command.ran_selection?(
-               linked,
-               {:tests, ["test/a_test.exs"], ["test shared"]},
-               loaded
-             )
-
-      refute Command.ran_selection?(linked, {:files, ["test/b_test.exs"]}, loaded)
+      refute Command.ran_selection?(selection, @modules, renamed)
     end
   end
 

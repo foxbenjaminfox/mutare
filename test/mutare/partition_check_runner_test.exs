@@ -265,6 +265,7 @@ defmodule Mutare.PartitionCheckRunnerTest do
         # Partition checks, including confirmation, must still run after the budget.
         deadline: System.monotonic_time(:millisecond) - 1,
         stage_checks: Mutare.Runner.StageCheck.new(),
+        test_modules: %{},
         on_start: fn _ -> :ok end,
         reporter: fn _ -> :ok end,
         on_phase: &send(test_pid, {:phase, &1})

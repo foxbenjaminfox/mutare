@@ -20,6 +20,8 @@ defmodule Mutare.Runner.RunCtx do
   #   * `deadline` — the monotonic instant the `:time_budget` expires, or `nil` (`Stream.deadline/1`).
   #   * `stage_checks` — whether each staged selection's first stage passes alone with no
   #     mutant under the cap, as far as the run has asked (`Mutare.Runner.StageCheck`).
+  #   * `test_modules` — the test modules the probe saw run in each test file (`Mutare.Coverage`),
+  #     which a run of a file is checked to have started (`Mutare.Sandbox.Command.ran_selection?/3`).
   #   * `hydrate` — the deferred-diff hydrator (`Mutare.Runner.Hydrate`), or `nil` for the eager
   #     path; it fills a displayed survivor's diff code in just before it reaches the reporter.
   #   * `on_start` / `reporter` / `on_phase` — the live-progress hooks, already resolved to a
@@ -37,6 +39,7 @@ defmodule Mutare.Runner.RunCtx do
           partitions: term(),
           deadline: integer() | nil,
           stage_checks: Mutare.Runner.StageCheck.t(),
+          test_modules: Mutare.Sandbox.Command.test_modules(),
           hydrate: %Mutare.Runner.Hydrate{} | nil,
           on_start: (term() -> any()),
           reporter: (term() -> any()),
@@ -53,6 +56,7 @@ defmodule Mutare.Runner.RunCtx do
     :partitions,
     :deadline,
     :stage_checks,
+    :test_modules,
     :on_start,
     :reporter,
     :on_phase

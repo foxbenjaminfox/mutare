@@ -6,11 +6,17 @@ defmodule Mutare.Runner.CoverageProbeTest do
 
   # A coverage dump shaped exactly as `Mutare.Coverage.read_dump/1` returns (MapSets throughout).
   defp coverage(fields) do
-    test_names =
+    names =
       fields[:test_names] ||
         Map.new(fields[:by_file] || %{}, fn {file, ids} ->
           {file, Map.take(fields[:by_test] || %{}, ids)}
         end)
+
+    # A file's tests are those of the one module named after it.
+    test_names =
+      Map.new(names, fn {file, by_id} ->
+        {file, Map.new(by_id, fn {id, names} -> {id, MapSet.new(names, &{module(file), &1})} end)}
+      end)
 
     # Each covering file's exclusions are known, and it has none, unless the test says.
     excluded =
@@ -33,6 +39,9 @@ defmodule Mutare.Runner.CoverageProbeTest do
     }
   end
 
+  # `test/a_test.exs` holds `ATest`.
+  defp module(file), do: "Elixir." <> Macro.camelize(Path.basename(file, ".exs"))
+
   defp schema(ids, file \\ "lib/a.ex"),
     do: %Schema{sites: Enum.map(ids, &%Site{id: &1, file: file})}
 
@@ -51,7 +60,10 @@ defmodule Mutare.Runner.CoverageProbeTest do
               %{
                 1 =>
                   {:tests, ["test/a_test.exs"],
-                   [{"test/a_test.exs", ["test alpha", "test beta"]}]}
+                   [
+                     {"test/a_test.exs",
+                      [{"Elixir.ATest", "test alpha"}, {"Elixir.ATest", "test beta"}]}
+                   ]}
               }} =
                CoverageProbe.select(:tests, schema([1]), cov)
     end
@@ -72,8 +84,9 @@ defmodule Mutare.Runner.CoverageProbeTest do
                 7 =>
                   {:tests, ["test/a_test.exs", "test/b_test.exs"],
                    [
-                     {"test/a_test.exs", ["test shared"]},
-                     {"test/b_test.exs", ["test in b", "test shared"]}
+                     {"test/a_test.exs", [{"Elixir.ATest", "test shared"}]},
+                     {"test/b_test.exs",
+                      [{"Elixir.BTest", "test in b"}, {"Elixir.BTest", "test shared"}]}
                    ]}
               }} =
                CoverageProbe.select(:tests, schema([7]), cov)

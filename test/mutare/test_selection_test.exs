@@ -33,6 +33,15 @@ defmodule Mutare.TestSelectionTest do
              {:app, ["apps/core/test", "apps/web/test"]}
   end
 
+  test "two covering modules that name a test alike share one Mix filter" do
+    file = "test/shared_test.exs"
+    tests = [{"A", "test works"}, {"B", "test works"}]
+    selection = TestSelection.covering_tests([{file, tests}])
+
+    assert selection == {:tests, [file], [{file, tests}]}
+    assert TestSelection.names(selection) == ["test works"]
+  end
+
   describe "narrow_to_app/3" do
     @scopes %{core: ["apps/core/test", "apps/web/test"], empty: []}
 

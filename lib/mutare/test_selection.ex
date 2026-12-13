@@ -19,7 +19,9 @@ defmodule Mutare.TestSelection do
   """
 
   @type files :: {:files, nonempty_list(Path.t())}
-  @type names :: nonempty_list(String.t()) | nonempty_list({Path.t(), [String.t()]})
+  @typedoc "A test, by its ExUnit module and name, each spelled as `Atom.to_string/1` spells it."
+  @type test_id :: {String.t(), String.t()}
+  @type names :: nonempty_list(String.t()) | nonempty_list({Path.t(), [test_id()]})
   @type tests :: {:tests, nonempty_list(Path.t()), names()}
   @type app :: {:app, nonempty_list(Path.t())}
   @type narrow :: files() | tests()
@@ -38,24 +40,26 @@ defmodule Mutare.TestSelection do
     do: {:tests, Enum.sort(paths), Enum.sort(names)}
 
   @doc """
-  Select the named tests that covered a mutant in each file. An empty group still
-  names a file to load.
-  Without a runnable name, run the covering files whole.
+  Select the tests that covered a mutant, by module and name, in each file. An empty group
+  still names a file to load.
+  Without a runnable test, run the covering files whole.
   """
-  @spec covering_tests(nonempty_list({Path.t(), [String.t()]})) :: files() | tests()
+  @spec covering_tests(nonempty_list({Path.t(), [test_id()]})) :: files() | tests()
   def covering_tests([_ | _] = groups) do
-    groups = Enum.sort(Enum.map(groups, fn {file, names} -> {file, Enum.sort(names)} end))
+    groups = Enum.sort(Enum.map(groups, fn {file, tests} -> {file, Enum.sort(tests)} end))
     paths = Enum.map(groups, &elem(&1, 0))
 
-    if Enum.any?(groups, fn {_, names} -> names != [] end),
+    if Enum.any?(groups, fn {_, tests} -> tests != [] end),
       do: {:tests, paths, groups},
       else: {:files, paths}
   end
 
   @doc "The union of names Mix should include across the selected files."
   @spec names(tests()) :: nonempty_list(String.t())
-  def names({:tests, _, [{_, _} | _] = groups}),
-    do: groups |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq() |> Enum.sort()
+  def names({:tests, _, [{_, _} | _] = groups}) do
+    names = for {_file, tests} <- groups, {_module, name} <- tests, uniq: true, do: name
+    Enum.sort(names)
+  end
 
   def names({:tests, _, names}), do: names
 

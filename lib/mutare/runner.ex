@@ -392,6 +392,7 @@ defmodule Mutare.Runner do
           # charged against the budget.
           deadline: Stream.deadline(options.time_budget),
           stage_checks: stage_checks,
+          test_modules: prepared.test_modules,
           hydrate: hydrate,
           on_start: Context.hook(context, :on_start),
           reporter: Context.hook(context, :reporter),
@@ -450,6 +451,7 @@ defmodule Mutare.Runner do
        %{
          selection: found.selection,
          test_files: found.test_files,
+         test_modules: found.test_modules,
          unknown_exclusions: found.unknown_exclusions,
          cap: timeout_cap(baseline_ms, schema, options),
          baseline_ms: baseline_ms
@@ -466,8 +468,8 @@ defmodule Mutare.Runner do
     do: run_baseline(on_phase, sandbox, options, opts)
 
   # The coverage of this run's mutants and the probe that found it: `found` carries the
-  # selection, the suite's test files, the probe's time when it was green, and the plain
-  # baseline's when one had to decide (`not_green/7`).
+  # selection, the suite's test files and their test modules, the probe's time when it was
+  # green, and the plain baseline's when one had to decide (`not_green/7`).
   defp covered(schema, sandbox, %Context{options: options} = context, opts, plain_ms) do
     on_phase = Context.hook(context, :on_phase)
     probe_cap = probe_cap(plain_ms, schema, options)
@@ -477,14 +479,8 @@ defmodule Mutare.Runner do
       {:ok, ms, coverage} ->
         if is_nil(plain_ms), do: on_phase.({:baseline_done, ms})
 
-        {:ok,
-         %{
-           selection: CoverageProbe.select(options.test_selection, schema, coverage),
-           test_files: coverage.test_files,
-           unknown_exclusions: CoverageProbe.unknown_exclusions(coverage),
-           probe_ms: ms,
-           plain_ms: nil
-         }}
+        selection = CoverageProbe.select(options.test_selection, schema, coverage)
+        {:ok, found(selection, coverage, ms, nil)}
 
       {:not_green, why} ->
         not_green(why, probe_cap, schema, sandbox, context, opts, plain_ms)
@@ -505,10 +501,9 @@ defmodule Mutare.Runner do
              do: {:ok, plain_ms},
              else: run_baseline(on_phase, sandbox, options, opts)
            ) do
-      {selection, test_files, unknown_exclusions} =
+      {selection, coverage} =
         if why == :overran do
-          {{:run_all, %{cause: :probe_timed_out, cap_ms: cap}}, MapSet.new(),
-           CoverageProbe.unknown_exclusions(nil)}
+          {{:run_all, %{cause: :probe_timed_out, cap_ms: cap}}, nil}
         else
           on_phase.(:coverage_probe)
 
@@ -518,15 +513,21 @@ defmodule Mutare.Runner do
           ])
         end
 
-      {:ok,
-       %{
-         selection: selection,
-         test_files: test_files,
-         unknown_exclusions: unknown_exclusions,
-         probe_ms: nil,
-         plain_ms: plain_ms
-       }}
+      {:ok, found(selection, coverage, nil, plain_ms)}
     end
+  end
+
+  # What a probe found, beside the times of the runs that found it. Under run-all there is
+  # no coverage: no test file is known, nor any file's test modules.
+  defp found(selection, coverage, probe_ms, plain_ms) do
+    %{
+      selection: selection,
+      test_files: if(coverage, do: coverage.test_files, else: MapSet.new()),
+      test_modules: if(coverage, do: coverage.test_modules, else: %{}),
+      unknown_exclusions: CoverageProbe.unknown_exclusions(coverage),
+      probe_ms: probe_ms,
+      plain_ms: plain_ms
+    }
   end
 
   # The plain whole-suite time the cap is scaled from, where this run must still measure

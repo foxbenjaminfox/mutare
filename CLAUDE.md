@@ -262,7 +262,7 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   after-suite callback the test helper appends) lives in `Mutare.Sandbox.Command.FailureWitness`; `Command.outcome/4` reads
   it to refine a harness error into a kill — NOTES "A test that failed before the run
   crashed is a kill" — a clean exit in which no test ran into `:no_test_ran`, and one that, by the witness's census of the
-  test files the run loaded and the tests whose bodies ran, left out a selected file or name into `:selection_unrun` (NOTES "What a run ran is its census, not its arguments"). A `:tests` selection's names reach the run the same way, as a file
+  test modules the run started and the tests whose bodies ran, left out a module of a selected file or a selected test into `:selection_unrun`. Probe and witness are joined on module and test name alone, never on a path (NOTES "What a run ran is its census, not its arguments"). A `:tests` selection's names reach the run the same way, as a file
   (`MUTARE_TEST_NAMES`) the Mix launcher reads inside the VM, in `Mutare.Sandbox.Command.TestNames`. A name is one
   filter over every file of the run and beats an excluded tag, so the coverage helper notes the tests each suite excluded
   (`HelperTemplate.suite_finished/2`, from ExUnit's own filter decision) and `CoverageProbe` names a mutant's tests only

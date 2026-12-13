@@ -32,8 +32,8 @@ defmodule Mutare.Sandbox.Command do
   `:failed_then_crashed`, a kill. After an abnormal end the witness is evidence in one
   direction only: its absence decides nothing. A clean exit is another matter — the witness
   has seen the whole suite by then — so it also refines exit `0`: a run in which it saw no
-  test run is `:no_test_ran`, not a pass, and one that did not load every test file its
-  selection named, or run a test of every name it named, is `:selection_unrun`
+  test run is `:no_test_ran`, not a pass, and one that did not start every test module of
+  the files its selection named, or run every test it named, is `:selection_unrun`
   (`timed_test/4`, from the witness's census).
 
   The rest read the run's output (via the `Mutare.Sandbox.Command.Output`
@@ -130,8 +130,8 @@ defmodule Mutare.Sandbox.Command do
       was executed".
     * `:selection_unrun` — would have been `:passed`, but the run did not run all of its
       selection (`ran_selection?/3`): Mix ran a slice of the files (a `test` alias passing
-      `--partitions`, say), or a name the selection named matched no test. The mutant was
-      not tested against the rest, so this reached no verdict either.
+      `--partitions`, say), or a covering test did not run. The mutant was not tested
+      against the rest, so this reached no verdict either.
     * `:failed` — exit `Exit.failure/0`: a test failed (a clean ExUnit failure).
     * `:timeout` — exit `Exit.timeout/0`: the watcher self-halted an overrun.
     * `:harness_error` — any other exit: the suite never ran to a verdict (a
@@ -199,8 +199,8 @@ defmodule Mutare.Sandbox.Command do
   stops its formatters, each having handled every event, before `mix test` returns), so a
   clean run whose witness started and saw no test finish (`:no_test`) is `:no_test_ran`. A
   missing witness is no evidence there either — the run had no test bootstrap — and leaves
-  the pass a pass. One that did not run all of its selection — a test file it named, or a
-  test of a name it named (`ran_selection?` false, from the witness's census,
+  the pass a pass. One that did not run all of its selection — a test module of a file it
+  named, or a test it named (`ran_selection?` false, from the witness's census,
   `ran_selection?/3`) — is `:selection_unrun`.
   A pass stands only for the tests that ran; a kill stands whatever else did not run.
 
@@ -327,15 +327,22 @@ defmodule Mutare.Sandbox.Command do
   sets none. `:failure_witness` is always set here, to a path in a directory this run alone
   uses (`Mutare.Sandbox.Command.RunDir`), and read back once the run ends; so is
   `:test_names`, for a `:tests` selection. The directory is removed with both.
+
+  `:test_modules` is no run option: it is the test modules the coverage probe saw run in
+  each test file (`Mutare.Coverage`'s `test_modules`), which a clean run of a selection that
+  names files is checked against (`ran_selection?/3`). Without it nothing is known of a
+  file's modules, and only the tests a selection names are checked.
   """
   @spec timed_test(
           Path.t(),
           TestSelection.runnable(),
           Mutare.RuntimeId.t(),
-          Invocation.run_opts()
+          keyword()
         ) ::
           Result.t()
   def timed_test(sandbox, selection, mutant_id, opts \\ []) do
+    {test_modules, opts} = Keyword.pop(opts, :test_modules, %{})
+
     RunDir.with_dir(fn run_dir ->
       opts =
         Keyword.merge(opts,
@@ -345,9 +352,11 @@ defmodule Mutare.Sandbox.Command do
 
       {ms, output, status} = Invocation.timed_mix(sandbox, test_argv(selection), mutant_id, opts)
 
+      # The census is complete only after a clean exit, and says something only of a
+      # selection that names files.
       ran? =
-        not Exit.success?(status) or
-          ran_selection?(sandbox, selection, FailureWitness.census(run_dir))
+        not Exit.success?(status) or TestSelection.shape(selection) in [:suite, :app] or
+          ran_selection?(selection, test_modules, FailureWitness.census(run_dir))
 
       %Result{
         outcome: outcome(status, output, FailureWitness.take(run_dir), ran?),
@@ -358,173 +367,52 @@ defmodule Mutare.Sandbox.Command do
     end)
   end
 
-  @doc """
-  Whether a run of `selection` in `sandbox` ran it, by the run's witness
-  (`FailureWitness.census/1`): it loaded every test file the selection names
-  (`loaded_selection?/3`), and ran each covering test name in its attributed file. A run's
-  arguments do not say what it ran. Mix decides what a list of paths runs — a `test` alias
-  passing `--partitions` runs a slice of it — and a name the coverage probe recorded may
-  match no test now (a name built from data that differs from run to run), while the
-  selection's other names still run.
+  @typedoc "The test modules the coverage probe saw run in each test file, as `Mutare.Coverage` has them."
+  @type test_modules :: %{Path.t() => MapSet.t(String.t())}
 
-  A whole-suite or per-app selection names no files, and is what Mix makes of it. Where the
-  census cannot say (`selection_evidence/3`'s `:unknown`: an alias replaced the formatters)
-  nothing can be told, and the answer is `true`, as before there was a census.
+  @doc """
+  Whether a run of `selection` ran it, by the run's witness (`FailureWitness.census/1`): it
+  started every test module the probe saw run in each file the selection names (`test_modules`),
+  and ran every test the selection names. A run's arguments do not say what it ran. Mix
+  decides what a list of paths runs — a `test` alias passing `--partitions` runs a slice of
+  it — and a name the coverage probe recorded may match no test now (a name built from data
+  that differs from run to run), while the selection's other names still run.
+
+  Probe and witness are joined on module and test name, the atoms ExUnit itself runs by,
+  and on no path. A covering test is the test of its own module: one of the same name in
+  another module does not stand for it.
+
+  A whole-suite or per-app selection names no files, and is what Mix makes of it. Where
+  there is no census (`:unknown`: an alias replaced the formatters of some suite of the
+  run) nothing can be told, and the answer is `true`, as before there was a census.
   """
-  @spec ran_selection?(Path.t(), TestSelection.runnable(), FailureWitness.census()) ::
+  @spec ran_selection?(TestSelection.runnable(), test_modules(), FailureWitness.census()) ::
           boolean()
-  def ran_selection?(sandbox, selection, census),
-    do: selection_evidence(sandbox, selection, census) != :unrun
+  def ran_selection?(_selection, _test_modules, :unknown), do: true
 
-  @doc """
-  What a run's census (`FailureWitness.census/1`) establishes about `selection`:
+  def ran_selection?({:files, files}, test_modules, census),
+    do: started?(files, test_modules, census)
 
-    * `:ran` — the run loaded every file the selection names and, of a `:tests` selection,
-      ran a test of every name in one of them, excluding none of that name there.
-    * `:unrun` — it left out a file, or a named test.
-    * `:unknown` — it cannot say: there is no census, or the selection reaches into an
-      umbrella app whose suite the witness did not see (an alias replaced its formatters),
-      and nothing the census does hold already shows a file or a test left out. An app
-      selection also has unknown evidence because it names directories whose membership Mix decides.
+  def ran_selection?({:tests, files, tests}, test_modules, census),
+    do: started?(files, test_modules, census) and ran?(tests, census)
 
-  A coverage selection carries each file with the names observed there. A run of a shared
-  name vouches only for the selected file in which the census saw it run.
-  """
-  @spec selection_evidence(Path.t(), TestSelection.runnable(), FailureWitness.census()) ::
-          :ran | :unrun | :unknown
-  def selection_evidence(_sandbox, _selection, :unknown), do: :unknown
+  def ran_selection?(_whole, _test_modules, _census), do: true
 
-  # A directory selection carries no list of the files that Mix runs for it alone.
-  # Even a complete census of a different invocation cannot establish that it ran them.
-  def selection_evidence(_sandbox, {:app, _dirs}, _census), do: :unknown
-
-  def selection_evidence(sandbox, selection, census) do
-    files = Enum.map(selection_files(selection), &Path.expand(&1, sandbox))
-    {observed, complete?} = observed_files(files, census.scopes)
-
-    case match_files(observed, census.files) do
-      {:ok, loaded} -> named_evidence(sandbox, selection, loaded, census, complete?)
-      :missing -> :unrun
-    end
-  end
-
-  defp observed_files(files, :all), do: {files, true}
-
-  defp observed_files(files, scopes) do
-    # Paths outside a witnessed app (including an alias we cannot resolve) are
-    # uncertain. An observed app can still establish that its own file was omitted.
-    # An app's directory is spelled as its VM's working directory, through no symlink,
-    # which a sandbox path may not be: failing the spelling, a directory is matched as a
-    # file is (`match_files/2`), by the directory itself.
-    by_id = for {dir, witnessed?} <- scopes, id = identity(dir), into: %{}, do: {id, witnessed?}
-
-    {observed, unknown} =
-      Enum.split_with(files, &observed_directory?(Path.dirname(&1), scopes, by_id))
-
-    {observed, files != [] and unknown == []}
-  end
-
-  defp observed_directory?(dir, scopes, by_id) do
-    with :error <- Map.fetch(scopes, dir),
-         :error <- Map.fetch(by_id, identity(dir)) do
-      parent = Path.dirname(dir)
-      parent != dir and observed_directory?(parent, scopes, by_id)
-    else
-      {:ok, witnessed?} -> witnessed?
-    end
-  end
-
-  defp named_evidence(sandbox, {:tests, _, expected} = selection, loaded, census, complete?) do
-    names = MapSet.new(TestSelection.names(selection))
-    files = Map.values(loaded)
-
-    # The launcher re-includes the union of names in every selected file, including
-    # a same-named test the plain baseline excluded in another selected file.
-    excluded? =
-      Enum.any?(files, &(not MapSet.disjoint?(names, Map.get(census.excluded, &1, MapSet.new()))))
-
-    cond do
-      excluded? -> :unrun
-      missing_name?(expected, loaded, census.tests, sandbox, complete?) -> :unrun
-      complete? -> :ran
-      true -> :unknown
-    end
-  end
-
-  defp named_evidence(_sandbox, _selection, _loaded, _census, true), do: :ran
-  defp named_evidence(_sandbox, _selection, _loaded, _census, false), do: :unknown
-
-  defp missing_name?([{_, _} | _] = groups, loaded, ran, sandbox, _complete?) do
-    Enum.any?(groups, fn {file, names} ->
-      case Map.fetch(loaded, Path.expand(file, sandbox)) do
-        {:ok, actual} ->
-          tests = Map.get(ran, actual, MapSet.new())
-          Enum.any?(names, &(not MapSet.member?(tests, &1)))
-
-        :error ->
-          # An unwitnessed app cannot say.
-          false
-      end
+  defp started?(files, test_modules, census) do
+    Enum.all?(files, fn file ->
+      MapSet.subset?(Map.get(test_modules, file, MapSet.new()), census.modules)
     end)
   end
 
-  # For a caller selecting names across files without coverage attribution.
-  defp missing_name?(names, loaded, ran, _sandbox, complete?) do
-    complete? and
-      Enum.any?(names, fn name ->
-        not Enum.any?(loaded, fn {_, actual} ->
-          MapSet.member?(Map.get(ran, actual, MapSet.new()), name)
-        end)
-      end)
+  # A coverage selection names each test with its module, under its file.
+  defp ran?([{_file, _tests} | _] = groups, census) do
+    Enum.all?(groups, fn {_file, tests} -> Enum.all?(tests, &MapSet.member?(census.tests, &1)) end)
   end
 
-  @doc """
-  Whether a run of `selection` in `sandbox` loaded every test file the selection names, as
-  far as its census says (`ran_selection?/3`, asked of the files alone). A file is matched by
-  the path the target's VM spelled it with, or failing that by the file itself: the VM spells
-  a path through the real directory, which a sandbox path through a symlink does not.
-  """
-  @spec loaded_selection?(Path.t(), TestSelection.runnable(), FailureWitness.census()) ::
-          boolean()
-  def loaded_selection?(sandbox, {:tests, files, _names}, census),
-    do: ran_selection?(sandbox, {:files, files}, census)
-
-  def loaded_selection?(sandbox, selection, census),
-    do: ran_selection?(sandbox, selection, census)
-
-  defp match_files(files, loaded) do
-    {matched, missing} =
-      Enum.split_with(files, &MapSet.member?(loaded, &1))
-
-    matched = Map.new(matched, &{&1, &1})
-
-    if missing == [] do
-      {:ok, matched}
-    else
-      by_id = for file <- loaded, id = identity(file), into: %{}, do: {id, file}
-
-      Enum.reduce_while(missing, {:ok, matched}, fn path, {:ok, acc} ->
-        case Map.fetch(by_id, identity(path)) do
-          {:ok, file} -> {:cont, {:ok, Map.put(acc, path, file)}}
-          :error -> {:halt, :missing}
-        end
-      end)
-    end
-  end
-
-  defp selection_files({:files, files}), do: files
-  defp selection_files({:tests, files, _names}), do: files
-  defp selection_files(_whole), do: []
-
-  # The file a path names, whatever directories it was reached through.
-  defp identity(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{major_device: major, minor_device: minor, inode: inode}} when inode != 0 ->
-        {major, minor, inode}
-
-      _ ->
-        nil
-    end
+  # A caller selecting names across files, without coverage attribution.
+  defp ran?(names, census) do
+    ran = MapSet.new(census.tests, fn {_module, name} -> name end)
+    Enum.all?(names, &MapSet.member?(ran, &1))
   end
 
   # A `:tests` selection's names, written to a file in the run's private directory; any other

@@ -5628,6 +5628,38 @@ is empty, say. (A draft took that for a displaced formatter, and a mutant passed
 half of which never loaded.) Nothing was displaced there and nothing loaded, so it counts as
 witnessed.
 
+**The census is joined on module and name, and on no path** (2026-12-13). *(Revises the three
+entries above: the file matching, the per-file names and the per-app scopes are gone.)* The
+census listed files as ExUnit spelled them and the probe listed them as the compiler did,
+and a clean run was `:selection_unrun`, a harness error, wherever the two spellings of one
+file differed. They differed for a case compiled under a relative file name
+(`Code.compile_string(source, "calc_test.exs")`: ExUnit keeps the relative name, which the
+reader took against Mutare's own directory), and through a symlinked sandbox, which was
+what the device-and-inode match was for. Each needs a repair to one side or the other, and
+the next spelling would need another. What probe and witness share without
+translation is the test itself: the module and name ExUnit runs it by, the same atoms in
+the probe's process label and in the formatter's events. So the witness lists the modules
+it saw start and the `{module, name}` of each test whose body ran, the dump gives each
+covering test its module (`test_names`) and each test file the modules it saw cover
+something there (`test_modules`), and `Command.ran_selection?/3` asks two things: did each
+of those modules start, for every selected file, and did every selected test run. No path
+is compared anywhere. A covering test is also the test of its own module now, where a file
+with two modules naming a test alike let one stand for the other. The modules asked for
+are the ones the probe saw run, not every case module a file defines: a case compiled with
+`register: false`, or defined inside a test body, starts in no run, and a first draft that
+listed every loaded case module left each mutant of such a file without a verdict.
+
+Given up with the paths: an umbrella where an alias replaces the formatters of one app
+only. The after-suite callback still notes whether the formatter saw each suite, and one
+unseen suite now leaves the whole run without a census (`:unknown`, the mutant's own
+verdict stands), where the per-app scopes kept checking the files of the apps that were
+seen. Two umbrella apps that each define a test module of the same name are one module to
+the census, which then cannot tell the one's run from the other's.
+
+The excluded tests the witness listed in a run given no names went too. They were read
+only for a selection that has names, so no run ever compared them: the guard they stood
+for is the selection-time one below.
+
 **A name runs every test that bears it** (2026-12-10). A census says what a mutant's run
 left out, not what it ran besides. Mix applies a `:tests` selection's names as one filter
 over every file of the run, and an included name beats an excluded tag. So the commonest

@@ -66,9 +66,14 @@ defmodule Mutare.Coverage.DumpTest do
     assert coverage.by_file == %{Path.relative_to_cwd(__ENV__.file) => MapSet.new(ids)}
     assert coverage.by_test == Map.new(ids, &{&1, MapSet.new([Atom.to_string(test)])})
 
+    # Each covering test with its module, under its file; and the file's test modules.
+    this = {Atom.to_string(__MODULE__), Atom.to_string(test)}
+
     assert coverage.test_names == %{
-             Path.relative_to_cwd(__ENV__.file) => coverage.by_test
+             Path.relative_to_cwd(__ENV__.file) => Map.new(ids, &{&1, MapSet.new([this])})
            }
+
+    assert Atom.to_string(__MODULE__) in coverage.test_modules[Path.relative_to_cwd(__ENV__.file)]
   end
 
   test "a case script without a Mix worker witness stays out of the census", %{path: path} do

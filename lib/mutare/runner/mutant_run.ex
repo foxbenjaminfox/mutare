@@ -160,7 +160,8 @@ defmodule Mutare.Runner.MutantRun do
         max_heap_mb: ctx.options.max_heap_mb,
         schedulers: ctx.options.schedulers,
         project_root: ctx.project_root,
-        partition: Partitions.slot_entry(ctx.partitions, partition)
+        partition: Partitions.slot_entry(ctx.partitions, partition),
+        test_modules: ctx.test_modules
       )
 
     case Attempts.next(attempts, result) do
@@ -259,14 +260,15 @@ defmodule Mutare.Runner.MutantRun do
     )
   end
 
-  # The run passed, but did not run all of its selection: a test file it named, or a test of
-  # a name it named.
+  # The run passed, but did not run all of its selection: a test module of a file it named,
+  # or a test it named.
   defp warn_no_verdict(%Result{site: site}, :selection_unrun) do
     Logger.warning(
       "#{site_ref(site)} — the run passed, but did not run every test the coverage probe " <>
         "saw cover this mutant: Mix ran a slice of the files it was given (a `test` alias " <>
-        "passing --partitions, say), or a name the probe recorded matched no test (a test " <>
-        "whose name changes from run to run, say). Not counted as killed or survived."
+        "passing --partitions, say), or a covering test did not run under the name the probe " <>
+        "recorded (a test whose name changes from run to run, say). Not counted as killed " <>
+        "or survived."
     )
   end
 

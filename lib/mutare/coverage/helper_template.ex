@@ -407,10 +407,15 @@ defmodule Mutare.Coverage.HelperTemplate do
       unlabeled = group(for {id} <- unlabeled, do: id)
       wholefile = group(for {id} <- wholefile, do: id)
 
+      # Every hit of a test also enters the module table, so these are all the modules the
+      # dump places in a file: each is asked for its source once.
+      sources =
+        Map.new(for({{mod, _id}} <- attributed, uniq: true, do: mod), &{&1, source_file(&1)})
+
       by_file =
         attributed
         |> Enum.reduce(%{}, fn {{mod, id}}, acc ->
-          case source_file(mod) do
+          case sources[mod] do
             nil -> acc
             file -> Map.update(acc, file, [id], &[id | &1])
           end
@@ -420,15 +425,17 @@ defmodule Mutare.Coverage.HelperTemplate do
       # Per-test-case attribution: namespace → local id → the runnable test names that covered it.
       # Names are strings (the `{:test, name}` filter's value); `:tests` unions them with the
       # covering files from `by_file`. An id in a shared lib carries every covering test name.
-      by_test = grouped_names(tests)
+      by_test = grouped_names(tests, fn _mod, name -> name end)
 
-      # Keep the file beside the id and name so re-probing a single file can replace
-      # precisely its contributions, including when two files share a test name.
+      # Mix filters by name, and the witness's census is asked for the very test that
+      # covered the id: its module beside its name, since two modules may name a test alike.
       test_names =
         tests
-        |> Enum.group_by(fn {{mod, _name, _id}} -> source_file(mod) end)
+        |> Enum.group_by(fn {{mod, _name, _id}} -> sources[mod] end)
         |> Map.delete(nil)
-        |> Map.new(fn {file, entries} -> {file, grouped_names(entries)} end)
+        |> Map.new(fn {file, entries} ->
+          {file, grouped_names(entries, fn mod, name -> {Atom.to_string(mod), name} end)}
+        end)
 
       %{
         aggregate: aggregate,
@@ -438,16 +445,17 @@ defmodule Mutare.Coverage.HelperTemplate do
         wholefile: wholefile,
         test_names: test_names,
         test_files: test_files(),
+        test_modules: test_modules(sources),
         excluded: :persistent_term.get(@excluded_key, @none_excluded).files,
         miscounted: :persistent_term.get(@excluded_key, @none_excluded).miscounted
       }
     end
   end
 
-  defp grouped_names(tests) do
-    Enum.reduce(tests, %{}, fn {{_mod, name, id}}, acc ->
+  defp grouped_names(tests, entry) do
+    Enum.reduce(tests, %{}, fn {{mod, name, id}}, acc ->
       {namespace, local} = unqualify(id)
-      name = to_string(name)
+      name = entry.(mod, to_string(name))
 
       Map.update(acc, namespace, %{local => [name]}, fn locals ->
         Map.update(locals, local, [name], &[name | &1])
@@ -472,6 +480,16 @@ defmodule Mutare.Coverage.HelperTemplate do
         for file <- scripts() -- :persistent_term.get(@helper_files_key, []),
             :ets.member(table, file),
             do: file
+    end
+  end
+
+  # The test modules of each file that this run saw cover something: each ran a test here,
+  # so a run that loads its file starts it. A mutant's run of a file is checked against them
+  # (`Mutare.Sandbox.Command.ran_selection?/3`). Not every case module a file defines: one
+  # compiled with `register: false`, or defined inside a test body, is run by no suite.
+  defp test_modules(sources) do
+    for {mod, file} when file != nil <- sources, reduce: %{} do
+      modules -> Map.update(modules, file, [Atom.to_string(mod)], &[Atom.to_string(mod) | &1])
     end
   end
 

@@ -179,6 +179,92 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert [%{status: :survived, selection: :tests}] = run.results
   end
 
+  test "a generated case is joined to the probe by its module, however its file is spelled", %{
+    project: project,
+    sandbox: sandbox
+  } do
+    # Both cases belong to this script, and ExUnit has a relative file for each, against two
+    # working directories. A census keyed by file would have to resolve both.
+    File.write!(Path.join(project, "test/calc_test.exs"), """
+    source = ~S'''
+    defmodule CalcTest do
+      use ExUnit.Case
+      test "add zero", do: assert(Calc.add(1, 0) == 1)
+    end
+    '''
+    Code.compile_string(source, Path.relative_to_cwd(__ENV__.file))
+    other = String.replace(source, "CalcTest", "OtherCalcTest")
+    File.cd!(__DIR__, fn -> Code.compile_string(other, "calc_test.exs") end)
+    """)
+
+    for {mode, selection} <- [tests: :tests, coverage: :files] do
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 mutators: [:arithmetic],
+                 test_selection: mode
+               )
+
+      assert [%{status: :survived, selection: ^selection}] = run.results
+    end
+  end
+
+  test "clearing the formatters during an unwitnessed test preserves its pass", %{
+    project: project,
+    sandbox: sandbox
+  } do
+    File.write!(Path.join(project, "mix.exs"), """
+    defmodule Calc.MixProject do
+      use Mix.Project
+      def project do
+        [app: :calc, version: "0.1.0", aliases: [test: ["test --formatter ExUnit.CLIFormatter"]]]
+      end
+    end
+    """)
+
+    File.write!(Path.join(project, "test/calc_test.exs"), """
+    defmodule CalcTest do
+      use ExUnit.Case
+      test "add zero" do
+        ExUnit.configure(formatters: [])
+        assert Calc.add(1, 0) == 1
+      end
+    end
+    """)
+
+    assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+    assert [%{status: :survived, selection: :tests}] = run.results
+  end
+
+  test "a case module no suite runs is not missed from a run of its file", %{
+    project: project,
+    sandbox: sandbox
+  } do
+    # `Standin` is a case module of the file, and ExUnit starts it in no run.
+    File.write!(Path.join(project, "test/calc_test.exs"), """
+    defmodule Standin do
+      use ExUnit.Case, register: false
+      test "never run", do: flunk()
+    end
+
+    defmodule CalcTest do
+      use ExUnit.Case
+      test "add zero", do: assert(Calc.add(1, 0) == 1)
+    end
+    """)
+
+    for {mode, selection} <- [tests: :tests, coverage: :files] do
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 mutators: [:arithmetic],
+                 test_selection: mode
+               )
+
+      assert [%{status: :survived, selection: ^selection}] = run.results
+    end
+  end
+
   test "a pass that did not load every selected file reaches no verdict" do
     # The `test` alias passes `--partitions 2`: of `a` and `b` together Mix runs `a` alone.
     %{project: project} =
@@ -202,9 +288,16 @@ defmodule Mutare.FailureWitnessRunnerTest do
 
     assert {_, 0} = Project.compile(project)
 
+    # What the probe saw in each file.
+    test_modules = %{
+      "test/a_test.exs" => MapSet.new(["Elixir.ATest"]),
+      "test/b_test.exs" => MapSet.new(["Elixir.BTest"])
+    }
+
     run =
       &Command.timed_test(project, {:files, &1}, Mutare.Selector.baseline(),
-        partition: [{"MIX_TEST_PARTITION", "1"}]
+        partition: [{"MIX_TEST_PARTITION", "1"}],
+        test_modules: test_modules
       )
 
     assert %{outcome: :selection_unrun, exit_status: 0} =
@@ -344,8 +437,8 @@ defmodule Mutare.FailureWitnessRunnerTest do
     # configured, the witness's among them; and in an umbrella Mix only notes that an app's
     # filters excluded every test, where a single project's run would fail. So the
     # after-suite half of the witness is all that tells a run in which no named test ran
-    # from one in which one did; and the census, which `a`'s formatter kept, speaks for
-    # `a`'s files alone.
+    # from one in which one did; and the census, which `a`'s formatter kept, is no census of
+    # the run.
     %{umbrella: umbrella} =
       Umbrella.build(:witness_alias, %{
         a: witness_app(:a, []),
@@ -363,9 +456,7 @@ defmodule Mutare.FailureWitnessRunnerTest do
                  failure_witness: dir
                )
 
-      census = Command.FailureWitness.census(dir)
-      assert Command.selection_evidence(umbrella, {:files, [hd(files)]}, census) == :ran
-      assert Command.selection_evidence(umbrella, {:files, files}, census) == :unknown
+      assert Command.FailureWitness.census(dir) == :unknown
     end)
 
     assert %{outcome: :no_test_ran, exit_status: 0} = run.("test in neither")
@@ -387,7 +478,13 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert {_, 0} = Project.compile(umbrella)
 
     files = ["apps/a/test/a_test.exs", "apps/b/test/b_test.exs"]
-    slice = [partition: [{"MIX_TEST_PARTITION", "2"}]]
+
+    slice = [
+      partition: [{"MIX_TEST_PARTITION", "2"}],
+      test_modules:
+        Map.new(Enum.zip(files, [MapSet.new(["Elixir.ATest"]), MapSet.new(["Elixir.BTest"])]))
+    ]
+
     run = &Command.timed_test(umbrella, &1, Mutare.Selector.baseline(), slice)
 
     assert %{outcome: :selection_unrun, exit_status: 0} = run.({:files, files})
@@ -434,42 +531,56 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert log =~ "no test ran"
   end
 
-  test "a same-named test in another file cannot vouch for a killer that never ran" do
-    %{project: project, sandbox: sandbox} =
-      Project.build(:partly_shifting_name, %{
-        "lib/calc.ex" => """
-        defmodule Calc do
-          def add(a, b), do: a + b
-        end
-        """,
-        "test/calc_test.exs" => """
-        defmodule CalcTest do
-          use ExUnit.Case
-          test "covers", do: Calc.add(2, 1)
-        end
-        """,
-        "test/killer_test.exs" => """
-        defmodule KillerTest do
-          use ExUnit.Case
-          name = if System.get_env("#{Mutare.Coverage.Recorder.env_var()}"), do: "covers", else: "renamed"
-          test name, do: assert(Calc.add(2, 1) == 3)
-        end
-        """
-      })
+  for location <- [:same_file, :another_file] do
+    @tag location: location
+    test "another module cannot vouch for a same-named killer in #{location}", %{
+      location: location
+    } do
+      other = """
+      defmodule CalcTest do
+        use ExUnit.Case
+        test "covers", do: Calc.add(2, 1)
+      end
+      """
 
-    {result, log} =
-      with_log(fn ->
-        Mutare.run(project,
-          sandbox: sandbox,
-          keep_sandbox: false,
-          mutators: [Mutare.Mutators.Arithmetic],
-          max_harness_error_rate: nil
+      killer = """
+      defmodule KillerTest do
+        use ExUnit.Case
+        name = if System.get_env("#{Mutare.Coverage.Recorder.env_var()}"), do: "covers", else: "renamed"
+        test name, do: assert(Calc.add(2, 1) == 3)
+      end
+      """
+
+      tests =
+        case location do
+          :same_file -> %{"test/calc_test.exs" => other <> killer}
+          :another_file -> %{"test/calc_test.exs" => other, "test/killer_test.exs" => killer}
+        end
+
+      %{project: project, sandbox: sandbox} =
+        Project.build(
+          :partly_shifting_name,
+          Map.put(tests, "lib/calc.ex", """
+          defmodule Calc do
+            def add(a, b), do: a + b
+          end
+          """)
         )
-      end)
 
-    assert {:ok, run} = result
-    assert [_ | _] = run.results
-    assert Enum.all?(run.results, &(&1.status == :harness_error))
-    assert log =~ "did not run every test"
+      {result, log} =
+        with_log(fn ->
+          Mutare.run(project,
+            sandbox: sandbox,
+            keep_sandbox: false,
+            mutators: [Mutare.Mutators.Arithmetic],
+            max_harness_error_rate: nil
+          )
+        end)
+
+      assert {:ok, run} = result
+      assert [_ | _] = run.results
+      assert Enum.all?(run.results, &(&1.status == :harness_error))
+      assert log =~ "did not run every test"
+    end
   end
 end
