@@ -324,6 +324,38 @@ defmodule Mutare.CoverageRunnerTest do
       assert tests_run(result.output) == 2
     end
 
+    test "group filters exclude exactly the test ExUnit left out, even when counts agree" do
+      # ExUnit 1.18 gives a test no group tag, and excludes the integration test. From 1.19
+      # the group filters re-include it and exclude the other. Either way one test is
+      # excluded, so the count the helper checks itself against cannot tell the two apart.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:async_exclusions, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/test_helper.exs" => """
+          ExUnit.start(exclude: [:integration, test_group: :one], include: [test_group: :two])
+          """,
+          "test/groups_test.exs" => """
+          defmodule FirstTest do
+            use ExUnit.Case, async: true, group: :one
+            test "first", do: assert(is_integer(Calc.add(1, 2)))
+          end
+          defmodule SecondTest do
+            use ExUnit.Case, async: true, group: :two
+            @tag :integration
+            test "second", do: assert(is_integer(Calc.add(1, 2)))
+          end
+          """
+        })
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+      assert {:ok, coverage} = Coverage.read_dump(Path.join(sandbox, Recorder.dump_file()))
+      assert [ran] = Map.values(coverage.by_test)
+      assert MapSet.size(ran) == 1
+      expected = MapSet.difference(MapSet.new(["test first", "test second"]), ran)
+      assert coverage.excluded["test/groups_test.exs"] == expected
+      assert [%Result{status: :survived, selection: :tests}] = run.results
+    end
+
     test "a test alias's includes cannot replace the covering test names" do
       %{project: project, sandbox: sandbox} =
         Project.build(:tests_alias_includes, %{

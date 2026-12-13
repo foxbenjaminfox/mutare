@@ -364,13 +364,24 @@ defmodule Mutare.Coverage.HelperTemplate do
   defp join(names, more) when is_list(names) and is_list(more), do: Enum.uniq(names ++ more)
   defp join(_names, _more), do: :unknown
 
+  # The tags `ExUnit.Runner` adds to a test's own before it decides. From 1.19 it adds the
+  # group the module is scheduled in, which for a synchronous module is none, whatever the
+  # module declares. 1.18 adds no group tag, and adding one here, even `nil`, would let a
+  # `test_group` filter decide a test ExUnit decided without it.
+  if Version.match?(System.version(), ">= 1.19.0-dev") do
+    defp filter_context(mod, async?, group),
+      do: %{module: mod, async: async?, test_group: if(async?, do: group)}
+  else
+    defp filter_context(mod, async?, _group), do: %{module: mod, async: async?}
+  end
+
   defp excluded_tests(mod, decide) do
     with %{tests: tests} when is_list(tests) <- mod.__ex_unit__(),
          true <- function_exported?(mod, :__ex_unit__, 1),
          %{async?: async?, group: group, parameterize: parameterize} <- mod.__ex_unit__(:config),
          true <- is_nil(parameterize) or is_list(parameterize),
          true <- Enum.all?(tests, &match?(%{name: name, tags: %{}} when is_atom(name), &1)) do
-      context = %{module: mod, async: async?, test_group: group}
+      context = filter_context(mod, async?, group)
 
       names =
         for test <- tests,

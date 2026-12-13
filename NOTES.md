@@ -5698,8 +5698,9 @@ since the helper is compiled with the target's application and calls nothing of 
 by name) about each test of each case module loaded since the last suite ended. That last
 clause is the umbrella: one VM runs a suite per app, each under its own filters, and calls
 every helper's callback evaluated so far. What the helper re-derives is one step of
-`ExUnit.Runner` — the tags it adds before deciding (`test`, `module`, `async`,
-`test_group`) — and that step is ExUnit's to change without notice. So the answer is
+`ExUnit.Runner` — the tags it adds before deciding (`test`, `module`, `async`, and from
+1.19 `test_group`, `nil` for a synchronous module whatever group it declares) — and that
+step is ExUnit's to change without notice. So the answer is
 checked against the one thing ExUnit does tell the callback, its count of excluded tests
 (a parameterized module counts once per parameter map): a suite whose derived count
 differs keeps no exclusions, and its files run whole. A module that does not read as a
