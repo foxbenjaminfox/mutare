@@ -99,13 +99,25 @@ defmodule Mutare.Runner.MutantRun do
   # a survivor, or no verdict a fresh run may get past (`OutcomePolicy.broaden?/1`), is the
   # broad stage's to decide, and so is a kill in a stage that does not pass alone with no
   # mutant (`StageCheck`), whether the stage fails alone or hangs. Any other kill, or a run
-  # that must not be repeated, stands.
+  # that must not be repeated, stands. A stage already known not to pass alone can decide
+  # nothing, and is skipped.
   # Returns the deciding result, charged with both stages' time, and its stage.
   defp run_stages(ctx, id, {:staged, first, broad}, partition) do
+    stage = {first, ctx.cap, partition}
+
+    if StageCheck.failed?(ctx.stage_checks, stage),
+      do: run_stages(ctx, id, broad, partition),
+      else: try_first(ctx, id, stage, broad)
+  end
+
+  defp run_stages(ctx, id, selection, partition),
+    do: {run_attempts(ctx, id, selection, partition), selection}
+
+  defp try_first(ctx, id, {first, _cap, partition} = stage, broad) do
     first_result = run_attempts(ctx, id, first, partition)
 
     if OutcomePolicy.broaden?(first_result.outcome) or
-         (OutcomePolicy.kill?(first_result.outcome) and not passes_alone?(ctx, first, partition)) do
+         (OutcomePolicy.kill?(first_result.outcome) and not passes_alone?(ctx, stage)) do
       result = run_attempts(ctx, id, broad, partition)
       {%{result | duration_ms: first_result.duration_ms + result.duration_ms}, broad}
     else
@@ -113,13 +125,10 @@ defmodule Mutare.Runner.MutantRun do
     end
   end
 
-  defp run_stages(ctx, id, selection, partition),
-    do: {run_attempts(ctx, id, selection, partition), selection}
-
   # Run as `unmutated/3` runs a selection, on the mutant's own partition slot, and under the
   # mutant's cap: the answer holds for that cap and that partition.
-  defp passes_alone?(ctx, selection, partition) do
-    StageCheck.green?(ctx.stage_checks, {selection, ctx.cap, partition}, fn ->
+  defp passes_alone?(ctx, {selection, _cap, partition} = stage) do
+    StageCheck.green?(ctx.stage_checks, stage, fn ->
       run_attempts(ctx, Selector.baseline(), selection, partition).outcome == :passed
     end)
   end

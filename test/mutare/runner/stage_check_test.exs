@@ -24,6 +24,18 @@ defmodule Mutare.Runner.StageCheckTest do
     refute_received {:checked, _stage}
   end
 
+  test "a stage is known to fail alone only once a check said so", ctx do
+    refute StageCheck.failed?(ctx.checks, @stage)
+
+    refute ask(ctx, @stage, false)
+    assert StageCheck.failed?(ctx.checks, @stage)
+
+    {selection, cap, partition} = @stage
+    passing = {selection, cap, partition + 1}
+    assert ask(ctx, passing, true)
+    refute StageCheck.failed?(ctx.checks, passing)
+  end
+
   test "an answer holds for its selection, cap and partition alone", ctx do
     {selection, cap, partition} = @stage
     assert ask(ctx, @stage, true)

@@ -9523,6 +9523,12 @@ The answer is kept per selection, cap and partition for the run, so mutants shar
 stage pay for one check per partition. Per partition, because the probe runs the whole suite
 on partition 1: a stage can pass alone there on what that left in the database and fail
 alone on partition 2, where the partition check would only have warned of the false kill.
+A stage recorded as not passing alone is skipped by the mutants that come after
+(`StageCheck.failed?/2`): it can decide nothing, and where it hangs alone each of them would
+wait out a whole cap first. Two workers may still check one stage at once. A shared,
+waited-for check was tried (a `GenServer` with claims, waiters and a monitor on the
+checker) and dropped: the duplicate is a few runs at the start of a run, and if two checks
+disagree the stage's mutants at worst take the broad stage.
 A narrowed selection that is not staged takes the same isolation risk as before, by design
 ("each test file is taken not to change what another covers").
 

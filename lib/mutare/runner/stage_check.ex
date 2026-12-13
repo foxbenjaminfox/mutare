@@ -13,7 +13,13 @@ defmodule Mutare.Runner.StageCheck do
   # answer under the cap the stage ran under, and for the partition the stage ran on: the
   # probe ran the whole suite on partition 1, and a stage may pass alone there on what that
   # left in its database and fail alone on another. Two concurrent mutants may ask about one
-  # stage at once; both checks run and agree, and the second is only wasted work.
+  # stage at once; both checks run, and the second is only wasted work. Should they disagree,
+  # the later answer is kept, and a stage wrongly held to fail alone costs its mutants the
+  # broad stage, never a verdict.
+  #
+  # A stage known to fail alone decides nothing: its survivors go on to the broad stage, and
+  # so do its kills. `failed?/2` lets a mutant skip it, which where the stage hangs alone
+  # saves each of its mutants a whole cap.
 
   alias Mutare.TestSelection
 
@@ -36,6 +42,11 @@ defmodule Mutare.Runner.StageCheck do
   on (`nil` when partitioning is off).
   """
   @type stage :: {TestSelection.runnable(), pos_integer(), pos_integer() | nil}
+
+  @doc "Whether `stage` is recorded as not passing with no mutant active."
+  @spec failed?(t(), stage()) :: boolean()
+  def failed?(checks, {_selection, _cap, _partition} = stage),
+    do: :ets.lookup(checks, stage) == [{stage, false}]
 
   @doc """
   Whether `stage` passes with no mutant active: the recorded answer, else `check`'s, recorded.

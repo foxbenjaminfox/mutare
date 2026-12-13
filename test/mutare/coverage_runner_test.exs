@@ -706,17 +706,19 @@ defmodule Mutare.CoverageRunnerTest do
       end
     end
 
-    test "a first stage that hangs alone with no mutant leaves the verdict to the suite" do
+    test "a first stage that hangs alone leaves the verdict to the suite, and is skipped after" do
       # The covering file's `setup_all` waits for a module another test file defines: the
       # whole suite passes, the covering file alone runs into the cap. Its timeout is no kill.
       %{project: project, sandbox: sandbox} =
         Project.build(:staged_waits_for_sibling, %{
-          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b + 1\nend\n",
           "test/calc_test.exs" => """
           defmodule CalcTest do
             use ExUnit.Case
 
             setup_all do
+              unless Code.ensure_loaded?(Shared), do: File.write!("alone", "x", [:append])
+
               wait = fn wait ->
                 unless Code.ensure_loaded?(Shared) do
                   Process.sleep(50)
@@ -746,11 +748,15 @@ defmodule Mutare.CoverageRunnerTest do
                  sandbox: sandbox,
                  mutators: [:arithmetic],
                  test_selection: :coverage,
+                 workers: 1,
                  timeout: 2_000
                )
 
-      assert [_ | _] = run.results
+      assert [_, _] = run.results
       assert Enum.all?(run.results, &match?(%Result{status: :survived, selection: :suite}, &1))
+      # The stage ran alone twice: under the first mutant, and with none. The second mutant
+      # went straight to the suite.
+      assert File.read!(Path.join(sandbox, "alone")) == "xx"
     end
 
     test "a staged run preserves exclusions when two modules share a test name" do
