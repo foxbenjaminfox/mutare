@@ -122,7 +122,7 @@ defmodule Mutare.Runner.CoverageProbe do
 
   @typedoc """
   What the probe decided for one mutant: a whole suite, whole files, particular
-  tests, or no coverage. Umbrella app scoping happens later, before execution.
+  tests, or no coverage; and, once `scoped/4` has narrowed it, an umbrella app's suite.
   """
   @type outcome :: TestSelection.covered() | :no_coverage
 

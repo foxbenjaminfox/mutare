@@ -27,9 +27,9 @@ defmodule Mutare.TestSelection do
   @type narrow :: files() | tests()
   @type broad :: :suite | app()
   @type staged :: {:staged, files(), broad()}
-  @type covered :: :suite | narrow() | staged()
-  @type runnable :: :suite | narrow() | app()
-  @type t :: runnable() | staged() | :no_coverage
+  @type runnable :: broad() | narrow()
+  @type covered :: runnable() | staged()
+  @type t :: covered() | :no_coverage
   @type shape :: :suite | :files | :tests | :app
 
   @spec files(nonempty_list(Path.t())) :: files()
