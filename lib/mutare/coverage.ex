@@ -19,7 +19,9 @@ defmodule Mutare.Coverage do
       in a module's `setup_all` is attributed via the `__ex_unit__/2` stacktrace
       frame (module-granular, the file selection needs). This drives per-file **test
       selection**.
-    * `:unlabeled` — the set of mutant ids whose selector ran in a process with no
+    * `:unlabeled` — the set of mutant ids with a hit the probe could not place in a test
+      file: its test's module has neither a compile source nor an ExUnit case file, or,
+      far more often, the selector ran in a process with no
       recoverable test label *at all* — a bare spawn, a `setup`-registered `on_exit`
       closure, or the rare `setup_all` whose work happened off-stack in a `Task` it
       spawned (an `on_exit` registered in a test body *is* recovered, via its

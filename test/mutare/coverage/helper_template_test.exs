@@ -902,17 +902,20 @@ defmodule Mutare.Coverage.HelperTemplateTest do
       assert 512 in payload.wholefile[nil]
     end
 
-    test "drops an id whose module cannot be loaded (source_file → nil)", %{dump: dump} do
-      :ets.insert(H.agg_table(), {601})
-      :ets.insert(H.attr_table(), {{:totally_unloadable_module_xyz, 601}})
+    test "an id covered from a module with no file runs the whole suite", %{dump: dump} do
+      # This test covers 601 and 602, and so does a module that cannot be placed in a file.
+      H.hit([601, 602])
+      missing = :totally_unloadable_module_xyz
+      :ets.insert(H.attr_table(), {{missing, 601}})
+      :ets.insert(H.test_table(), {{missing, :"test missing", 601}})
 
       H.dump(:ignored_suite_result)
 
-      payload = dump |> File.read!() |> :erlang.binary_to_term()
-
-      # The unloadable module contributes no by_file entry, but its id is still in the aggregate.
-      assert 601 in payload.aggregate[nil]
-      refute Enum.any?(Map.values(payload.by_file), &(601 in Map.get(&1, nil, [])))
+      # This file's coverage of 601 does not stand for the test that cannot be run by file.
+      assert {:ok, coverage} = Mutare.Coverage.read_dump(dump)
+      assert 601 in coverage.by_file[Path.relative_to_cwd(__ENV__.file)]
+      assert 601 in coverage.unlabeled
+      refute 602 in coverage.unlabeled
     end
   end
 

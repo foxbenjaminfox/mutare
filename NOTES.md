@@ -5660,6 +5660,15 @@ The excluded tests the witness listed in a run given no names went too. They wer
 only for a selection that has names, so no run ever compared them: the guard they stood
 for is the selection-time one below.
 
+**A case with no compile source is placed by its ExUnit file** (2026-12-13). A module
+compiled `:deterministic` (`@compile :deterministic`, or `ERL_COMPILER_OPTIONS=deterministic`
+over a whole reproducible build) records no source, and the dump dropped what such a test
+module covered: where another file covered the same mutant, that file's tests decided it
+alone, a false survivor. `HelperTemplate.source_file/1` now falls back to the file the case
+itself reports (`__ex_unit__().file`). A module that has neither puts every id it covered
+among the unlabeled hits, which run the whole suite: nothing names the file to run, and the
+other files that cover the id must not stand for it.
+
 **A name runs every test that bears it** (2026-12-10). A census says what a mutant's run
 left out, not what it ran besides. Mix applies a `:tests` selection's names as one filter
 over every file of the run, and an included name beats an excluded tag. So the commonest

@@ -271,6 +271,33 @@ defmodule Mutare.CoverageRunnerTest do
       assert result.selection == :tests
     end
 
+    test "a case compiled without its source still runs for the mutants it covers" do
+      # `@compile :deterministic` leaves the module no compile source. Dropped from the
+      # attribution, its test would leave the mutant to `CalcTest`, which cannot kill it.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:deterministic_case, %{
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+            test "covers", do: assert(is_integer(Calc.add(1, 2)))
+          end
+          defmodule DeterministicTest do
+            use ExUnit.Case
+            @compile :deterministic
+            test "checks", do: assert(Calc.add(1, 2) == 3)
+          end
+          """
+        })
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+      assert [%Result{status: :killed, selection: :tests}] = run.results
+      assert {:ok, coverage} = Coverage.read_dump(Path.join(sandbox, Recorder.dump_file()))
+      assert [tests] = Map.values(coverage.test_names["test/calc_test.exs"])
+      assert {"Elixir.DeterministicTest", "test checks"} in tests
+      assert {"Elixir.CalcTest", "test covers"} in tests
+    end
+
     test "the covering tests' names reach the run whatever they contain" do
       # Names travel in a file, not on the command line (`Command.TestNames`), so a colon,
       # quotes, a flag-like word or a newline in one is nothing to escape; and the filters

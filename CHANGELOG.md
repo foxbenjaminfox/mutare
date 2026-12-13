@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A test module compiled without source information (`@compile :deterministic`, or a
+  build under `ERL_COMPILER_OPTIONS=deterministic`) no longer loses its coverage. Its tests
+  were left out of the selection of every mutant they cover, so a mutant another test file
+  also covered could survive though one of them kills it.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the

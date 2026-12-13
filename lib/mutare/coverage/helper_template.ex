@@ -404,7 +404,7 @@ defmodule Mutare.Coverage.HelperTemplate do
          {:ok, attributed} <- table_entries(@attr_table),
          {:ok, tests} <- table_entries(@test_table) do
       aggregate = group(for {id} <- aggregate, do: id)
-      unlabeled = group(for {id} <- unlabeled, do: id)
+      unlabeled = for {id} <- unlabeled, do: id
       wholefile = group(for {id} <- wholefile, do: id)
 
       # Every hit of a test also enters the module table, so these are all the modules the
@@ -412,15 +412,12 @@ defmodule Mutare.Coverage.HelperTemplate do
       sources =
         Map.new(for({{mod, _id}} <- attributed, uniq: true, do: mod), &{&1, source_file(&1)})
 
-      by_file =
+      # A module with no file to run makes each id it covered as uncertain as an unlabeled
+      # hit: left out, the other files that cover the id would decide it alone.
+      {unplaced, by_file} =
         attributed
-        |> Enum.reduce(%{}, fn {{mod, id}}, acc ->
-          case sources[mod] do
-            nil -> acc
-            file -> Map.update(acc, file, [id], &[id | &1])
-          end
-        end)
-        |> Map.new(fn {file, ids} -> {file, group(ids)} end)
+        |> Enum.group_by(fn {{mod, _id}} -> sources[mod] end, fn {{_mod, id}} -> id end)
+        |> Map.pop(nil, [])
 
       # Per-test-case attribution: namespace → local id → the runnable test names that covered it.
       # Names are strings (the `{:test, name}` filter's value); `:tests` unions them with the
@@ -439,8 +436,8 @@ defmodule Mutare.Coverage.HelperTemplate do
 
       %{
         aggregate: aggregate,
-        by_file: by_file,
-        unlabeled: unlabeled,
+        by_file: Map.new(by_file, fn {file, ids} -> {file, group(ids)} end),
+        unlabeled: group(unplaced ++ unlabeled),
         by_test: by_test,
         wholefile: wholefile,
         test_names: test_names,
@@ -1023,15 +1020,27 @@ defmodule Mutare.Coverage.HelperTemplate do
   # module's need not be: an app-build seed (`Mutare.Sandbox.Seed`) transplants beams compiled in
   # the original checkout, and those record *its* absolute path, which `Path.relative_to/2` cannot
   # shorten (NOTES "Self-hosting: a seeded beam records the original checkout's path"). Hence no
-  # fallback here — nothing but a label reaches this.
+  # fallback to another module's source here — nothing but a label reaches this.
+  #
+  # A module compiled `:deterministic` (`@compile`, or `ERL_COMPILER_OPTIONS` for a whole
+  # build) records no source. An ExUnit case still knows the file it was defined in.
   defp source_file(mod) do
     with {:module, _} <- Code.ensure_loaded(mod),
          info when is_list(info) <- mod.module_info(:compile),
-         source when not is_nil(source) <- Keyword.get(info, :source) do
+         source when not is_nil(source) <- Keyword.get(info, :source) || case_file(mod) do
       # Normalise against the absolute root (the umbrella/sandbox root the probe set), so an
       # umbrella app's cwd doesn't strip the `apps/<app>/` prefix. Unset (single app) ⇒ cwd, i.e.
       # the old `relative_to_cwd`.
       relative(source)
+    else
+      _ -> nil
+    end
+  end
+
+  defp case_file(mod) do
+    with true <- function_exported?(mod, :__ex_unit__, 0),
+         %{file: file} when is_binary(file) <- mod.__ex_unit__() do
+      file
     else
       _ -> nil
     end
