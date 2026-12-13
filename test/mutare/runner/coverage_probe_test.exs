@@ -279,6 +279,22 @@ defmodule Mutare.Runner.CoverageProbeTest do
       assert {:selective, %{3 => :suite}} = CoverageProbe.select(:coverage, schema([3]), cov)
     end
 
+    test ":full keeps known covering files for app narrowing" do
+      cov =
+        coverage(
+          aggregate: [3],
+          by_file: %{"test/a_test.exs" => [3]},
+          by_test: %{3 => ["test alpha"]},
+          unlabeled: [3]
+        )
+
+      selection = CoverageProbe.select(:full, schema([3]), cov)
+      assert {:selective, %{3 => {:suite, ["test/a_test.exs"]}}} = selection
+      assert CoverageProbe.broad_runs?(selection)
+      assert CoverageProbe.broad_ids(selection) == MapSet.new([3])
+      assert CoverageProbe.summarize(selection).suite == 1
+    end
+
     test "a covered id with no per-test names falls back to whole covering files" do
       cov = coverage(aggregate: [4], by_file: %{"test/a_test.exs" => [4]}, by_test: %{})
 
@@ -342,7 +358,9 @@ defmodule Mutare.Runner.CoverageProbeTest do
       assert {:selective, %{3 => {:staged, {:files, ["test/a_test.exs"]}, :suite}}} =
                CoverageProbe.select(:coverage, schema([3]), cov)
 
-      assert {:selective, %{3 => :suite}} = CoverageProbe.select(:full, schema([3]), cov)
+      # `:full` stages nothing, and keeps the covering files for app narrowing.
+      assert {:selective, %{3 => {:suite, ["test/a_test.exs"]}}} =
+               CoverageProbe.select(:full, schema([3]), cov)
     end
 
     test ":coverage runs whole covering files, ignoring by_test" do
@@ -383,12 +401,22 @@ defmodule Mutare.Runner.CoverageProbeTest do
                {{:selective,
                  %{
                    1 => {:files, ["apps/core/test/a_test.exs"]},
-                   2 => :suite,
-                   3 => :suite,
+                   2 => {:suite, ["apps/core/test/a_test.exs", "shared/b_test.exs"]},
+                   3 => {:suite, ["shared/b_test.exs"]},
                    4 => {:tests, ["apps/core/test/a_test.exs"], ["test a"]},
                    5 => :suite,
                    6 => :no_coverage
                  }}, 2}
+    end
+
+    test "a staged run loses a first stage Mix cannot run by path, and widens nothing" do
+      routable? = &String.starts_with?(&1, "apps/")
+      routed = {:staged, {:files, ["apps/core/test/a_test.exs"]}, :suite}
+      unrouted = {:staged, {:files, ["shared/b_test.exs"]}, :suite}
+
+      # The files stay with the whole-suite run: an app's scope must still hold them.
+      assert CoverageProbe.route({:selective, %{1 => routed, 2 => unrouted}}, routable?) ==
+               {{:selective, %{1 => routed, 2 => {:suite, ["shared/b_test.exs"]}}}, 0}
     end
 
     test "run-all passes through" do

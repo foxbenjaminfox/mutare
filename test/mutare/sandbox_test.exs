@@ -276,6 +276,7 @@ defmodule Mutare.SandboxTest do
       })
 
     layout = %TestLayout{
+      test_alias: %Mutare.Project.TestAlias{},
       paths: %{"apps/core" => ["apps/core/spec"], "apps/web" => ["apps/web/test"]}
     }
 
@@ -291,6 +292,63 @@ defmodule Mutare.SandboxTest do
     assert File.read!(Path.join(sandbox, "apps/web/test/test_helper.exs")) =~ "coverage dump"
     # core's `test/` is not a test path of it, so its helper is copied as written.
     assert File.read!(Path.join(sandbox, "apps/core/test/test_helper.exs")) == "ExUnit.start()\n"
+  end
+
+  describe "the project's `test` alias" do
+    test "is replaced in each project file that holds one, and reported as it was read",
+         context do
+      File.write!(Path.join(context.project, "mix.exs"), """
+      defmodule AliasFixture.MixProject do
+        use Mix.Project
+        def project, do: [app: :alias_fixture, version: "0.1.0", aliases: [test: ["a", "test"]]]
+      end
+      """)
+
+      test_alias = %Mutare.Project.TestAlias{projects: %{"." => {["a"], "test"}}}
+      layout = %TestLayout{paths: %{"." => ["test"]}, test_alias: test_alias}
+      sandbox = Path.join(context.base, "alias_sandbox_#{uniq()}")
+
+      assert {^sandbox, %{test_alias: ^test_alias}} =
+               Sandbox.prepare(context.project, context.schema, layout, sandbox: sandbox)
+
+      assert File.read!(Path.join(sandbox, "mix.exs")) =~
+               ~s|Module.put_attribute(__MODULE__, :mutare_sandbox_test_alias, ["test"])|
+    end
+
+    test "stays in every project file when one of them cannot be rewritten" do
+      # core's mix.exs defines no module of its own, so nothing there can be hooked. web's
+      # could be, but its setup would then run nowhere while core's alias still ran its own.
+      %{umbrella: umbrella, sandbox: sandbox} =
+        Umbrella.build(:alias_all_or_nothing, %{core: %{files: %{}}, web: %{files: %{}}})
+
+      File.write!(
+        Path.join(umbrella, "apps/core/mix.exs"),
+        ~s|Code.require_file("project.exs", __DIR__)\n|
+      )
+
+      project = Project.resolve(umbrella)
+
+      test_alias = %Mutare.Project.TestAlias{
+        projects: %{"apps/core" => {[], "test"}, "apps/web" => {["a"], "test"}}
+      }
+
+      layout = %{Umbrella.layout(umbrella, project) | test_alias: test_alias}
+
+      assert {^sandbox, %{test_alias: {:opaque, {:unwrapped, "apps/core/mix.exs", reason}}}} =
+               Sandbox.prepare(umbrella, %Schema{}, layout, sandbox: sandbox, project: project)
+
+      assert reason == "it defines no module of its own to hook"
+      refute File.read!(Path.join(sandbox, "apps/web/mix.exs")) =~ "Module.put_attribute"
+
+      # A file with no alias to replace may decline without costing the others theirs.
+      web_only = %Mutare.Project.TestAlias{projects: %{"apps/web" => {["a"], "test"}}}
+      layout = %{layout | test_alias: web_only}
+
+      assert {^sandbox, %{test_alias: ^web_only}} =
+               Sandbox.prepare(umbrella, %Schema{}, layout, sandbox: sandbox, project: project)
+
+      assert File.read!(Path.join(sandbox, "apps/web/mix.exs")) =~ "Module.put_attribute"
+    end
   end
 
   test "calls a coverage-attribution extension after the user's helper, only when one is enabled",

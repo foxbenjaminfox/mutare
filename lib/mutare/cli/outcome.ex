@@ -400,6 +400,13 @@ defmodule Mutare.CLI.Outcome do
     DependencyDiagnostic.format(detail, root, kept_sandbox)
   end
 
+  def format_error(:test_setup_failed, detail, _root, _kept_sandbox) do
+    "a setup task of the project's `test` alias failed. Mutare runs the tasks the alias " <>
+      "lists before `test` once, before the baseline, in place of every `mix test` " <>
+      "running them. If the alias does more than this run shows, state it in " <>
+      ".mutare.exs: " <> Mutare.Project.TestAlias.override_example() <> "\n\n" <> detail
+  end
+
   def format_error(:baseline_failed, detail, _root, kept_sandbox) do
     "baseline suite is not green; mutation testing needs a passing suite." <>
       kept_sandbox_suspect(kept_sandbox, "If `mix test` is green in the project itself") <>

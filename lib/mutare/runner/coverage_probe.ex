@@ -24,11 +24,9 @@ defmodule Mutare.Runner.CoverageProbe do
       (`Mutare.Sandbox.Command.TestNames`). Finer than `:coverage`: where `:coverage` runs a whole
       covering file, `:tests` runs just the tests in it that touched the line. It
       falls back to `:coverage`'s whole-file selection for any id whose coverage
-      can't be pinned to runnable tests — an id in the `wholefile` set (covered
-      through a `setup_all`/`on_exit`, which map to a module-scoped context, not a
-      single test), or one covered via an unlabeled process (whole suite). So the
-      narrowing is applied *only* where every covering attribution is a concrete,
-      runnable test.
+      can't be pinned to runnable tests (`setup_all`/`on_exit`) or whose covering
+      names could change which tagged tests run. The dump marks both in `wholefile`.
+      Coverage from an unlabeled process still requires the whole suite.
     * `:coverage` — per mutant, run only the test *files* that covered its line (a
       `setup_all` attributes to its own module's file via the `__ex_unit__/2`
       stacktrace frame; a `Task` via its caller chain; a test-registered `on_exit`
@@ -61,6 +59,11 @@ defmodule Mutare.Runner.CoverageProbe do
   line cannot observe the mutation, so nothing is lost); `:coverage` is the opt-out
   (`--per-file`) and `:full` the fully conservative escape hatch.
 
+  The probe runs only where a sandbox `mix test` is the `test` task and nothing else:
+  the project has no `test` alias, or one the sandbox replaced
+  (`Mutare.Project.TestAlias`). Where the alias stays, `Mutare.Runner` takes no probe and
+  every mutant runs the baseline's invocation (`{:run_all, %{cause: :test_alias}}`).
+
   Every name emitted is a test that actually ran in one of the included files during the
   probe. Should none of them match when the mutant runs (a name that varies between runs),
   no test runs, and the run reaches no verdict (`:no_test_ran`) rather than a survival. The
@@ -80,6 +83,10 @@ defmodule Mutare.Runner.CoverageProbe do
   and keeps them only where they add up to ExUnit's count of excluded tests. A run says
   when that happened (`unknown_exclusions/1`, a `--verbose` line), since nothing else
   tells whole files run for this reason from whole files run by design.
+
+  A name alone cannot unskip a test either. When a suite explicitly includes `:skip`, the
+  probe keeps whole files for what its tests cover (`Mutare.Coverage`'s `wholefile`), so
+  that Mix does not replace that inclusion with the names.
 
   Coverage is advisory, never authoritative. Anything uncertain — a non-zero
   probe exit, an unreadable dump, missing capture tables, or tests that ran before
@@ -127,6 +134,8 @@ defmodule Mutare.Runner.CoverageProbe do
   @typedoc """
   What the probe decided for one mutant: a whole suite, whole files, particular
   tests, or no coverage; and, once `scoped/4` has narrowed it, an umbrella app's suite.
+  Until then a suite decision retains any known covering files, which the app's scope
+  must hold.
   """
   @type outcome :: TestSelection.covered() | :no_coverage
 
@@ -135,14 +144,17 @@ defmodule Mutare.Runner.CoverageProbe do
   (`:probe_failed`, with its exit status), it overran its wall-clock cap
   (`:probe_timed_out`, with the cap in ms), it exited green but its dump was
   unreadable (`:dump_unreadable`, with `Mutare.Coverage.read_dump/2`'s error), or the
-  dump names test files that ran before recording began (`:unrecorded_tests`). Data,
-  not text: `Mutare.Report.Live.Lines` renders it, and the API caller reads it.
+  dump names test files that ran before recording began (`:unrecorded_tests`). One
+  cause is not the probe's: `:test_alias`, set by `Mutare.Runner` where the project keeps
+  a `test` alias Mutare could not take apart, and no probe ran. Data, not text:
+  `Mutare.Report.Live.Lines` renders it, and the API caller reads it.
   """
   @type degrade ::
           %{cause: :probe_failed, exit_status: non_neg_integer()}
           | %{cause: :probe_timed_out, cap_ms: pos_integer()}
           | %{cause: :dump_unreadable, error: term()}
           | %{cause: :unrecorded_tests, files: nonempty_list(String.t())}
+          | %{cause: :test_alias, reason: Mutare.Project.TestAlias.reason()}
 
   @typedoc """
   What the probe decided for the whole run:
@@ -174,7 +186,7 @@ defmodule Mutare.Runner.CoverageProbe do
   dump to read it from: `files`, each test file it ran with the directories of the apps
   that ran it, `suites`, each app's directory with the test directories its suite
   used, and `unnarrowable`, the apps whose suite a narrowed run could not reproduce, each
-  with why (`Mutare.Coverage`'s `test_files`, `suites` and `unnarrowable`).
+  with why (see `Mutare.Coverage`).
   """
   @type tests_ran ::
           %{
@@ -264,7 +276,6 @@ defmodule Mutare.Runner.CoverageProbe do
   def run_green(sandbox, %Schema{} = schema, opts \\ []) do
     root = root(sandbox)
     dump = Path.join(root, Recorder.dump_file())
-    File.rm(dump)
 
     {micros, {_output, status}} = :timer.tc(fn -> run_probe(sandbox, root, dump, opts) end)
 
@@ -426,7 +437,7 @@ defmodule Mutare.Runner.CoverageProbe do
 
   @doc """
   Widen to the whole suite each file-level outcome naming a test file `routable?` rejects:
-  one `mix test` cannot run by its path (`Mutare.Project.test_file_routable?/3`). Returns
+  one `mix test` cannot run by its path (`Mutare.Project.test_file_routable?/4`). Returns
   the selection and how many outcomes it widened, which the live display explains apart
   from the whole-suite runs coverage itself asked for. Run-all passes through. Pure.
   """
@@ -444,13 +455,13 @@ defmodule Mutare.Runner.CoverageProbe do
   defp widened?(outcome, routed), do: routed != outcome
 
   defp route_outcome({:files, files} = outcome, routable?),
-    do: if(Enum.all?(files, routable?), do: outcome, else: :suite)
+    do: if(Enum.all?(files, routable?), do: outcome, else: TestSelection.suite(files))
 
   defp route_outcome({:tests, files, _names} = outcome, routable?),
-    do: if(Enum.all?(files, routable?), do: outcome, else: :suite)
+    do: if(Enum.all?(files, routable?), do: outcome, else: TestSelection.suite(files))
 
-  defp route_outcome({:staged, {:files, files}, broad} = outcome, routable?),
-    do: if(Enum.all?(files, routable?), do: outcome, else: broad)
+  defp route_outcome({:staged, {:files, files}, :suite} = outcome, routable?),
+    do: if(Enum.all?(files, routable?), do: outcome, else: TestSelection.suite(files))
 
   defp route_outcome(outcome, _routable?), do: outcome
 
@@ -461,7 +472,6 @@ defmodule Mutare.Runner.CoverageProbe do
   # dump first: `ExUnit.after_suite/1` writes it even for a failing suite, so a
   # failed attempt can leave a partial dump the next read must not trust.
   defp attempt_probe(sandbox, root, dump, opts, attempts_left) do
-    File.rm(dump)
     {output, status} = run_probe(sandbox, root, dump, opts)
 
     cond do
@@ -515,6 +525,7 @@ defmodule Mutare.Runner.CoverageProbe do
   # (`attempt_probe/5` owns that policy). The `:coverage` run option carries the
   # dump path and the path-normalisation root (`Invocation.environment/2`).
   defp run_probe(sandbox, root, dump, opts) do
+    File.rm(dump)
     Invocation.mix(sandbox, ["test"], Selector.baseline(), [{:coverage, {dump, root}} | opts])
   end
 
@@ -546,18 +557,25 @@ defmodule Mutare.Runner.CoverageProbe do
   @spec select(:tests | :coverage | :full, Schema.t(), Coverage.t()) ::
           {:selective, %{pos_integer() => outcome()}}
   def select(mode, %Schema{} = schema, coverage) do
-    outcomes = Map.new(schema.sites, fn %{id: id} -> {id, outcome(mode, id, coverage)} end)
+    # Even a broad run needs its known covering files. Index the hits once
+    # instead of scanning every file for every mutant, including in :full.
+    by_id =
+      for {file, ids} <- coverage.by_file, id <- ids, reduce: %{} do
+        acc -> Map.update(acc, id, [file], &[file | &1])
+      end
+
+    outcomes =
+      Map.new(schema.sites, fn %{id: id} ->
+        {id, outcome(mode, id, Map.get(by_id, id, []), coverage)}
+      end)
 
     {:selective, outcomes}
   end
 
-  # `:full` — covered (ran at all) → whole suite; otherwise `:no_coverage`.
-  defp outcome(:full, id, %{aggregate: aggregate}) do
-    if MapSet.member?(aggregate, id), do: :suite, else: :no_coverage
-  end
-
-  # `:coverage`, per id:
+  # Per id:
   #   * never ran (not in the aggregate) → `:no_coverage`;
+  #   * no file attributes it, or `:full` → the whole suite, with whatever files are known
+  #     to cover it: a lower bound on what any app selection must run;
   #   * ran in an unlabeled process (a bare spawn / a `setup`-registered `on_exit`
   #     closure / a `setup_all` whose work ran off-stack in a `Task`) → whole
   #     suite. This dominates attribution on purpose: an id can be attributed to
@@ -570,40 +588,29 @@ defmodule Mutare.Runner.CoverageProbe do
   #     its own module's file via the `__ex_unit__/2` stacktrace recovery, and a
   #     test-registered `on_exit` via its closure frame, so neither is forced to
   #     whole-suite — see `Mutare.Coverage.Recorder`).
-  defp outcome(
-         :coverage,
-         id,
-         %{aggregate: aggregate, unlabeled: unlabeled, by_file: by_file}
-       ) do
+  #
+  # `:tests` refines that last decision: it narrows a whole-file selection to the individual
+  # covering tests when — and only when — every attribution of the id is a concrete,
+  # runnable test (the id is not in `wholefile`). A staged kill must also be a kill under
+  # the broad stage's filters. Including a name can re-include an excluded test of the same
+  # name in another module, so stages keep the whole covering files and the suite's own
+  # filters.
+  defp outcome(mode, id, files, coverage) do
     cond do
-      not MapSet.member?(aggregate, id) ->
+      not MapSet.member?(coverage.aggregate, id) ->
         :no_coverage
 
-      MapSet.member?(unlabeled, id) ->
-        case file_selection(covering_files(by_file, id)) do
-          :suite -> :suite
-          {:files, _} = first -> TestSelection.staged(first)
-        end
+      files == [] or mode == :full ->
+        TestSelection.suite(files)
+
+      MapSet.member?(coverage.unlabeled, id) ->
+        TestSelection.staged(TestSelection.files(files))
+
+      mode == :tests and not MapSet.member?(coverage.wholefile, id) ->
+        named_selection(files, id, coverage)
 
       true ->
-        by_file |> covering_files(id) |> file_selection()
-    end
-  end
-
-  # `:tests` refines the `:coverage` decision: it narrows a whole-file selection to the
-  # individual covering tests when — and only when — every attribution of the id is a concrete,
-  # runnable test. A staged kill must also be a kill under the broad stage's filters.
-  # Including a name can re-include an excluded test of the same name in another module,
-  # so stages keep the whole covering files and the suite's own filters.
-  defp outcome(:tests, id, coverage) do
-    case outcome(:coverage, id, coverage) do
-      {:files, files} = base ->
-        if MapSet.member?(coverage.wholefile, id),
-          do: base,
-          else: named_selection(files, id, coverage)
-
-      other ->
-        other
+        TestSelection.files(files)
     end
   end
 
@@ -631,12 +638,5 @@ defmodule Mutare.Runner.CoverageProbe do
       %{^file => %MapSet{} = out} -> MapSet.disjoint?(out, names)
       _unknown -> false
     end
-  end
-
-  defp file_selection([]), do: :suite
-  defp file_selection([_ | _] = files), do: TestSelection.files(files)
-
-  defp covering_files(by_file, id) do
-    for {file, ids} <- by_file, MapSet.member?(ids, id), do: file
   end
 end

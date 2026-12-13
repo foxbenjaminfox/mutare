@@ -8,7 +8,7 @@ defmodule Mutare.Project.TestLayoutTest do
   describe "read/2 without asking Mix" do
     test "a single app's tests are where the option's list says" do
       assert TestLayout.read(Project.resolve("some/app"), ["spec", "it"]) ==
-               %TestLayout{paths: %{"." => ["spec", "it"]}}
+               %TestLayout{test_alias: {:opaque, :unread}, paths: %{"." => ["spec", "it"]}}
     end
 
     test "an umbrella refuses a list, and says how to name the paths per app" do
@@ -43,6 +43,7 @@ defmodule Mutare.Project.TestLayoutTest do
 
       assert TestLayout.read(umbrella, %{web: ["./spec", "spec", "../../integration"]}) ==
                %TestLayout{
+                 test_alias: {:opaque, :unread},
                  paths: %{
                    "apps/core" => ["apps/core/test"],
                    "apps/web" => ["apps/web/spec", "integration"],
@@ -86,7 +87,10 @@ defmodule Mutare.Project.TestLayoutTest do
       umbrella = Project.resolve(root)
 
       assert TestLayout.read(umbrella, %{web_ui: ["spec"]}) ==
-               %TestLayout{paths: %{"apps/web_ui" => ["apps/web_ui/spec"]}}
+               %TestLayout{
+                 test_alias: {:opaque, :unread},
+                 paths: %{"apps/web_ui" => ["apps/web_ui/spec"]}
+               }
 
       error =
         assert_raise Mutare.Project.TestPathsError, fn ->
@@ -98,8 +102,29 @@ defmodule Mutare.Project.TestLayoutTest do
     end
   end
 
+  test "state_alias/3 puts the alias .mutare.exs states in place of what was read" do
+    umbrella = %Project{
+      umbrella?: true,
+      copy_root: "u",
+      apps: for(app <- [:core, :web], do: %{app: app, dir: "apps/#{app}"})
+    }
+
+    read = %TestLayout{paths: %{}, test_alias: {:opaque, :unread}}
+    assert TestLayout.state_alias(read, umbrella, nil) == read
+
+    assert TestLayout.state_alias(read, umbrella, ["ecto.create", "test --no-start"]).test_alias ==
+             %Mutare.Project.TestAlias{
+               projects: %{
+                 "." => {["ecto.create"], "test --no-start"},
+                 "apps/core" => {[], "test"},
+                 "apps/web" => {[], "test"}
+               }
+             }
+  end
+
   test "dirs/1 lists every app's test directories once, in app order" do
     layout = %TestLayout{
+      test_alias: %Mutare.Project.TestAlias{},
       paths: %{
         "apps/web" => ["apps/web/test", "integration"],
         "apps/core" => ["apps/core/spec", "integration"],
@@ -113,6 +138,7 @@ defmodule Mutare.Project.TestLayoutTest do
   describe "misplaced/2 — files the probe ran somewhere other than the layout places them" do
     test "a file outside every test directory" do
       layout = %TestLayout{
+        test_alias: %Mutare.Project.TestAlias{},
         paths: %{"apps/core" => ["apps/core/spec"], "apps/web" => ["."]}
       }
 
@@ -125,7 +151,7 @@ defmodule Mutare.Project.TestLayoutTest do
 
       assert TestLayout.misplaced(layout, ran_by) == [{"/checkout/spec/a.exs", ["apps/core"], []}]
 
-      narrow = %TestLayout{paths: %{"." => ["spec"]}}
+      narrow = %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: %{"." => ["spec"]}}
 
       assert TestLayout.misplaced(narrow, %{
                "spec/a_test.exs" => ["."],
@@ -137,6 +163,7 @@ defmodule Mutare.Project.TestLayoutTest do
     test "a file in one app's directory that another app's suite ran, alone or as well" do
       # beta's test_paths, read without its config, missed the ../alpha/spec Mix gave it.
       layout = %TestLayout{
+        test_alias: %Mutare.Project.TestAlias{},
         paths: %{"apps/alpha" => ["apps/alpha/spec"], "apps/beta" => ["apps/beta/test"]}
       }
 
@@ -152,7 +179,7 @@ defmodule Mutare.Project.TestLayoutTest do
     end
 
     test "a file no recorded suite ran, even inside the layout" do
-      layout = %TestLayout{paths: %{"." => ["test"]}}
+      layout = %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: %{"." => ["test"]}}
 
       assert TestLayout.misplaced(layout, %{"test/a_test.exs" => []}) == [
                {"test/a_test.exs", [], ["."]}
@@ -162,6 +189,7 @@ defmodule Mutare.Project.TestLayoutTest do
     test "a file two apps' directories hold is where the layout says, run by either" do
       # Mix requires a file once per VM: the first app to reach it runs it.
       layout = %TestLayout{
+        test_alias: %Mutare.Project.TestAlias{},
         paths: %{"apps/a" => ["shared"], "apps/b" => ["shared"]}
       }
 
@@ -172,6 +200,7 @@ defmodule Mutare.Project.TestLayoutTest do
 
   describe "unconfirmed_suites/2 — apps whose suites used other directories than the layout" do
     @layout %TestLayout{
+      test_alias: %Mutare.Project.TestAlias{},
       paths: %{
         "apps/a" => ["apps/a/test", "apps/a/spec"],
         "apps/b" => ["apps/b/test"],

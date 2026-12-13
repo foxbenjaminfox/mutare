@@ -251,7 +251,7 @@ defmodule Mutare.ProjectTest do
     # Each app's tests in its `test/`, but where `paths` says otherwise.
     defp layout(paths \\ %{}) do
       default = Map.new(@apps, &{&1.dir, [Path.join(&1.dir, "test")]})
-      %TestLayout{paths: Map.merge(default, paths)}
+      %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: Map.merge(default, paths)}
     end
 
     test "scopes a mutant to its owning app plus its dependents" do
@@ -388,7 +388,7 @@ defmodule Mutare.ProjectTest do
     end
 
     test "a single (non-umbrella) project has no scopes" do
-      single = %TestLayout{paths: %{"." => ["test"]}}
+      single = %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: %{"." => ["test"]}}
 
       assert Project.app_test_scopes(
                %Project{umbrella?: false},
@@ -457,6 +457,21 @@ defmodule Mutare.ProjectTest do
         file = Path.join("apps/core", relative)
         assert routable?(%{file => ["apps/core"]}, file) == expected
       end
+    end
+
+    test "inherited filters keep a file from the app that ran it, and no other app's" do
+      file = "apps/core/test/c_test.exs"
+      ran_by = %{file => ["apps/core"]}
+
+      refute Project.test_file_routable?(@umbrella, ran_by, file, %{
+               "apps/core" => :inherited_filters
+             })
+
+      assert Project.test_file_routable?(@umbrella, ran_by, file, %{
+               "apps/web" => :inherited_filters
+             })
+
+      assert Project.test_file_routable?(@umbrella, ran_by, file, %{"apps/core" => :respelled})
     end
 
     test "only a colon component Mix parses as a line filter makes a path unroutable" do

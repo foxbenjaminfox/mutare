@@ -4,7 +4,8 @@ defmodule Mutare.Coverage do
 
   The metamutant self-records coverage **synchronously, in the test process**, as
   the suite runs (`Mutare.Coverage.Recorder` generates the recording code); at suite end
-  an `ExUnit.after_suite/1` hook dumps it to a file. This module reads that dump.
+  an `ExUnit.after_suite/1` hook dumps it to a file. Umbrella suites in one VM
+  share tables, and each dump contains all earlier hits.
 
   The dump is three things, all keyed by **mutant id** (no metamutant↔original line
   mapping — the original line is only for the report):
@@ -39,11 +40,10 @@ defmodule Mutare.Coverage do
     * `:by_test` — `%{mutant id => MapSet(runnable test names)}`: the individual
       ExUnit tests (`test `/`doctest `/`property ` names) that covered each id, so a
       mutant can run those tests of a file by name instead of the whole file.
-    * `:wholefile` — the set of ids with a labeled but **non-narrowable**
-      attribution (a `setup_all` or an `on_exit`, which cover through a module-scoped
-      context, not a single runnable test). `:tests` must run the whole file for such
-      an id — narrowing to named tests would drop the covering context and
-      manufacture a false survivor.
+    * `:wholefile` — the set of ids whose covering files must keep their original
+      filters. A `setup_all` or `on_exit` can cover an id outside a single runnable
+      test. Selecting by name can also drop a skipped test that the helper explicitly
+      included.
     * `:test_names` — `%{test_file => %{mutant id => MapSet({module, name})}}`:
       `:by_test` kept apart by the file each test is in, each test with its module. A name
       two modules share is listed under each, against the ids its own test of that name
@@ -81,13 +81,17 @@ defmodule Mutare.Coverage do
   outside the root), to the root-relative directory of the app whose suite loaded it
   (`"."` for a single app; none when the probe could not tell). `:suites` maps the
   directory of each app whose helper Mutare wrapped, or whose suite ran after one, to
-  the test directories Mix gave that suite, and `:unnarrowable` maps those of them whose
-  suites a narrowed run, handed each directory relative to its app, could not reproduce
-  to the reason (`t:unnarrowable/0`). The runner routes
-  a selected file to the app that ran it, and narrows whole-suite runs only when every file
+  the test directories Mix gave that suite. `:unnarrowable` maps each suite a narrowed
+  run could fail to reproduce to the reason (`t:unnarrowable/0`). The runner routes each
+  selected file to the app that ran it, and narrows whole-suite runs only when every file
   ran where its test directories say and every app's suite used the directories Mutare
   read. An unnarrowable app then keeps the whole suite for itself and for each app it
   depends on (`Mutare.Project.app_test_scopes/5`).
+
+  What these keys can take for granted is that the suite ran as the `test` task runs it
+  and no other way: a sandbox `mix test` runs no alias the project wrote
+  (`Mutare.Project.TestAlias`), and a project whose alias Mutare cannot replace gets no
+  probe.
 
   Schema dumps record `{file_namespace, local_id}` identities; standalone
   transforms record integers. On disk, each id collection groups local ids under
@@ -119,8 +123,8 @@ defmodule Mutare.Coverage do
     * `unlabeled` — the whole-suite hit set.
     * `by_test` — per-test-*case* attribution: `id => runnable test names` that
       covered it (`:tests` narrowing).
-    * `wholefile` — ids with a labeled but non-narrowable attribution
-      (`setup_all`/`on_exit`), which `:tests` must not narrow to named tests.
+    * `wholefile` — ids `:tests` must keep at file granularity due to a
+      `setup_all`/`on_exit`, or a suite that included `:skip`.
     * `test_names` — per test file, the covering tests in `by_test`, each by module and name.
     * `loaded_files` — the test files the run loaded.
     * `test_modules` — per test file, its test modules that covered something: at least
@@ -158,24 +162,17 @@ defmodule Mutare.Coverage do
           MapSet.t(String.t()) | {:miscounted, non_neg_integer(), non_neg_integer() | nil}
 
   @typedoc """
-  Why a run that hands an umbrella app its test directories, each relative to the app,
-  could not reproduce the suite the probe saw:
+  Why a narrowed umbrella run could not reproduce the suite the probe saw.
 
-    * `:function_load_filter` — the app's `test_load_filters:` holds a function. Which
-      files Mix loads is then the function's to say, and the probe does not call it a
-      second time: Mix called it in its own process, and another call need not answer
-      alike. Written as a regex or a file name, the filter can be read.
-    * `:respelled` — the app spells its test paths so that the narrowed spelling would
-      change what Mix loads (`test_load_filters:` match each file as its path spells it)
-      or how `--partitions` deals the files out (in sorted order). Paths spelled relative
-      to the app are always safe.
-    * `:partial` — the suite left out a file its test directories hold, which a narrowed
-      run, handed the whole directory, would load: a `test` alias that names a narrower
-      path does that, and so does `--partitions`.
+    * `:inherited_filters` — a narrowed run may skip an earlier umbrella app's
+      helper that set or cleared ExUnit filters. This prevents file selection too.
+    * `:respelled` — the app sets `test_load_filters:` and spells a test path otherwise
+      than relative to the app, so the narrowed spelling could change what Mix loads
+      (the filters are asked about paths as spelled).
   """
-  @type unnarrowable :: :function_load_filter | :respelled | :partial
+  @type unnarrowable :: :inherited_filters | :respelled
 
-  @unnarrowable [:function_load_filter, :respelled, :partial]
+  @unnarrowable [:inherited_filters, :respelled]
 
   @enforce_keys [
     :aggregate,
@@ -341,8 +338,8 @@ defmodule Mutare.Coverage do
   defp runtime_id(nil, id), do: id
   defp runtime_id(namespace, id), do: {namespace, id}
 
-  # The decoded payload must be a map carrying all twelve required keys with the field types the
-  # rest of the module assumes (the helper always writes them — `Mutare.Coverage.HelperTemplate`). A
+  # The decoded payload must be a map carrying all required keys with the field types the rest
+  # of the module assumes (the helper always writes them all — `Mutare.Coverage.HelperTemplate`). A
   # valid-but-wrong-shaped term (e.g. an atom, or a map missing a key) routes to `:bad_shape` →
   # the caller's run-all fallback, never a false `:no_coverage` and never an unhandled
   # `{:ok, term}` crashing the `with`.

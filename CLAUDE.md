@@ -176,7 +176,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   `Command.Exit`, which the watcher ASTs in `Command.Invocation` also read. `Invocation.environment/2`
   is the one env builder every sandbox `mix` goes through (named run options, no raw env passthrough),
   and `reserved_env_names/0` is *derived* from it.
-- **`Mutare.Runner`** (+ `Compile`, `Baseline`, `CoverageProbe`, `Stream`, `MutantRun`,
+- **`Mutare.Runner`** (+ `Compile`, `Setup`, `Baseline`, `CoverageProbe`, `Stream`, `MutantRun`,
   `StageCheck`, `OutcomePolicy`, `Partitions`, `PartitionCheck`, `RunCtx`) — the orchestrator, now thin: it sequences the phases and owns sandbox
   lifecycle + the run-level harness-error abort guard, delegating the heavy concerns to submodules.
   `Compile` is the one compile + poison-recovery loop, whose every round `Compile.Recovery` decides
@@ -187,7 +187,12 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   graph comes from `Project.MixEval` in the configured sandbox when the selection has broad
   umbrella runs. The runner reads `Project.TestLayout` from the original project once there
   are sites and passes the paths to the sandbox, the narrowing and the decoder —
-  NOTES "Test paths are read from Mix"; `Stream` streams `:workers` mutants concurrently with the
+  NOTES "Test paths are read from Mix". The layout also carries the project's `test` alias,
+  which is **read, not run per mutant**: `Project.TestAlias` takes it apart, the sandbox's
+  `project/0` hook (`Sandbox.CompilerOptions`) leaves only its `test` entry, and `Setup` runs
+  the tasks before it once per partition. An alias that cannot be taken apart stays, and then
+  there is no probe and no selection — don't add detection for what such an alias might do,
+  NOTES "The `test` alias is read, not run"; `Stream` streams `:workers` mutants concurrently with the
   early-stop caps (`:max_survivors`/`:time_budget`) and the `:confirm_timeouts` sequential re-run;
   `MutantRun` runs one mutant with the retry policy (`:harness_retries`, the dedicated
   `:boot_failure` budget, the never-retried `:sigkilled` OOM-kill case + `:max_heap_mb` containment,

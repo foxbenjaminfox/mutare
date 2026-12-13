@@ -39,19 +39,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   began, Mutare names the file and runs every mutant against the whole suite.
 
   In an umbrella:
+  - Mutare keeps the whole umbrella for suites that may inherit ExUnit filters
+    from earlier apps. Selecting files or directories could skip the helper that
+    set or cleared those filters.
   - A mutant whose covering tests sit in a test directory outside their app runs the whole
     suite, since `mix test` cannot run them by path from the root. So does one whose
     covering tests the probe saw run under an app other than the one whose directory holds
-    them.
+    them, or whose path repeats the app prefix that Mix strips.
   - Whole-suite runs are narrowed to each app's test directories only once the probe has
     seen every test file run by an app whose directories hold it, and every app's suite
-    use the directories Mutare read. Otherwise they cover the whole umbrella. An app whose
-    suite a narrowed run could not reproduce (it left out a file its directories hold,
-    spells them so that a narrowed run would load other files, or has a function in
-    `test_load_filters:`, which Mutare does not call a second time) keeps the whole suite
-    for its own mutants and for those of the apps it depends on; the rest are narrowed.
-    The run warns once for each such app, with the reason and what would restore the
-    narrowing.
+    use the directories Mutare read. A narrowed run must also include every file
+    the probe saw cover the mutant, even in a sibling that declares no dependency.
+    Otherwise the whole umbrella runs. An app whose suite a narrowed run could not
+    reproduce (it sets `test_load_filters:` and spells a test path otherwise than relative
+    to the app, so a narrowed run would ask the filters about other names) keeps the whole
+    suite for its own mutants and for those of the apps it depends on; the rest are
+    narrowed. The run warns once for each such app, with the reason and what would restore
+    the narrowing.
+- Mutare reads a project's `test` alias instead of running it for every mutant. An alias
+  written as task strings that end in `test` (`["ecto.create --quiet", "ecto.migrate
+  --quiet", "test"]`) is taken apart: the tasks before `test` run once, before the
+  baseline (once per partition under `--partition-db`), and every later `mix test` runs
+  the `test` task with the arguments the alias gave it. An umbrella app's alias is read
+  the same way, and the setup runs as `mix test` ran it: a recursive task in its app, any
+  other at the root and once, the apps in the order Mix reaches them. Any other alias (a
+  function, tasks after `test`, several `test` entries, an argument to `test` that Mutare
+  does not let through, such as `--partitions`, `--formatter` or a path) stays in place:
+  Mutare takes no coverage, runs each mutant against the whole suite through the alias as
+  the baseline ran it, keeps one worker under `MIX_TEST_PARTITION`, and says why and how
+  to get selection back. `test_alias:` in `.mutare.exs` states an alias for Mutare to use
+  in place of the project's, in the same form; a project that names `test_paths:` there
+  states its alias too (`test_alias: ["test"]` when it has none), since Mutare then does
+  not evaluate `mix.exs`. A setup task that fails stops the run (`:test_setup_failed`).
+  **This changes runs of projects with a `test` alias.** Where the alias has setup, a
+  setup task no longer runs before each mutant, so a suite that relied on the alias to
+  reset state between runs resets it in `test_helper.exs` instead. Where Mutare cannot
+  take the alias apart, the run has no coverage to file a mutant under `no_coverage`
+  with: a mutant no test reaches counts as a survivor, and the score falls by as much
+  until the alias is readable or stated. See "The `test` alias" in `mix help mutare`.
 - A call route may name a list of functions, a list of modules, or both, one route per
   module × name pair with the same arity and treatment:
   `{MyApp.Metrics, [:increment, :gauge], :skip}`, `{[Mixpanel, Segment], :track, :skip}`.
@@ -81,12 +106,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `outcome/4` and takes the same map, as does
     `Mutare.Sandbox.Command.Output.suite_compile_error?/3` (was `/1`).
   - `Mutare.Runner.CoverageProbe.run/4` and `run_green/4` return the selection beside what
-    the probe saw of the suite, `{selection, tests_ran}`. A run-all selection has a new
+    the probe saw of the suite, `{selection, tests_ran}`. A suite outcome with
+    known covering files is now `{:suite, files}` until app narrowing resolves it
+    to `:suite` or `{:app, dirs}`. A run-all selection has a new
     cause, `:unrecorded_tests`, and the `{:coverage_done, summary}` phase event carries
     `umbrella?`, a new count, `unroutable`, and `unscoped_ids` for the mutants that an
     `app_scoped?` umbrella could not narrow. The live display marks those `whole suite`.
-  - `Mutare.Coverage.t` has three new required fields: `test_files`, `suites` and
-    `unnarrowable`.
+  - `Mutare.Coverage.t` now also requires `test_files`, `suites` and `unnarrowable`.
+  - `Mutare.Project.TestLayout` carries the project's `test` alias (`:test_alias`, a
+    `Mutare.Project.TestAlias` or `{:opaque, reason}`), `Mutare.Sandbox.prepare/4`
+    returns the alias as the sandbox holds it, and `Mutare.Runner.Compile.run/3` returns
+    it as a fifth element. `:on_phase` gains `:test_setup`, and a run-all selection the
+    cause `:test_alias`.
   - `project_file/1` is now `Mutare.Project.project_file/2`, taking the project first.
 - Mutare reads `MIX_EXS` itself, for the project it is pointed at, and hands it to every
   `mix` it runs in the sandbox; those runs inherited it before, while Mutare's own reading
@@ -224,6 +255,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suite's own filters, as `--per-file` does. Where Mutare cannot establish which tests a
   suite excludes, every mutant its test files cover runs them whole, and `--verbose` says
   so.
+- A suite that explicitly includes `:skip` (`ExUnit.start(include: [:skip])`) keeps its
+  covering files whole under per-test selection. Replacing that inclusion with the
+  covering names could skip the only test that kills a mutant.
 - A mutator's renamed sibling of a bare imported call is written `Elixir.Mod.fun(…)`
   instead of bare when a bare call would not compile: when the module defines a function,
   macro or guard with a name/arity the import also provides (anywhere in the module,

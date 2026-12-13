@@ -79,6 +79,7 @@ defmodule Mutare.Report.Live do
   @type phase_event ::
           :scanning
           | :compiling
+          | :test_setup
           | :baseline
           | :coverage_probe
           | {:running, non_neg_integer()}
@@ -96,7 +97,7 @@ defmodule Mutare.Report.Live do
   @doc """
   Records a phase transition or detail event.
 
-  Phase transitions are `:scanning`, `:compiling`, `:baseline`, `:coverage_probe`,
+  Phase transitions are `:scanning`, `:compiling`, `:test_setup`, `:baseline`, `:coverage_probe`,
   `{:running, total}`, `{:confirming_timeouts, count}` (the post-stream
   confirmation pass, announced while the phase stays `:running`), and
   `{:checking_partitions, count}` (the partition check after it, which leaves a line in

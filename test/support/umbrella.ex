@@ -81,7 +81,7 @@ defmodule Mutare.Test.Umbrella do
         {dir, if(File.dir?(Path.join(umbrella, test)), do: [test], else: [])}
       end)
 
-    %Mutare.Project.TestLayout{paths: paths}
+    %Mutare.Project.TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: paths}
   end
 
   defp root_mix_exs(name) do

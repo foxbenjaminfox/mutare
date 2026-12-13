@@ -4,8 +4,8 @@ defmodule Mutare.Runner.Compile do
   # `run/3` materialises and claims the sandbox, compiles it once, and — on a poisoned compile —
   # drops the implicated mutants, rebuilds into the *same* sandbox, and recompiles (bounded),
   # distinguishing dependency/timeout failures (never recovered) from compile-poisoning. It hands
-  # `Mutare.Runner` back `{:ok, schema, sandbox, recovery}` (the possibly-rebuilt schema and the
-  # bookkeeping struct) or `{:error, reason, detail, sandbox}` — the sandbox always returned so the
+  # `Mutare.Runner` back `{:ok, schema, sandbox, recovery, test_alias}` (the possibly-rebuilt
+  # schema, the bookkeeping struct, and the project's `test` alias as the sandbox holds it) or `{:error, reason, detail, sandbox}` — the sandbox always returned so the
   # caller owns cleanup uniformly. `Recovery` decides each recovery round (and folds the struct
   # into the public `t:Mutare.Run.recovery/0`); this module carries the rounds out. See
   # `Mutare.Poison` for the attribution.
@@ -15,7 +15,7 @@ defmodule Mutare.Runner.Compile do
   # `Recovery`.
 
   alias Mutare.{Poison, Project, Schema, Sandbox, Selector}
-  alias Mutare.Project.TestLayout
+  alias Mutare.Project.{TestAlias, TestLayout}
   alias Mutare.Run.Context
   alias Mutare.Runner.Compile.Recovery
   alias Mutare.Runner.Partitions
@@ -26,15 +26,21 @@ defmodule Mutare.Runner.Compile do
   # loop. The sandbox path is fixed here for the whole run — a poison retry re-renders the
   # rebuilt schema into this *same* dir — so there are no orphaned dirs and ownership is
   # claimed exactly once. The project root is the context's `copy_root` (the caller resolved the
-  # project), and `layout` names the test helpers the sandbox wraps. Returns `{:ok, schema, sandbox, recovery}` or `{:error, reason, detail, sandbox}`;
+  # project), and `layout` names the test helpers the sandbox wraps and the `test` alias it
+  # replaces. Returns `{:ok, schema, sandbox, recovery, test_alias}` or `{:error, reason, detail, sandbox}`;
   # either way the sandbox is handed back so `with_compiled_sandbox/4` owns cleanup uniformly
   # (this function never cleans up itself).
   @spec run(Schema.t(), Context.t(), TestLayout.t()) ::
-          {:ok, Schema.t(), Path.t(), Recovery.t()} | {:error, atom(), String.t(), Path.t()}
+          {:ok, Schema.t(), Path.t(), Recovery.t(), TestAlias.read()}
+          | {:error, atom(), String.t(), Path.t()}
   def run(schema, %Context{} = context, %TestLayout{} = layout) do
     {sandbox, materialized} = Sandbox.prepare(root(context), schema, layout, context)
     narrate_materialization(Context.hook(context, :on_phase), materialized)
-    compile_with_recovery(context, sandbox, schema, %Recovery{})
+
+    with {:ok, schema, sandbox, recovery} <-
+           compile_with_recovery(context, sandbox, schema, %Recovery{}) do
+      {:ok, schema, sandbox, recovery, materialized.test_alias}
+    end
   end
 
   defp root(%Context{project: project}), do: project.copy_root

@@ -63,6 +63,30 @@ defmodule Mutare.TestSelectionTest do
                {:app, ["apps/core/test", "apps/web/test"]}
     end
 
+    test "a suite can narrow only if the scope retains every known covering file" do
+      source = "apps/core/lib/core.ex"
+      files = ["apps/core/test/a_test.exs", "apps/web/test/b_test.exs"]
+
+      assert TestSelection.narrow_to_app({:suite, files}, source, @scopes) ==
+               {:app, ["apps/core/test", "apps/web/test"]}
+
+      for other <- ["apps/solo/test/a_test.exs", "apps/web/tests/b_test.exs"] do
+        assert TestSelection.narrow_to_app({:suite, [other | files]}, source, @scopes) == :suite
+      end
+    end
+
+    test "a staged run's broad stage narrows only if the scope retains its first stage's files" do
+      source = "apps/core/lib/core.ex"
+      inside = {:files, ["apps/core/test/a_test.exs"]}
+      outside = {:files, ["apps/core/test/a_test.exs", "apps/solo/test/a_test.exs"]}
+
+      assert TestSelection.narrow_to_app({:staged, inside, :suite}, source, @scopes) ==
+               {:staged, inside, {:app, ["apps/core/test", "apps/web/test"]}}
+
+      assert TestSelection.narrow_to_app({:staged, outside, :suite}, source, @scopes) ==
+               {:staged, outside, :suite}
+    end
+
     test "unknown owners and empty scopes retain the whole suite" do
       for file <- ["lib/core.ex", "apps/unknown/lib/core.ex", "apps/empty/lib/core.ex"] do
         assert TestSelection.narrow_to_app(:suite, file, @scopes) == :suite

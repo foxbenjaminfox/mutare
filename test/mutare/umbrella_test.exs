@@ -164,12 +164,13 @@ defmodule Mutare.UmbrellaTest do
     assert tests_run(web.output) == 1
   end
 
-  test "a --formatter a test alias passes still leaves each file with its app", %{
+  test "an umbrella alias Mutare cannot take apart keeps every mutant on the whole suite", %{
     umbrella: umbrella,
     sandbox: sandbox
   } do
-    # Mix reconfigures ExUnit after the helper, and a command-line formatter replaces every
-    # formatter the helper added: what notes each file's app must not be one.
+    # `--formatter` replaces what a test helper configured, the failure witness included, so
+    # it is not an argument Mutare lets through. The root's alias stays, no probe runs, and
+    # nothing is selected or narrowed.
     root_mix = Path.join(umbrella, "mix.exs")
 
     File.write!(
@@ -181,12 +182,138 @@ defmodule Mutare.UmbrellaTest do
       )
     )
 
-    assert {:ok, run} = Mutare.run(umbrella, sandbox: sandbox, mutators: @probe)
+    test_pid = self()
 
-    web = Enum.find(run.results, &(&1.site.file == "apps/web/lib/web.ex"))
-    assert web.status == :killed
-    assert web.selection != :suite
-    assert tests_run(web.output) == 1
+    assert {:ok, run} =
+             Mutare.run(umbrella,
+               sandbox: sandbox,
+               mutators: @probe,
+               on_phase: &send(test_pid, &1)
+             )
+
+    assert [_ | _] = run.results
+    assert Enum.all?(run.results, &(&1.status == :killed and &1.selection == :suite))
+
+    assert_received {:coverage_done,
+                     %{
+                       app_scoped?: false,
+                       degrade: %{
+                         cause: :test_alias,
+                         reason: {".", {:test_argument, "--formatter"}}
+                       }
+                     }}
+  end
+
+  test "an app's alias has its setup run in that app, once, and its arguments kept" do
+    # alpha's alias prepares before its tests and excludes a tag; beta has none. `cmd` is
+    # a recursive task, so Mix runs it in the app whose alias names it: alpha's directory.
+    over =
+      Umbrella.build(:app_alias, %{
+        alpha: %{
+          project: [aliases: [test: ["cmd touch setup.done", "test --exclude wip"]]],
+          files: %{
+            "lib/alpha.ex" => "defmodule Alpha do\n  def double(x), do: x * 2\nend\n",
+            "test/alpha_test.exs" => """
+            defmodule AlphaTest do
+              use ExUnit.Case
+              test "loose", do: assert(is_number(Alpha.double(3)))
+
+              @tag :wip
+              test "exact", do: assert(Alpha.double(3) == 6)
+            end
+            """
+          }
+        },
+        beta: %{
+          files: %{
+            "lib/beta.ex" => "defmodule Beta do\n  def succ(x), do: x + 1\nend\n",
+            "test/beta_test.exs" => """
+            defmodule BetaTest do
+              use ExUnit.Case
+              test "succ", do: assert(Beta.succ(3) == 4)
+            end
+            """
+          }
+        }
+      })
+
+    test_pid = self()
+
+    assert {:ok, run} =
+             Mutare.run(over.umbrella,
+               sandbox: over.sandbox,
+               mutators: @probe,
+               on_phase: &send(test_pid, &1)
+             )
+
+    assert_received :test_setup
+    assert File.exists?(Path.join(over.sandbox, "apps/alpha/setup.done"))
+    refute File.exists?(Path.join(over.sandbox, "apps/beta/setup.done"))
+    refute File.exists?(Path.join(over.sandbox, "setup.done"))
+
+    # alpha's `--exclude wip` still applies to alpha's runs: the only test that kills is
+    # not run. (Mix configures ExUnit with it before alpha's helper, where it reads as a
+    # filter alpha inherited, so alpha's mutants keep the whole suite.)
+    alpha = Enum.filter(run.results, &(&1.site.file == "apps/alpha/lib/alpha.ex"))
+    assert [_ | _] = alpha
+    assert Enum.all?(alpha, &(&1.status == :survived))
+
+    beta = Enum.filter(run.results, &(&1.site.file == "apps/beta/lib/beta.ex"))
+    assert [_ | _] = beta
+    assert Enum.all?(beta, &(&1.status == :killed and &1.selection == :tests))
+  end
+
+  test "the apps' setup runs as `mix test` runs it: in dependency order, a root task once" do
+    # Both apps' aliases name a recursive task, which Mix runs in the app, and a task that
+    # is not recursive, which Mix runs at the root, once however many aliases name it. Mix
+    # reaches an app's alias after those of the apps it depends on. The setup must do the
+    # same whichever way the dependency points, so neither the apps' names nor the order
+    # Mix lists them in can stand for it.
+    tasks = """
+    defmodule Mix.Tasks.Fixture.Mark do
+      use Mix.Task
+      @recursive true
+      def run(_), do: File.write!("../../setup.log", "\#{Mix.Project.config()[:app]}\n", [:append])
+    end
+
+    defmodule Mix.Tasks.Fixture.Seed do
+      use Mix.Task
+      def run(_), do: File.write!("setup.log", "seed\n", [:append])
+    end
+    """
+
+    app = fn name, deps, files ->
+      module = Macro.camelize(to_string(name))
+
+      %{
+        deps: deps,
+        project: [aliases: [test: ["fixture.mark", "fixture.seed", "test"]]],
+        files:
+          Map.merge(files, %{
+            "lib/#{name}.ex" => "defmodule #{module} do\n  def double(x), do: x * 2\nend\n",
+            "test/#{name}_test.exs" => """
+            defmodule #{module}Test do
+              use ExUnit.Case
+              test "double", do: assert(#{module}.double(3) == 6)
+            end
+            """
+          })
+      }
+    end
+
+    for {first, second} <- [{:alpha, :zeta}, {:zeta, :alpha}] do
+      # `second` depends on `first`, which holds the tasks both aliases name.
+      over =
+        Umbrella.build(:"setup_order_#{first}", %{
+          first => app.(first, [], %{"lib/mix/tasks/fixture.ex" => tasks}),
+          second => app.(second, [first], %{})
+        })
+
+      assert {:ok, run} = Mutare.run(over.umbrella, sandbox: over.sandbox, mutators: @probe)
+      assert Enum.all?(run.results, &(&1.status == :killed))
+
+      assert File.read!(Path.join(over.sandbox, "setup.log")) == "#{first}\nseed\n#{second}\n"
+    end
   end
 
   test "a broad (:full) run is narrowed to the owning app + its dependents" do
@@ -583,14 +710,17 @@ defmodule Mutare.UmbrellaTest do
 
     assert Exception.message(error) =~ "could not fetch application environment :test_paths"
     assert Exception.message(error) =~ ~s|test_paths: [my_app: ["test"]]|
+    assert Exception.message(error) =~ ~s|test_alias: ["test"]|
 
     # Named in the option, alpha's test paths are not asked of Mix; beta, left out, gets
     # Mix's default. Both helpers are wrapped, so each mutant runs the tests covering it.
+    # No mix.exs is evaluated, so the option says what the `test` alias is as well.
     assert {:ok, run} =
              Mutare.run(over.umbrella,
                sandbox: over.sandbox,
                mutators: @probe,
-               test_paths: [alpha: ["test"]]
+               test_paths: [alpha: ["test"]],
+               test_alias: ["test"]
              )
 
     assert Enum.map(run.results, & &1.site.file) |> Enum.uniq() |> Enum.sort() ==
@@ -752,9 +882,10 @@ defmodule Mutare.UmbrellaTest do
   end
 
   @tag skip: not Version.match?(System.version(), ">= 1.19.0-0")
-  test "an app with a function load filter is not narrowed, and the run says what would be" do
-    # The probe does not call core's filter a second time to learn which files Mix loads
-    # from core's test directory, so it cannot tell what a narrowed run would load there.
+  test "an app with a function load filter is narrowed where its test paths keep their spelling" do
+    # Mix asks core's filter about each file as its test path spells it. core's path is
+    # relative to the app, which is how a narrowed run hands it over, so the function is
+    # asked what the suite asked it and the narrowed run loads the same files.
     over =
       Umbrella.build(:function_load_filter, %{
         core: %{
@@ -806,147 +937,164 @@ defmodule Mutare.UmbrellaTest do
                  )
 
         assert [_ | _] = run.results
-        assert Enum.all?(run.results, &(&1.selection == :suite and &1.status == :killed))
+        assert Enum.all?(run.results, &(&1.selection == :app and &1.status == :killed))
       end)
 
-    assert log =~ "whole-suite runs that take in apps/core run the whole umbrella"
-    assert log =~ "Write the filter as a regex or a file name"
+    refute log =~ "run the whole umbrella"
   end
 
-  test "an app whose test paths a narrowed run would deal out otherwise is not narrowed" do
-    # `--partitions` deals an app's files out in sorted order. alpha's suite sorts its
-    # absolute test/ before spec/; a narrowed run, handed both relative to alpha, sorts spec/
-    # first. Partition 1 then runs spec/, whose test never calls Alpha, and the mutant
-    # test/ kills would survive.
-    over =
-      Umbrella.build(:partitioned_test_paths, %{
-        alpha: %{
-          project: [test_paths: ["spec", :absolute_test_dir]],
-          files: %{
-            "lib/alpha.ex" => "defmodule Alpha do\n  def double(x), do: x * 2\nend\n",
-            "test/alpha_test.exs" => """
-            defmodule AlphaTest do
-              use ExUnit.Case
-              test "double", do: assert(Alpha.double(3) == 6)
-            end
-            """,
-            "spec/test_helper.exs" => "ExUnit.start()\n",
-            "spec/other_test.exs" => """
-            defmodule AlphaOtherTest do
-              use ExUnit.Case
-              test "nothing of Alpha", do: assert(1 + 1 == 2)
-            end
-            """
-          }
-        },
-        beta: %{
-          files: %{
-            "lib/beta.ex" => "defmodule Beta do\n  def succ(x), do: x + 1\nend\n",
-            "test/beta_test.exs" => """
-            defmodule BetaTest do
-              use ExUnit.Case
-              test "succ", do: assert(Beta.succ(3) == 4)
-            end
-            """
-          }
-        }
-      })
+  test "a suite widened for inherited filters keeps covering apps outside the declared graph" do
+    # Mix puts both siblings on the code path despite the missing dependency.
+    # Whichever runs first, its own tests let its mutant survive. Only the
+    # later app, whose helper inherits filters, kills it.
+    apps =
+      for {app, other} <- [alpha: :beta, beta: :alpha], into: %{} do
+        own = Macro.camelize(to_string(app))
+        sibling = Macro.camelize(to_string(other))
 
-    alpha_mix = Path.join(over.umbrella, "apps/alpha/mix.exs")
+        {app,
+         %{
+           files: %{
+             "lib/#{app}.ex" => "defmodule #{own} do\n  def double(x), do: x * 2\nend\n",
+             "test/test_helper.exs" => "ExUnit.start(exclude: [:wip])\n",
+             "test/#{app}_test.exs" => """
+             defmodule #{own}Test do
+               use ExUnit.Case
+               test "loose", do: assert(is_number(#{own}.double(3)))
+               test "exact", do: assert(#{sibling}.double(3) == 6)
+             end
+             """
+           }
+         }}
+      end
 
-    File.write!(
-      alpha_mix,
-      String.replace(
-        File.read!(alpha_mix),
-        ":absolute_test_dir",
-        ~s{Path.expand("test", __DIR__)}
-      )
-    )
-
-    root_mix = Path.join(over.umbrella, "mix.exs")
-
-    File.write!(
-      root_mix,
-      String.replace(
-        File.read!(root_mix),
-        "deps: []",
-        ~s{deps: [], aliases: [test: "test --partitions 2"]}
-      )
-    )
+    over = Umbrella.build(:cross_app_filters, apps)
+    test_pid = self()
 
     assert {:ok, run} =
              Mutare.run(over.umbrella,
                sandbox: over.sandbox,
                mutators: @probe,
-               test_selection: :full,
-               partition_env: "MIX_TEST_PARTITION",
-               workers: 1
+               on_phase: &send(test_pid, &1)
              )
 
-    alpha = Enum.filter(run.results, &(&1.site.file == "apps/alpha/lib/alpha.ex"))
-    assert [_ | _] = alpha
-    assert Enum.all?(alpha, &(&1.selection == :suite and &1.status == :killed))
+    assert [%{selection: :suite, status: :killed}, %{selection: :suite, status: :killed}] =
+             run.results
+
+    assert_received {:coverage_done, %{unroutable: 2, suite: 2, unscoped_ids: unscoped}}
+    assert unscoped == MapSet.new(run.results, & &1.site.id)
   end
 
-  test "an app whose suite a test alias restricts to part of its test paths is not narrowed" do
-    # The root alias runs alpha's spec/unit only, so other_test, which kills, never runs in
-    # the suite. A narrowed run appends apps/alpha/spec to the alias's arguments, and Mix
-    # runs the whole directory: the mutant spec/unit lets survive is killed.
+  test "file selection keeps the intermediate helper that cleared an earlier exclusion" do
     over =
-      Umbrella.build(:alias_restricted_test_paths, %{
+      Umbrella.build(:cleared_filters, %{
         alpha: %{
           project: [test_paths: ["spec"]],
           files: %{
             "lib/alpha.ex" => "defmodule Alpha do\n  def double(x), do: x * 2\nend\n",
-            "spec/test_helper.exs" => "ExUnit.start()\n",
-            "spec/unit/alpha_test.exs" => """
-            defmodule AlphaUnitTest do
+            "spec/test_helper.exs" => "ExUnit.start(exclude: [:wip])\n",
+            "spec/alpha_test.exs" => """
+            defmodule AlphaTest do
               use ExUnit.Case
-              test "double", do: assert(is_number(Alpha.double(3)))
-            end
-            """,
-            "spec/other/alpha_test.exs" => """
-            defmodule AlphaOtherTest do
-              use ExUnit.Case
-              test "double", do: assert(Alpha.double(3) == 6)
+              test "loose", do: assert(is_number(Alpha.double(3)))
             end
             """
           }
         },
         beta: %{
+          deps: [:alpha],
+          project: [test_paths: ["spec"]],
           files: %{
-            "lib/beta.ex" => "defmodule Beta do\n  def succ(x), do: x + 1\nend\n",
-            "test/beta_test.exs" => """
+            "spec/test_helper.exs" => "ExUnit.start(exclude: [])\n",
+            "spec/beta_test.exs" => """
             defmodule BetaTest do
               use ExUnit.Case
-              test "succ", do: assert(Beta.succ(3) == 4)
+              test "unrelated", do: assert(true)
+            end
+            """
+          }
+        },
+        gamma: %{
+          deps: [:beta],
+          project: [test_paths: ["spec"]],
+          files: %{
+            "spec/test_helper.exs" => "ExUnit.start()\n",
+            "spec/gamma_test.exs" => """
+            defmodule GammaTest do
+              use ExUnit.Case
+              @tag :wip
+              test "exact", do: assert(Alpha.double(3) == 6)
             end
             """
           }
         }
       })
 
-    root_mix = Path.join(over.umbrella, "mix.exs")
-
-    File.write!(
-      root_mix,
-      String.replace(
-        File.read!(root_mix),
-        "deps: []",
-        ~s{deps: [], aliases: [test: "test apps/alpha/spec/unit apps/beta/test"]}
-      )
-    )
-
     assert {:ok, run} =
              Mutare.run(over.umbrella,
                sandbox: over.sandbox,
                mutators: @probe,
-               test_selection: :full
+               test_selection: :coverage
              )
 
-    alpha = Enum.filter(run.results, &(&1.site.file == "apps/alpha/lib/alpha.ex"))
-    assert [_ | _] = alpha
-    assert Enum.all?(alpha, &(&1.selection == :suite and &1.status == :survived))
+    assert [%{selection: :suite, status: :killed}] = run.results
+
+    assert {:ok, coverage} =
+             Mutare.Coverage.read_dump(Path.join(over.sandbox, "mutare_cov.terms"))
+
+    assert coverage.unnarrowable["apps/gamma"] == :inherited_filters
+  end
+
+  test "both file and app selection keep the helper that supplied a sibling's filters" do
+    over =
+      Umbrella.build(:inherited_filters, %{
+        alpha: %{
+          project: [test_paths: ["spec"]],
+          files: %{
+            "spec/test_helper.exs" => "ExUnit.start(exclude: [:wip])\n",
+            "spec/alpha_test.exs" => """
+            defmodule AlphaTest do
+              use ExUnit.Case
+              test "unrelated", do: assert(true)
+            end
+            """
+          }
+        },
+        beta: %{
+          # Force alpha to run first. Narrowing a beta mutant to beta and
+          # its dependents would still skip alpha's helper.
+          deps: [:alpha],
+          project: [test_paths: ["spec"]],
+          files: %{
+            "lib/beta.ex" => "defmodule Beta do\n  def double(x), do: x * 2\nend\n",
+            "spec/test_helper.exs" => "ExUnit.start()\n",
+            "spec/beta_test.exs" => """
+            defmodule BetaTest do
+              use ExUnit.Case
+              test "loose", do: assert(is_number(Beta.double(3)))
+              @tag :wip
+              test "exact", do: assert(Beta.double(3) == 6)
+            end
+            """
+          }
+        }
+      })
+
+    for mode <- [:coverage, :full] do
+      assert {:ok, run} =
+               Mutare.run(over.umbrella,
+                 sandbox: over.sandbox,
+                 mutators: @probe,
+                 test_selection: mode
+               )
+
+      assert {:ok, coverage} =
+               Mutare.Coverage.read_dump(Path.join(over.sandbox, "mutare_cov.terms"))
+
+      assert coverage.unnarrowable["apps/beta"] == :inherited_filters
+      refute Map.has_key?(coverage.unnarrowable, "apps/alpha")
+      assert [%{status: :survived, selection: :suite}] = run.results
+    end
   end
 
   test "an app whose unrecorded suite defines no test module still degrades to run-all" do
@@ -1085,19 +1233,19 @@ defmodule Mutare.UmbrellaTest do
     File.ln_s!(Mutare.Sandbox.Paths.resolve(Path.dirname(base)), link)
     on_exit(fn -> File.rm(link) end)
 
-    log =
-      ExUnit.CaptureLog.capture_log(fn ->
-        assert {:ok, run} =
-                 Mutare.run(umbrella,
-                   sandbox: Path.join([link, Path.basename(base), "sandbox"]),
-                   mutators: @probe
-                 )
+    sandbox = Path.join([link, Path.basename(base), "sandbox"])
+    assert {:ok, run} = Mutare.run(umbrella, sandbox: sandbox, mutators: @probe)
+    web = Enum.find(run.results, &(&1.site.file == "apps/web/lib/web.ex"))
+    assert {web.selection, web.status} == {:tests, :killed}
 
-        web = Enum.find(run.results, &(&1.site.file == "apps/web/lib/web.ex"))
-        assert {web.selection, web.status} == {:tests, :killed}
-      end)
+    # Other async probes can log their own misplaced or unrecorded scripts.
+    # Check this probe's root-relative paths and ownership directly.
+    assert {:ok, coverage} = Mutare.Coverage.read_dump(Path.join(sandbox, "mutare_cov.terms"))
 
-    refute log =~ "coverage probe ran"
+    assert coverage.test_files == %{
+             "apps/core/test/core_test.exs" => ["apps/core"],
+             "apps/web/test/web_test.exs" => ["apps/web"]
+           }
   end
 
   test "an application-only sibling is still a dependent whose tests can kill" do

@@ -13,6 +13,11 @@ defmodule Mutare.TestSelection do
   nonempty: an empty attribution must be resolved explicitly to a broader
   selection, never passed along as an accidental whole-suite command.
 
+  Until app narrowing, `{:suite, files}` retains the files known to cover a
+  mutant that needs a broad run. The declared umbrella graph can omit a
+  sibling that actually called the code. A scope must cover all those files,
+  as it must the files of a staged selection's first stage.
+
   The constructors enforce nonemptiness and sort for deterministic execution.
   Coverage summaries and result labels read `shape/1`; only
   `Mutare.Sandbox.Command` serializes a runnable selection to Mix arguments.
@@ -24,13 +29,18 @@ defmodule Mutare.TestSelection do
   @type names :: nonempty_list(String.t()) | nonempty_list({Path.t(), [test_id()]})
   @type tests :: {:tests, nonempty_list(Path.t()), names()}
   @type app :: {:app, nonempty_list(Path.t())}
+  @type suite_with_files :: {:suite, nonempty_list(Path.t())}
   @type narrow :: files() | tests()
   @type broad :: :suite | app()
   @type staged :: {:staged, files(), broad()}
   @type runnable :: broad() | narrow()
-  @type covered :: runnable() | staged()
+  @type covered :: runnable() | suite_with_files() | staged()
   @type t :: covered() | :no_coverage
   @type shape :: :suite | :files | :tests | :app
+
+  @spec suite([Path.t()]) :: :suite | suite_with_files()
+  def suite([]), do: :suite
+  def suite([_ | _] = paths), do: {:suite, Enum.sort(paths)}
 
   @spec files(nonempty_list(Path.t())) :: files()
   def files([_ | _] = paths), do: {:files, Enum.sort(paths)}
@@ -97,6 +107,7 @@ defmodule Mutare.TestSelection do
 
   @spec shape(t()) :: shape() | :no_coverage
   def shape(:suite), do: :suite
+  def shape({:suite, [_ | _]}), do: :suite
   def shape({:files, [_ | _]}), do: :files
   def shape({:tests, [_ | _], [_ | _]}), do: :tests
   def shape({:app, [_ | _]}), do: :app
@@ -106,10 +117,23 @@ defmodule Mutare.TestSelection do
   @doc """
   Narrow a whole-suite run to the source file's owning app and its dependents.
 
-  `scopes` comes from `Mutare.Project.app_test_scopes/5`. Unknown apps and empty
-  scopes retain the whole suite; every other selection passes through unchanged.
+  `scopes` comes from `Mutare.Project.app_test_scopes/5` only after the probe
+  confirmed that each file ran in the app whose test directory holds it.
+  Unknown apps, empty scopes and scopes missing any covering file retain
+  the whole suite. Other selections pass through unchanged.
   """
-  @spec narrow_to_app(t(), Path.t(), %{atom() => [Path.t()]}) :: t()
+  @spec narrow_to_app(t(), Path.t(), %{atom() => [Path.t()]}) ::
+          runnable() | staged() | :no_coverage
+  def narrow_to_app({:suite, files}, file, scopes) do
+    case narrow_to_app(:suite, file, scopes) do
+      {:app, dirs} = scope ->
+        if Enum.all?(files, &within_scope?(&1, dirs)), do: scope, else: :suite
+
+      :suite ->
+        :suite
+    end
+  end
+
   def narrow_to_app(:suite, file, scopes) do
     # Match known app atoms by name; never mint an atom from a source path.
     owner =
@@ -124,8 +148,11 @@ defmodule Mutare.TestSelection do
     end
   end
 
-  def narrow_to_app({:staged, first, :suite}, file, scopes),
-    do: {:staged, first, narrow_to_app(:suite, file, scopes)}
+  # A first stage's files are the ones known to cover the mutant.
+  def narrow_to_app({:staged, {:files, files} = first, :suite}, file, scopes),
+    do: {:staged, first, narrow_to_app({:suite, files}, file, scopes)}
 
   def narrow_to_app(selection, _file, _scopes), do: selection
+
+  defp within_scope?(file, dirs), do: Enum.any?(dirs, &Mutare.RelativePath.within?(file, &1))
 end

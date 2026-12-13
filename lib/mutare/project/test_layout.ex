@@ -1,21 +1,28 @@
 defmodule Mutare.Project.TestLayout do
   @moduledoc """
-  Each app's test directories as reported by Mix, relative to the project root
-  and keyed by the app's directory (`"."` for a single app).
+  What Mutare reads of a project's test task before it builds the sandbox: each app's
+  test directories as reported by Mix, relative to the project root and keyed by the
+  app's directory (`"."` for a single app), and what the project's `test` alias does
+  (`Mutare.Project.TestAlias`).
 
   The runner reads it once there are sites to run, before it builds
   the sandbox (`Mutare.Runner`), and hands it on explicitly: to `Mutare.Sandbox.prepare/4`,
-  which wraps the `test_helper.exs` in each test directory, to the umbrella narrowing
+  which wraps the `test_helper.exs` in each test directory and replaces a readable alias,
+  to the umbrella narrowing
   (`Mutare.Project.app_test_scopes/5`), and to the decoder that counts a broken test script
   as a kill (`Mutare.Sandbox.Command.outcome/6`).
   """
 
   alias Mutare.Project
+  alias Mutare.Project.TestAlias
 
-  @type t :: %__MODULE__{paths: %{String.t() => [String.t()]}}
+  @type t :: %__MODULE__{
+          paths: %{String.t() => [String.t()]},
+          test_alias: TestAlias.read()
+        }
 
-  @enforce_keys [:paths]
-  defstruct [:paths]
+  @enforce_keys [:paths, :test_alias]
+  defstruct [:paths, :test_alias]
 
   @typedoc """
   The `:test_paths` option as `Mutare.Options` parsed it: `nil` to ask Mix, a single
@@ -43,6 +50,9 @@ defmodule Mutare.Project.TestLayout do
   The two override shapes are not interchangeable: one list could not say which app of
   an umbrella it meant, and a single app has no apps to name.
 
+  Only Mix says what the `test` alias is, so a layout read from an override has an
+  opaque one (`:unread`) until `state_alias/3` names it.
+
   Raises `Mutare.Project.TestPathsError` when the paths cannot be read.
   """
   @spec read(Project.t(), option(), Mutare.Sandbox.Command.Invocation.run_opts()) :: t()
@@ -51,7 +61,7 @@ defmodule Mutare.Project.TestLayout do
   def read(%Project{} = project, nil, opts), do: Mutare.Project.MixEval.read(project, opts)
 
   def read(%Project{umbrella?: false}, paths, _opts) when is_list(paths),
-    do: %__MODULE__{paths: %{"." => paths}}
+    do: %__MODULE__{paths: %{"." => paths}, test_alias: {:opaque, :unread}}
 
   def read(%Project{umbrella?: true} = project, per_app, _opts) when is_map(per_app) do
     by_name = Map.new(project.apps, &{&1.app, &1.dir})
@@ -75,7 +85,7 @@ defmodule Mutare.Project.TestLayout do
         end
       end)
 
-    %__MODULE__{paths: paths}
+    %__MODULE__{paths: paths, test_alias: {:opaque, :unread}}
   end
 
   def read(%Project{umbrella?: true}, paths, _opts) when is_list(paths) do
@@ -90,6 +100,16 @@ defmodule Mutare.Project.TestLayout do
           ":test_paths names test directories per app, and this project is a single " <>
             "app, got: #{inspect(per_app)}. Give one list, as in #{override_example(false)}"
   end
+
+  @doc """
+  `layout` with the `test` alias `.mutare.exs` states (the `:test_alias` option) in place
+  of what was read, for every project file of `project`. `nil` states none.
+  """
+  @spec state_alias(t(), Project.t(), [String.t()] | nil) :: t()
+  def state_alias(%__MODULE__{} = layout, _project, nil), do: layout
+
+  def state_alias(%__MODULE__{} = layout, %Project{} = project, entries) when is_list(entries),
+    do: %{layout | test_alias: TestAlias.from_option(entries, Project.project_dirs(project))}
 
   @doc """
   How a `.mutare.exs` names the test directories itself, for an umbrella or a single

@@ -90,7 +90,7 @@ defmodule Mutare.CoverageTest do
         unrecorded: [],
         test_files: %{"test/a_test.exs" => ["."], "test/b_test.exs" => ["."]},
         suites: %{"." => ["test"]},
-        unnarrowable: %{"." => :partial}
+        unnarrowable: %{"apps/a" => :respelled}
       }
 
       File.write!(path, :erlang.term_to_binary(payload))
@@ -133,7 +133,7 @@ defmodule Mutare.CoverageTest do
                 unnarrowable: unnarrowable
               }} = Coverage.read_dump(path)
 
-      assert unnarrowable == %{"." => :partial}
+      assert unnarrowable == %{"apps/a" => :respelled}
     end
 
     @tag :tmp_dir
@@ -265,7 +265,8 @@ defmodule Mutare.CoverageTest do
             {"suites-dirs-not-names", %{suites: %{"." => [:test]}}},
             {"unnarrowable-a-list", %{unnarrowable: ["."]}},
             {"unnarrowable-not-a-reason", %{unnarrowable: %{"." => true}}},
-            {"unnarrowable-not-names", %{unnarrowable: %{:. => :partial}}}
+            {"unnarrowable-a-retired-reason", %{unnarrowable: %{"." => :partial}}},
+            {"unnarrowable-not-names", %{unnarrowable: %{:. => :respelled}}}
           ] do
         path = Path.join(dir, "bad_new_key_#{label}.terms")
         payload = Map.merge(%{empty_dump() | aggregate: %{nil => [1]}}, extra)

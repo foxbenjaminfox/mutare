@@ -77,6 +77,11 @@ A harness error is a run that reached no verdict. It is excluded from the score,
 - **Workers share a database.** Use `--partition-db` with one pre-created, migrated
   database per worker ("Database isolation across workers" in `mix help mutare`), or
   run `--workers 1`.
+- **Mutare keeps one worker on `MIX_TEST_PARTITION=1`.** The project's `test` alias is
+  one Mutare could not take apart (see "no coverage probe" under Slow runs), and such an
+  alias may pass `--partitions`, which gives each worker a different slice of the tests.
+  Make the alias readable, or state it with `test_alias:`, to get the workers back. To
+  vary just the database, use a separate variable with `--partition-env`.
 - **"partition N's kills may be false".** That partition's database (or whatever the
   partition variable selects) is likely missing or unmigrated, so its runs failed for
   reasons unrelated to the mutants and were counted as kills; the warning's last line
@@ -131,26 +136,49 @@ suppressing the mutant.
   test helper that halts the VM before its last line does the same, and so does a
   `mix.exs` whose `test_paths:` Mutare cannot follow into its copy of the project: one
   chosen from application config in an umbrella, or a fixed absolute path (build it with
-  `Path.expand("…", __DIR__)` instead). A `test` alias that writes the suite, helper
-  included, before `mix test` runs does it too; keep that helper in the project.
+  `Path.expand("…", __DIR__)` instead).
+- **Every mutant runs the whole suite, and the run reports `no coverage probe, because
+  …`.** Mutare reads the project's `test` alias so that it need not run it for every
+  mutant, and this one it could not take apart: a function, tasks after `test`, several
+  `test` entries, or an argument to `test` it does not let through (`--partitions`,
+  `--formatter`, a path; the line names which). The alias then stays, and each mutant
+  runs it whole. Write it as task strings ending in `test`
+  (`test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]`), or leave the
+  project's alias alone and state one for Mutare in `.mutare.exs` with `test_alias:`, in
+  the same form. A project that names `test_paths:` in `.mutare.exs` states `test_alias:`
+  beside it (`["test"]` when it has no alias), because Mutare then does not evaluate
+  `mix.exs`. The option covers the whole project: an umbrella whose apps need different
+  setup keeps it in their `mix.exs` aliases.
+- **Tests fail under Mutare that pass under `mix test`, in a project whose `test` alias
+  sets something up.** Mutare runs the tasks before `test` once (once per partition
+  under `--partition-db`), not before every mutant. A suite that relied on the alias to
+  reset state between runs (`ecto.drop` then `ecto.create`, say) resets it in
+  `test_helper.exs` instead. A setup task that fails stops the run and prints its output.
 - **Every mutant runs the whole suite, and the probe reports that it `ran <file> before
-  any test helper Mutare wrapped`.** A helper or a whole suite ran before recording
-  began. Check that `test_paths:` includes every directory Mix uses in the sandbox,
+  any test helper Mutare wrapped`.** A helper or test script ran before recording
+  began.
+  Check that `test_paths:` includes every directory Mix uses in the sandbox,
   where `.git` is absent. An umbrella app may also choose its paths from application
   config, which Mutare does not load when it reads them. Choose the paths independently
   of config or name them in `.mutare.exs` with `test_paths: ["test", "spec"]` for a
-  single app or `test_paths: [my_app: ["test", "spec"]]` for an umbrella.
+  single app or `test_paths: [my_app: ["test", "spec"]]` for an umbrella (and state
+  `test_alias:` beside them, as above).
 - **Whole-suite runs are not narrowed, and the probe reports that it ran a file `in the
   suite of <app>, but Mutare read it as a test of <other app>`.** Mutare read one app's
   `test_paths:` differently from `mix test`, again usually through application config, so
   it cannot trust its own map of where each app's tests are. The mutants those tests cover
   run the whole umbrella; the same two fixes apply.
 - **A warning says whole-suite runs that take in `<app>` run the whole umbrella.** A run
-  narrowed to that app's test directories could load other files than its suite did, so
+  narrowed to that app's test directories could change which tests run, so
   the mutants of that app, and of the apps it depends on, keep the whole umbrella where
-  they need a whole-suite run. The warning names the cause and its fix: a function in
-  `test_load_filters:` (write it as a regex or a file name), `test_paths:` not spelled
-  relative to the app, or a `test` alias that runs only part of the app's suite.
+  they need a whole-suite run. The warning names the cause. One is an app that sets
+  `test_load_filters:` and spells a `test_paths:` entry otherwise than relative to the
+  app: Mix asks the filters about each file as the path spells it, and a narrowed run
+  spells it relative to the app. ExUnit filters can also persist
+  across apps. Selecting only some apps can skip a helper that set or cleared
+  filters. A broad run also keeps the whole umbrella if the owning app and its
+  declared dependents would omit a known covering file. In that case check
+  for a sibling that calls the app without declaring it in `deps`.
 - **Mutants run the whole suite because `mix test` cannot run their covering test files
   by path** (a `↺` line says so). Usually the tests sit outside their umbrella app:
   `mix test` from the umbrella root cannot run a test file by path unless it is under
@@ -159,6 +187,12 @@ suppressing the mutant.
   repeating the app prefix as in `apps/core/apps/core/spec/`, since Mix strips both
   copies. A path has the same cost anywhere if Mix parses a colon-separated part as a
   positive line number.
+- **A mutant runs whole files despite having covering tests.** If the suite
+  excluded tests, check whether two modules share a test name. Selecting that
+  name can override tag exclusions, so Mutare keeps the file selection. Distinct
+  names let it narrow to individual tests again. A suite that explicitly
+  includes `:skip` also keeps whole files because a test name alone cannot
+  override a skip tag.
 - **Whole-suite fallbacks.** A mutant whose code runs in a process no test can be
   traced to runs the whole suite, after the tests that do cover it when they are few
   (a quarter of the suite's files at most): a kill there settles it. After the

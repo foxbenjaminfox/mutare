@@ -1,7 +1,7 @@
 defmodule Mutare.Project.MixEval do
   @moduledoc """
-  Read what only Mix knows about the target: each app's test paths and, in an umbrella,
-  the **declared** inter-app dependency graph.
+  Read what only Mix knows about the target: each app's test paths and `test` alias and,
+  in an umbrella, the **declared** inter-app dependency graph.
 
   ## Test path discovery
 
@@ -34,7 +34,8 @@ defmodule Mutare.Project.MixEval do
 
   An app's test paths are its `test_paths:`, or Mix's own default when it sets none
   (`["test"]` when that directory exists, otherwise none). Each is reported relative
-  to the project root, folded lexically. A path whose `..` follows a symlink folds to a
+  to the project root, folded lexically. Each project's `test` alias comes back beside
+  them, as its task strings or as `:opaque` (`Mutare.Project.TestAlias`). A path whose `..` follows a symlink folds to a
   different directory from the one the OS reaches: Mix lists the test files in the one it
   reaches, then loads each, and the helper, from the folded spelling
   (`Code.require_file/1` expands it lexically). The coverage would then key tests to files
@@ -55,8 +56,9 @@ defmodule Mutare.Project.MixEval do
   ## Output contract
 
   Each eval prints one `mutare-mix-facts <base64>` line: the external term format of
-  `{{:single, paths}, targets}` or `{{:umbrella, [{dir, paths}]}, targets}` for test paths
-  (`targets` is `nil`, or `{test, compile}` naming the targets the project chooses for the
+  `{{:single, paths, alias}, targets}` or
+  `{{:umbrella, alias, [{dir, paths, alias}]}, targets}` for test paths (`alias` is a
+  project's `test` alias, `t:Mutare.Project.TestAlias.reported/0`; `targets` is `nil`, or `{test, compile}` naming the targets the project chooses for the
   two tasks when either differs from the one the eval ran under), or
   `{:ok, [{app, [dep]}]}` for the graph, with every app name and path a string.
   `binary_to_term/2` decodes it with `:safe`, and app names are matched as strings
@@ -68,7 +70,7 @@ defmodule Mutare.Project.MixEval do
   """
 
   alias Mutare.{Project, Selector}
-  alias Mutare.Project.TestLayout
+  alias Mutare.Project.{TestAlias, TestLayout}
   alias Mutare.Sandbox.Command.{Exit, Invocation}
 
   require Logger
@@ -155,18 +157,32 @@ defmodule Mutare.Project.MixEval do
     end)
   end
 
+  # The running project's `test` alias as data: its task strings, or `:opaque` where an
+  # entry is anything else (a function).
+  test_alias = fn ->
+    case Mix.Project.config()[:aliases][:test] do
+      nil ->
+        nil
+
+      entries ->
+        entries = List.wrap(entries)
+        if Enum.all?(entries, &is_binary/1), do: entries, else: :opaque
+    end
+  end
+
   facts =
     if Mix.Project.umbrella?() do
       apps =
         for {app, path} <- Mix.Project.apps_paths() do
           Mix.Project.in_project(app, path, fn _ ->
-            {Path.relative_to(File.cwd!(), top), test_paths.()}
+            dir = Path.relative_to(File.cwd!(), top)
+            {dir, test_paths.(), test_alias.()}
           end)
         end
 
-      {:umbrella, apps}
+      {:umbrella, test_alias.(), apps}
     else
-      {:single, test_paths.()}
+      {:single, test_paths.(), test_alias.()}
     end
 
   # On a line of its own, whatever the target's mix.exs left unterminated.
@@ -351,11 +367,21 @@ defmodule Mutare.Project.MixEval do
   # misread the project, and neither answer can be trusted.
   defp layout(payload, %Project{umbrella?: umbrella?, copy_root: root}) do
     case {payload, umbrella?} do
-      {{:single, paths}, false} ->
-        %TestLayout{paths: %{"." => in_project!(".", paths)}}
+      {{:single, paths, test_alias}, false} ->
+        %TestLayout{
+          paths: %{"." => in_project!(".", paths)},
+          test_alias: TestAlias.from_project(reported(test_alias))
+        }
 
-      {{:umbrella, apps}, true} ->
-        %TestLayout{paths: Map.new(apps, fn {dir, paths} -> {dir, in_project!(dir, paths)} end)}
+      {{:umbrella, test_alias, apps}, true} ->
+        %TestLayout{
+          paths: Map.new(apps, fn {dir, paths, _alias} -> {dir, in_project!(dir, paths)} end),
+          test_alias:
+            TestAlias.from_project(
+              reported(test_alias),
+              for({dir, _paths, test_alias} <- apps, do: {dir, reported(test_alias)})
+            )
+        }
 
       _ ->
         raise Mutare.Project.TestPathsError,
@@ -363,6 +389,12 @@ defmodule Mutare.Project.MixEval do
                 "(the files say #{umbrella?})"
     end
   end
+
+  # An alias as the eval reported it. The atom is spelled here so that it exists when the
+  # line is decoded `:safe`.
+  defp reported(:opaque), do: :opaque
+  defp reported(nil), do: nil
+  defp reported(entries) when is_list(entries), do: entries
 
   # Each path as Mix reported it, relative to the project root: refused when it leaves the
   # project, so the sandbox never reads or writes a helper outside it.
@@ -427,6 +459,8 @@ defmodule Mutare.Project.MixEval do
             "\n\nMutare evaluates mix.exs on its own to read them, with no application " <>
             "config loaded. If a mix.exs here needs more than that, name the test " <>
             "directories in .mutare.exs instead#{apps}, and Mutare will not ask Mix: " <>
-            TestLayout.override_example(umbrella?)
+            TestLayout.override_example(umbrella?) <>
+            ". The `test` alias is read from mix.exs too, so state it beside them: " <>
+            ~s|test_alias: ["test"] for a project with none, or its task strings.|
   end
 end

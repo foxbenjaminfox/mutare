@@ -12,6 +12,8 @@ defmodule Mutare.Runner do
 
   Before the per-mutant loop the suite must pass with no mutant active, and a per-mutant test selection (`Mutare.Runner.CoverageProbe`) picks the test files each mutant needs (or marks it `:no_coverage`). One run usually does both: the coverage probe is itself a whole-suite run with no mutant active, so when it passes it stands for the baseline, and its time is the yardstick for the per-mutant cap. The plain, uninstrumented baseline (`Mutare.Runner.Baseline`) runs when that is not enough: when the probe fails (a red suite aborts, while coverage, being advisory, degrades to running everything), when `:baseline_runs` asks for a flakiness check, and when some mutant's selection is the whole suite, whose cap the probe's capture overhead would inflate. The baseline can be run more than once (`:baseline_runs`) to catch a flaky suite: runs that disagree abort with `:baseline_flaky` rather than let a flaky test manufacture false mutant kills. A consistently red baseline attempt can also be retried (`:baseline_retries`, default 0) to survive startup/load flakes without weakening `:baseline_runs`' mixed-outcome check. See those modules for the selection modes.
 
+  A project's `test` alias is read, not run for every mutant (`Mutare.Project.TestAlias`). The tasks it holds before `test` run once, ahead of the baseline, on each partition the mutants may use, and a failure there aborts with `:test_setup_failed`; every `mix test` after that runs the `test` task with the alias's arguments. An alias Mutare could not take apart stays in the sandbox instead: then no probe runs, only the plain baseline, and every mutant runs the alias as the baseline did.
+
   ## Unanimous kill reruns
 
   `:kill_runs` (`--kill-runs`, default 1) handles the narrower case where a residual flaky test appears only under one mutant's timing. Only kill outcomes are rerun, and every attempt must kill. If a later attempt passes, the mutant is recorded as `:survived`; if a later attempt persistently hits the harness, it remains `:harness_error`. Harness retries are the inner infrastructure layer; kill reruns combine settled test-suite verdicts.
@@ -67,7 +69,7 @@ defmodule Mutare.Runner do
   }
 
   alias Mutare.Options.Parallelism
-  alias Mutare.Project.{MixEval, TestLayout}
+  alias Mutare.Project.{MixEval, TestAlias, TestLayout}
   alias Mutare.Run.Context
 
   alias Mutare.Runner.{
@@ -79,6 +81,7 @@ defmodule Mutare.Runner do
     PartitionCheck,
     Partitions,
     RunCtx,
+    Setup,
     StageCheck,
     Stream
   }
@@ -97,6 +100,7 @@ defmodule Mutare.Runner do
            :compile_failed
            | :compile_timed_out
            | :dependency_failed
+           | :test_setup_failed
            | :baseline_failed
            | :baseline_flaky
            | :nothing_to_mutate
@@ -135,9 +139,10 @@ defmodule Mutare.Runner do
       including sites that will be ignored, poisoned, or skipped for no coverage.
       Unlike `:reporter`, this fires concurrently from every worker, and a site whose
       run is later discarded by an early stop still announces its start.
-    * `:on_phase` — called as the run enters `:compiling`, `:baseline`,
-      `:coverage_probe`, and `{:running, total}`. The baseline runs only when the probe
-      cannot stand for it.
+    * `:on_phase` — called as the run enters `:compiling`, `:test_setup` (only when
+      the project's `test` alias has tasks before `test`: `Mutare.Project.TestAlias`),
+      `:baseline`, `:coverage_probe`, and `{:running, total}`. The baseline runs only when
+      the probe cannot stand for it.
 
   `:on_phase` may also receive detail events:
 
@@ -169,7 +174,7 @@ defmodule Mutare.Runner do
       `test_paths:` to suggest), `app_scoped?` (an umbrella narrows
       whole-suite runs to the owning app and its dependents), `unscoped_ids` (the mutant
       ids whose whole-suite run it could not narrow, and which run the whole umbrella:
-      `Mutare.Project.app_test_scopes/5` says for which apps; empty unless
+      the scope must include all known covering files; empty unless
       `app_scoped?`), `unroutable` (how many of the `suite` count run the whole suite
       only because Mix cannot run their covering test files by path —
       `Mutare.Runner.CoverageProbe.route/2`), `broad_ids` (the mutant ids that run
@@ -286,11 +291,13 @@ defmodule Mutare.Runner do
       # Discovery evaluates the target's `mix.exs` files, as the compile does, so the
       # compile's wall-clock cap bounds it too.
       layout =
-        TestLayout.read(context.project, options.test_paths,
+        context.project
+        |> TestLayout.read(options.test_paths,
           schedulers: options.schedulers,
           partition: Partitions.entry(options.partition_env, 1),
           compile_cap: options.compile_timeout
         )
+        |> TestLayout.state_alias(context.project, options.test_alias)
 
       :ok = accept.(layout)
       lock = Sandbox.acquire_lock(root, context)
@@ -305,10 +312,13 @@ defmodule Mutare.Runner do
             cleanup_sandbox(sandbox, options)
             {:error, reason, detail}
 
-          {:ok, schema, sandbox, recovery} ->
+          {:ok, schema, sandbox, recovery, test_alias} ->
             # The one compile is done (the `{:compiled, ms}` covers any poison-recovery
             # rebuilds it took). A verbose reporter renders the timing; non-verbose ignores it.
             on_phase.({:compiled, System.monotonic_time(:millisecond) - compile_started})
+
+            # The alias as the sandbox holds it: opaque where it could not be replaced.
+            layout = %{layout | test_alias: test_alias}
 
             try do
               fun.(layout, schema, sandbox, Compile.Recovery.summary(recovery, schema.sites))
@@ -363,50 +373,53 @@ defmodule Mutare.Runner do
     options = context.options
     on_phase = Context.hook(context, :on_phase)
 
-    # Per-worker partition pool (e.g. `MIX_TEST_PARTITION`) for DB isolation across
-    # the concurrent runs; `:disabled` (the default) when `:partition_env` is unset.
-    # Sized to `workers` so each concurrency lane has one token. Lifecycle owned
-    # here: started before the run, stopped on every exit path.
-    partitions = Partitions.new(options.partition_env, options.workers)
+    # The baseline + coverage probe are sequential (pre-pool), so they share one
+    # fixed partition (`1`) — a partitioned suite still needs a valid database.
+    # Both also get the `:max_heap_mb` heap cap (`nil` when off), as every per-mutant run
+    # does (`MutantRun` reads it off `RunCtx.options`): running the baseline under the same
+    # cap the mutants get validates up front that the suite itself fits under it — a
+    # too-small cap fails the baseline loudly instead of minting false kills mid-run. (The
+    # one metamutant compile is deliberately *not* capped — see
+    # `Invocation.emulator_flags_env/1`.) Every run, like the compile, names the
+    # directory the sandbox copies (`Invocation.project_root_env/0`) and the project file
+    # Mix loads there (`Project`'s `project_file`). `MIX_TARGET` is inherited by all of
+    # them, as it was by discovery (`MixEval`'s "Target").
+    fixed_opts = [
+      partition: Partitions.entry(options.partition_env, 1),
+      max_heap_mb: options.max_heap_mb,
+      project_root: context.project.copy_root,
+      project_file: context.project.project_file
+    ]
 
-    # The deferred-diff hydrator (`nil` for the eager path). Lifecycle owned here like the
-    # partition pool: started before the run, stopped on every exit path. It re-renders a
-    # displayed survivor's diff code on demand, since the scan skipped it.
-    hydrate = Hydrate.maybe_new(schema, context)
+    # Both also take the mutants' `:schedulers` trim. The baseline then checks the suite is
+    # green at the concurrency a mutant run gets, and times it at a mutant run's speed,
+    # which the cap below is a multiple of. The probe records what the suite *executes*, and
+    # that can follow the scheduler count — a branch on `System.schedulers_online/0`,
+    # ExUnit's `max_cases` and the interleaving it allows — so it runs under the mutants'
+    # conditions too, or a mutant could be filed `:no_coverage` for a line every mutant run
+    # would execute. Only the one compile keeps the whole machine.
+    fixed_opts = [{:schedulers, options.schedulers} | fixed_opts]
 
-    # Whether each staged first stage passes alone with no mutant, asked once per stage.
-    # Owned here like the two above.
-    stage_checks = StageCheck.new()
+    with :ok <- run_setup(on_phase, sandbox, layout.test_alias, options, fixed_opts),
+         {:ok, prepared} <- prepare(schema, sandbox, context, layout.test_alias, fixed_opts) do
+      options = partition_options(options, layout.test_alias)
 
-    try do
-      # The baseline + coverage probe are sequential (pre-pool), so they share one
-      # fixed partition (`1`) — a partitioned suite still needs a valid database.
-      # Both also get the `:max_heap_mb` heap cap (`nil` when off), as every per-mutant run
-      # does (`MutantRun` reads it off `RunCtx.options`): running the baseline under the same
-      # cap the mutants get validates up front that the suite itself fits under it — a
-      # too-small cap fails the baseline loudly instead of minting false kills mid-run. (The
-      # one metamutant compile is deliberately *not* capped — see
-      # `Invocation.emulator_flags_env/1`.) Every run, like the compile, names the
-      # directory the sandbox copies (`Invocation.project_root_env/0`) and the project file
-      # Mix loads there (`Project`'s `project_file`). `MIX_TARGET` is inherited by all of
-      # them, as it was by discovery (`MixEval`'s "Target").
-      fixed_opts = [
-        partition: Partitions.entry(options.partition_env, 1),
-        max_heap_mb: options.max_heap_mb,
-        project_root: context.project.copy_root,
-        project_file: context.project.project_file
-      ]
+      # Per-worker partition pool (e.g. `MIX_TEST_PARTITION`) for DB isolation across
+      # the concurrent runs; `:disabled` (the default) when `:partition_env` is unset.
+      # Sized to `workers` so each concurrency lane has one token. Lifecycle owned
+      # here: started before the mutants run, stopped on every exit path.
+      partitions = Partitions.new(options.partition_env, options.workers)
 
-      # Both also take the mutants' `:schedulers` trim. The baseline then checks the suite is
-      # green at the concurrency a mutant run gets, and times it at a mutant run's speed,
-      # which the cap below is a multiple of. The probe records what the suite *executes*, and
-      # that can follow the scheduler count — a branch on `System.schedulers_online/0`,
-      # ExUnit's `max_cases` and the interleaving it allows — so it runs under the mutants'
-      # conditions too, or a mutant could be filed `:no_coverage` for a line every mutant run
-      # would execute. Only the one compile keeps the whole machine.
-      fixed_opts = [{:schedulers, options.schedulers} | fixed_opts]
+      # The deferred-diff hydrator (`nil` for the eager path). Lifecycle owned here like the
+      # partition pool. It re-renders a displayed survivor's diff code on demand, since the
+      # scan skipped it.
+      hydrate = Hydrate.maybe_new(schema, context)
 
-      with {:ok, prepared} <- prepare(schema, sandbox, context, fixed_opts) do
+      # Whether each staged first stage passes alone with no mutant, asked once per stage.
+      # Owned here like the two above.
+      stage_checks = StageCheck.new()
+
+      try do
         # Per owning app, the test dirs a whole-suite run may be narrowed to (the app +
         # its declared dependents). Empty for a single project, when nothing broad will
         # run, and when the probe could not show that the layout holds every test Mix ran
@@ -445,7 +458,7 @@ defmodule Mutare.Runner do
              unknown_exclusions: prepared.unknown_exclusions,
              umbrella?: context.project.umbrella?,
              app_scoped?: map_size(scopes) > 0,
-             unscoped_ids: unscoped_ids(schema.sites, scopes),
+             unscoped_ids: unscoped_ids(schema.sites, selection, scopes),
              unroutable: prepared.unroutable,
              broad_ids: CoverageProbe.broad_ids(selection)
            })}
@@ -507,13 +520,44 @@ defmodule Mutare.Runner do
         }
 
         finalize_run(run, options)
+      after
+        Partitions.stop(partitions)
+        Hydrate.stop(hydrate)
+        StageCheck.stop(stage_checks)
       end
-    after
-      Partitions.stop(partitions)
-      Hydrate.stop(hydrate)
-      StageCheck.stop(stage_checks)
     end
   end
+
+  # The setup tasks of a readable `test` alias, which no sandbox `mix test` runs any more
+  # (`Mutare.Runner.Setup`). An opaque alias still runs its own.
+  defp run_setup(_on_phase, _sandbox, {:opaque, _reason}, _options, _opts), do: :ok
+
+  defp run_setup(on_phase, sandbox, %TestAlias{} = test_alias, options, opts) do
+    if TestAlias.setup?(test_alias) do
+      on_phase.(:test_setup)
+      Setup.run(sandbox, test_alias, options, Keyword.take(opts, [:project_root, :project_file]))
+    else
+      :ok
+    end
+  end
+
+  # An opaque alias may pass `--partitions`, and Mix would then deal a different slice of
+  # the suite to each worker of a pool that varies `MIX_TEST_PARTITION`. Every mutant has to
+  # run what the baseline ran, so such a run keeps one worker, on the baseline's partition.
+  defp partition_options(
+         %Options{partition_env: "MIX_TEST_PARTITION", workers: n} = options,
+         {:opaque, _reason}
+       )
+       when n > 1 do
+    Logger.warning(
+      "Mutare: the project's `test` alias may pass --partitions, so the run uses one " <>
+        "worker to keep MIX_TEST_PARTITION=1 as in the baseline."
+    )
+
+    %{options | workers: 1}
+  end
+
+  defp partition_options(options, _test_alias), do: options
 
   # What the per-mutant phase starts from, under the fixed (pre-pool) run options `opts`
   # (partition, heap cap, schedulers, project root): the per-mutant selection, the test files
@@ -528,26 +572,42 @@ defmodule Mutare.Runner do
   # a plain baseline times it. Several `:baseline_runs` are a flakiness check of plain runs,
   # made first. A probe that is not green leaves the verdict to the plain baseline, which
   # tells a red suite (abort) from a probe problem (run-all).
-  defp prepare(schema, sandbox, %Context{options: options} = context, opts) do
+  #
+  # An opaque `test` alias gets neither a probe nor a selection: the alias runs in every
+  # `mix test`, where it may do anything, so what a probe recorded could not be trusted and
+  # a selection could not be relied on to run. Every mutant runs the baseline's invocation.
+  defp prepare(schema, sandbox, context, test_alias, opts)
+
+  defp prepare(schema, sandbox, %Context{options: options} = context, {:opaque, reason}, opts) do
+    with {:ok, baseline_ms} <-
+           run_baseline(Context.hook(context, :on_phase), sandbox, options, opts) do
+      selection = {:run_all, %{cause: :test_alias, reason: reason}}
+      found = found(selection, nil, nil, baseline_ms, context.project)
+      {:ok, prepared(found, baseline_ms, schema, options)}
+    end
+  end
+
+  defp prepare(schema, sandbox, %Context{options: options} = context, %TestAlias{}, opts) do
     on_phase = Context.hook(context, :on_phase)
 
     with {:ok, plain_ms} <- flakiness_baseline(on_phase, sandbox, options, opts),
          {:ok, found} <- covered(schema, sandbox, context, opts, plain_ms),
          {:ok, plain_ms} <- plain_timing(found, plain_ms, on_phase, sandbox, options, opts) do
-      baseline_ms = plain_ms || found.probe_ms
-
-      {:ok,
-       %{
-         selection: found.selection,
-         tests_ran: found.tests_ran,
-         unroutable: found.unroutable,
-         loaded_files: found.loaded_files,
-         test_modules: found.test_modules,
-         unknown_exclusions: found.unknown_exclusions,
-         cap: timeout_cap(baseline_ms, schema, options),
-         baseline_ms: baseline_ms
-       }}
+      {:ok, prepared(found, plain_ms || found.probe_ms, schema, options)}
     end
+  end
+
+  defp prepared(found, baseline_ms, schema, options) do
+    %{
+      selection: found.selection,
+      tests_ran: found.tests_ran,
+      unroutable: found.unroutable,
+      loaded_files: found.loaded_files,
+      test_modules: found.test_modules,
+      unknown_exclusions: found.unknown_exclusions,
+      cap: timeout_cap(baseline_ms, schema, options),
+      baseline_ms: baseline_ms
+    }
   end
 
   # `:baseline_runs` above 1 asks for a flakiness check of the whole suite before anything
@@ -645,9 +705,13 @@ defmodule Mutare.Runner do
   end
 
   # A file-level selection must run its test files the way the probe ran them.
+  defp route({:run_all, _degrade} = probed, :unknown, _project), do: {probed, 0}
+
   defp route(probed, tests_ran, project) do
-    ran_by = if tests_ran == :unknown, do: %{}, else: tests_ran.files
-    CoverageProbe.route(probed, &Project.test_file_routable?(project, ran_by, &1))
+    CoverageProbe.route(
+      probed,
+      &Project.test_file_routable?(project, tests_ran.files, &1, tests_ran.unnarrowable)
+    )
   end
 
   # Only broad umbrella runs need the graph. Read it where the suite's config is loaded.
@@ -660,6 +724,9 @@ defmodule Mutare.Runner do
          opts
        ) do
     if CoverageProbe.broad_runs?(selection) do
+      # The generated support app can also inherit filters in the shared VM.
+      # It has no test paths and belongs to none of the project's scopes.
+      unnarrowable = Map.take(unnarrowable, Map.keys(layout.paths))
       Enum.each(Enum.sort(unnarrowable), &warn_unnarrowable/1)
       graph = MixEval.read_graph(project, sandbox, opts)
       dirs = MapSet.new(Map.keys(unnarrowable))
@@ -681,31 +748,34 @@ defmodule Mutare.Runner do
     )
   end
 
-  defp unnarrowable_text(:function_load_filter),
+  defp unnarrowable_text(:inherited_filters),
     do:
-      "its test_load_filters: holds a function, and Mutare does not call one a second time " <>
-        "to learn which files `mix test` would load. Write the filter as a regex or a " <>
-        "file name to have those runs narrowed."
+      "the app may inherit ExUnit filters from an earlier app. Skipping that app's " <>
+        "test helper could change which tests run."
 
   defp unnarrowable_text(:respelled),
     do:
-      "it spells its test_paths: so that `mix test`, handed each directory by path, could " <>
-        "load other files than its suite did, or deal them to other partitions. Spell " <>
-        "each entry relative to the app (test_paths: [\"test\"]) to have those runs narrowed."
+      "its test_load_filters: are asked about each test file as test_paths: spells it, " <>
+        "and `mix test`, handed each directory by path, spells them relative to the app. " <>
+        "Spell each entry relative to the app (test_paths: [\"test\"]) to have those " <>
+        "runs narrowed."
 
-  defp unnarrowable_text(:partial),
-    do:
-      "its suite left out a test file its test directories hold, which `mix test` would " <>
-        "load when handed a whole directory. A test alias that passes `mix test` a narrower " <>
-        "path, or --partitions, does that; without it those runs are narrowed."
+  # The mutants whose whole-suite run stays the whole umbrella's because their
+  # app has no scope or it would omit a known covering file. Read as each run reads its
+  # selection (`MutantRun.selection/2`), so the display cannot say otherwise than the run
+  # does: a selective selection arrives narrowed (`CoverageProbe.scoped/4`), and what is
+  # still the whole suite there, staged or not, found no scope; run-all is narrowed per
+  # site. Empty where nothing is narrowed: every whole-suite run is whole there.
+  defp unscoped_ids(_sites, _selection, scopes) when map_size(scopes) == 0, do: MapSet.new()
 
-  # The mutants whose whole-suite run stays the whole umbrella's while other apps' are
-  # narrowed: `scopes` holds no set for their app (`Project.app_test_scopes/5`). Read with
-  # the reader each run uses (`MutantRun.selection/2`), so the display cannot say otherwise
-  # than the run does. Empty where nothing is narrowed: every whole-suite run is whole there.
-  defp unscoped_ids(_sites, scopes) when map_size(scopes) == 0, do: MapSet.new()
+  defp unscoped_ids(_sites, {:selective, outcomes}, _scopes) do
+    for {id, outcome} <- outcomes,
+        TestSelection.shape(outcome) == :suite,
+        into: MapSet.new(),
+        do: id
+  end
 
-  defp unscoped_ids(sites, scopes) do
+  defp unscoped_ids(sites, {:run_all, _degrade}, scopes) do
     for %Site{id: id, file: file} <- sites,
         TestSelection.narrow_to_app(:suite, file, scopes) == :suite,
         into: MapSet.new(),
@@ -722,8 +792,8 @@ defmodule Mutare.Runner do
   # tests the suite never runs, without the helper they need. A probe that left no dump
   # (`:unknown`) confirms nothing; its degrade line already says why. A misplaced file is
   # named in every project: one outside the layout because a test script there that a
-  # mutant breaks counts as a harness error, not a kill. A single app's suites are not
-  # checked: nothing narrows there, and an app with no test file leaves no dump to say.
+  # mutant breaks counts as a harness error, not a kill. Only umbrella runs narrow
+  # by directory, so only they need the layout's directories confirmed.
   defp layout_confirmed?(_project, _layout, :unknown), do: false
 
   defp layout_confirmed?(%Project{} = project, layout, %{files: files, suites: suites}) do

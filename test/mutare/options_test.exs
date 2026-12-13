@@ -192,6 +192,41 @@ defmodule Mutare.OptionsTest do
     end
   end
 
+  describe ":test_alias" do
+    test "defaults to nil: the alias is read from Mix" do
+      assert Options.new([]).test_alias == nil
+    end
+
+    test "takes task strings in the alias's own grammar, the last of them test" do
+      for entries <- [
+            ["test"],
+            ["ecto.create --quiet", "ecto.migrate --quiet", "test --no-start"]
+          ] do
+        assert Options.new(test_alias: entries).test_alias == entries
+      end
+    end
+
+    test "refuses what is not a list of strings" do
+      for bad <- [[], "test", [:test], [fn _ -> :ok end, "test"]] do
+        assert_raise ArgumentError, ~r/:test_alias must be nil or a non-empty list/, fn ->
+          Options.new(test_alias: bad)
+        end
+      end
+    end
+
+    test "refuses an alias Mutare could not take apart, saying why" do
+      for {entries, why} <- [
+            {["ecto.create"], "runs no task named `test`"},
+            {["test", "cmd echo done"], "runs tasks after `test`"},
+            {["test --partitions 2"], "gives `test` the argument --partitions"}
+          ] do
+        error = assert_raise ArgumentError, fn -> Options.new(test_alias: entries) end
+        assert Exception.message(error) =~ ":test_alias must be one Mutare can take apart"
+        assert Exception.message(error) =~ why
+      end
+    end
+  end
+
   describe ":exclude" do
     test "accepts a list of strings" do
       assert Options.new(exclude: ["lib/gen/**"]).exclude == ["lib/gen/**"]

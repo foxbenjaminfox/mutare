@@ -888,8 +888,8 @@ defmodule Mutare.Coverage.HelperTemplateTest do
     end
 
     test "serialises per-test names (by id) and the whole-file id set", %{dump: dump} do
-      # `by_test` is built purely from the per-test table (keyed by id, module ignored) and
-      # `wholefile` purely from the whole-file table — independent of `by_file`, so no attr/agg
+      # With no exclusions, `by_test` comes from the per-test table and
+      # `wholefile` from the whole-file table — independent of `by_file`, so no attr/agg
       # inserts (they would pollute the shared, accumulate-only `by_file` a sibling test asserts on).
       :ets.insert(H.test_table(), {{FakeDumpMod, :"test halves", 511}})
       :ets.insert(H.test_table(), {{FakeDumpMod, :"test doubles", 511}})

@@ -236,6 +236,46 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
                2
     end
 
+    test "leaves a `test` alias to replace in the module, for the hook to put in project/0" do
+      source = """
+      defmodule Example.MixProject do
+        use Mix.Project
+        def project, do: [app: :example, version: "0.1.0", aliases: [test: ["a", "test"]]]
+      end
+      """
+
+      entry = ~s(test --exclude "slow tests")
+      assert {:hooked, rendered} = CompilerOptions.project_source(source, {["a"], entry})
+
+      # Before the hook is registered, which reads them as it wraps project/0: the `test`
+      # entry, and the setup, ending in the task that does nothing. What Mix then runs is
+      # checked end to end (`coverage_runner_test`, "an alias's setup tasks").
+      assert rendered =~
+               ~S|Module.put_attribute(__MODULE__, :mutare_sandbox_test_alias, ["test --exclude \"slow tests\""])
+| <>
+                 ~S|  Module.put_attribute(__MODULE__, :mutare_sandbox_test_setup, ["a", "mutare_sandbox.test_setup"])
+| <>
+                 "  @before_compile :mutare_sandbox_compiler_options"
+
+      assert rendered =~ "Module.get_attribute(env.module, :mutare_sandbox_test_alias)"
+      assert rendered =~ "defmodule Mix.Tasks.MutareSandbox.TestSetup do"
+      assert CompilerOptions.setup_task() == "mutare_sandbox.test_setup"
+
+      # With nothing to put in place, the module gets no attribute and keeps its alias.
+      assert {:hooked, plain} = CompilerOptions.project_source(source)
+      refute plain =~ "Module.put_attribute"
+    end
+
+    test "declines a replacement it cannot render back as the same strings" do
+      source = "defmodule Example.MixProject do\n  def project, do: []\nend\n"
+
+      assert {:declined, ^source, "rewriting it would change its meaning"} =
+               CompilerOptions.project_source(source, {[], ~S(test --exclude a\b)})
+
+      assert {:declined, ^source, "rewriting it would change its meaning"} =
+               CompilerOptions.project_source(source, {[~S(cmd echo a\b)], "test"})
+    end
+
     test "declines a render that parses but reads back as a different program" do
       source = mix_project()
 
@@ -246,7 +286,7 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
             &(&1 |> Sourceror.to_string() |> String.replace("0.1.0", "0.2.0")),
             fn _ast -> source end
           ] do
-        assert CompilerOptions.project_source(source, render) ==
+        assert CompilerOptions.project_source(source, nil, render) ==
                  {:declined, source, "rewriting it would change its meaning"}
       end
     end
@@ -255,7 +295,7 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
       source = mix_project()
 
       assert {:declined, ^source, "the rewritten file does not parse (line " <> _} =
-               CompilerOptions.project_source(source, fn _ast -> "defmodule (" end)
+               CompilerOptions.project_source(source, nil, fn _ast -> "defmodule (" end)
     end
 
     test "declines, instead of escaping, when the rewrite raises, throws, or exits" do
@@ -266,7 +306,7 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
             {fn _ast -> throw(:boom) end, "the rewrite aborted (throw :boom)"},
             {fn _ast -> exit(:boom) end, "the rewrite aborted (exit :boom)"}
           ] do
-        assert CompilerOptions.project_source(source, render) == {:declined, source, reason}
+        assert CompilerOptions.project_source(source, nil, render) == {:declined, source, reason}
       end
     end
   end

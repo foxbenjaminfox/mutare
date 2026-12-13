@@ -420,21 +420,24 @@ defmodule Mutare.Coverage.HelperTemplate do
     end
   end
 
-  def dump(_suite_result) do
+  def dump(_stats) do
     # Every umbrella app's `after_suite` calls this; the ETS tables are shared and accumulate-only,
     # so each write is the full union and the last app to finish wins. The path is absolute (set by
     # the probe) so a per-app cwd doesn't scatter N partial dumps. An error must overwrite any
     # earlier dump too: leaving that file in place would let the reader trust stale coverage.
+    # Mix reapplies the command line's filters *after* requiring the helpers.
+    includes = List.wrap(Application.get_env(:ex_unit, :include))
     note_suite()
-    attribute_test_modules()
-    dump_path = System.get_env(@dump_path_env) || @dump_file
-    File.write!(dump_path, :erlang.term_to_binary(dump_payload()))
+    attribute_test_modules(includes)
+    File.write!(dump_path(), :erlang.term_to_binary(dump_payload()))
   end
+
+  defp dump_path, do: System.get_env(@dump_path_env) || @dump_file
 
   defp dump_payload do
     # Serialise plain data (lists, not `MapSet`s) so the reader makes no assumption about a
     # struct's wire representation. A missing table means capture failed, whereas existing
-    # empty tables mean no emitted mutant ran. Read all six successfully before producing a
+    # empty tables mean no emitted mutant ran. Read them all successfully before producing a
     # coverage map; otherwise write an explicit error without crashing the after-suite hook.
     with {:ok, aggregate} <- table_entries(@agg_table),
          {:ok, unlabeled} <- table_entries(@unlabeled_table),
@@ -445,7 +448,7 @@ defmodule Mutare.Coverage.HelperTemplate do
          {:ok, suites} <- table_entries(@suites_table) do
       aggregate = group(for {id} <- aggregate, do: id)
       unlabeled = for {id} <- unlabeled, do: id
-      wholefile = group(for {id} <- wholefile, do: id)
+      wholefile = group(wholefile_ids(wholefile, tests, runs))
 
       # Every hit of a test also enters the module table, so these are all the modules the
       # dump places in a file: each is asked for its source once.
@@ -474,15 +477,13 @@ defmodule Mutare.Coverage.HelperTemplate do
           {file, grouped_names(entries, fn mod, name -> {Atom.to_string(mod), name} end)}
         end)
 
-      # The test files whose modules were loaded and the test helpers Mix had
-      # required, when recording began (`Mutare.Coverage.Recorder.tables_ast/1` takes the
-      # snapshot). Each could have run code unrecorded, so the reader refuses the coverage when
-      # any is named.
+      # Each file seen at startup could have run code unrecorded, so the reader
+      # refuses the coverage when any is named.
       {modules, required} = :persistent_term.get(@unrecorded_key, {[], []})
       unrecorded = Enum.uniq(test_files(modules) ++ test_helpers(required)) |> Enum.sort()
 
       # Every test file the suite has run so far, each with the directory of the app whose
-      # suite loaded it, as `attribute_test_modules/0` claimed it. The runner checks these
+      # suite loaded it, as `attribute_test_modules/1` claimed it. The runner checks these
       # against the test directories it routes and narrows by.
       test_files = test_files(Enum.filter(:erlang.loaded(), &test_module?/1), runs)
 
@@ -499,8 +500,9 @@ defmodule Mutare.Coverage.HelperTemplate do
         miscounted: :persistent_term.get(@excluded_key, @none_excluded).miscounted,
         unrecorded: unrecorded,
         test_files: test_files,
-        suites: Map.new(suites, fn {dir, dirs, _unnarrowable} -> {dir, dirs} end),
-        unnarrowable: for({dir, _dirs, why} <- suites, why != nil, into: %{}, do: {dir, why})
+        suites: Map.new(suites, fn {app, suite} -> {app, suite.dirs} end),
+        unnarrowable:
+          for({app, suite} <- suites, suite.reason, into: %{}, do: {app, suite.reason})
       }
     end
   end
@@ -619,6 +621,24 @@ defmodule Mutare.Coverage.HelperTemplate do
     end
   end
 
+  # A name cannot override `:skip`: ExUnit checks the skip tag even when the test's name is
+  # included, and the names Mix is given replace the helper's includes. So a test of a
+  # suite that explicitly included `:skip` runs only with its file whole. (A name that
+  # would run a test the suite *excludes* is the selection's to catch, from `excluded`.)
+  defp wholefile_ids(wholefile, tests, runs) do
+    ids = for {id} <- wholefile, do: id
+    keep_files = for {mod, _dir, true} <- runs, into: MapSet.new(), do: mod
+
+    if MapSet.size(keep_files) == 0 do
+      ids
+    else
+      for {{mod, _name, id}} <- tests,
+          MapSet.member?(keep_files, mod),
+          into: MapSet.new(ids),
+          do: id
+    end
+  end
+
   # Root-relative, or absolute when a test file lies outside the root.
   defp test_files(modules) do
     modules |> Enum.flat_map(&List.wrap(source_file(&1))) |> Enum.uniq() |> Enum.sort()
@@ -636,7 +656,7 @@ defmodule Mutare.Coverage.HelperTemplate do
   # `%{file => app dirs}`: each loaded test module's file, with the root-relative directory
   # (`"."` for the root) of the suite that loaded it.
   defp test_files(modules, runs) do
-    ran_in = Map.new(runs)
+    ran_in = Map.new(runs, fn {mod, dir, _include_skip?} -> {mod, dir} end)
 
     Enum.reduce(modules, %{}, fn module, acc ->
       case source_file(module) do
@@ -1116,13 +1136,15 @@ defmodule Mutare.Coverage.HelperTemplate do
   # A module compiled `:deterministic` (`@compile`, or `ERL_COMPILER_OPTIONS` for a whole
   # build) records no source. An ExUnit case still knows the file it was defined in.
   defp source_file(mod) do
+    # Normalise against the probe's root, so a per-app cwd keeps the apps/<app>/ prefix.
+    if path = source_path(mod), do: Path.relative_to(path, root())
+  end
+
+  defp source_path(mod) do
     with {:module, _} <- Code.ensure_loaded(mod),
          info when is_list(info) <- mod.module_info(:compile),
          source when not is_nil(source) <- Keyword.get(info, :source) || case_file(mod) do
-      # Normalise against the absolute root (the umbrella/sandbox root the probe set), so an
-      # umbrella app's cwd doesn't strip the `apps/<app>/` prefix. Unset (single app) ⇒ cwd, i.e.
-      # the old `relative_to_cwd`.
-      relative(source)
+      to_string(source)
     else
       _ -> nil
     end
@@ -1142,6 +1164,33 @@ defmodule Mutare.Coverage.HelperTemplate do
   # The probe sets the root physical, as Mix's cwd and the compiler's sources are.
   defp root, do: System.get_env(@root_env) || File.cwd!()
 
+  @doc false
+  # Called once, from the first wrapped helper, as recording begins: the test modules
+  # already loaded and the files already required are what ran unrecorded.
+  # Code.required_files/0 omits a helper still running when it requires this one. Mix
+  # starts with the first configured directory, so a different first helper may already
+  # have run code.
+  def note_start(helper) do
+    project = Mix.Project
+    modules = Enum.filter(:erlang.loaded(), &test_module?/1)
+    required = Code.required_files()
+
+    helpers =
+      case test_dirs(project.config()) do
+        [dir | _] ->
+          first = Path.expand("test_helper.exs", dir)
+          if first == helper, do: required, else: [first | required]
+
+        [] ->
+          required
+      end
+
+    :persistent_term.put(@unrecorded_key, {modules, helpers})
+  end
+
+  defp test_dirs(config),
+    do: config[:test_paths] || if(File.dir?("test"), do: ["test"], else: [])
+
   # ---- Which app's suite ran each test module, and with which test paths ----------------------
   #
   # An umbrella runs each app's suite in one VM, from the app's directory, and Mix's project stack
@@ -1153,19 +1202,17 @@ defmodule Mutare.Coverage.HelperTemplate do
   # `dump/1` runs as each suite ends (ExUnit keeps the first wrapped helper's `after_suite`
   # callback across an umbrella's apps), so the test modules loaded by then that
   # no earlier call claimed are the ones this suite loaded, and the working directory names its
-  # app. An ExUnit formatter would see the same thing as each module starts, but `mix test`
-  # reconfigures ExUnit after the helper, and a `--formatter` on its command line (a test alias's)
-  # replaces every formatter the helper added.
+  # app.
 
   @doc false
   # Records the test directories the running suite uses, as Mix computes them (`Mix.Tasks.Test`:
   # a truthy `test_paths:`, or `test` when that directory exists), keyed by the suite's app
-  # directory, and why a narrowed run could not reproduce the suite, if it could not
-  # (`unnarrowable/2`).
+  # directory, and why a narrowed run could not reproduce the suite, if it could not.
   # Called by every helper Mutare wrapped, as it is evaluated, and by `dump/1` as each suite ends:
-  # an app with no test file runs no suite but still requires its helpers. Never raises, for the
-  # same reason as `attribute_test_modules/0`; a missing table leaves the app unrecorded, which
-  # the runner reads as unconfirmed.
+  # an app with no test file runs no suite but still requires its helpers, and an app whose
+  # helper another app already required evaluates none. Never raises, for the same reason as
+  # `attribute_test_modules/1`; a missing table leaves the app unrecorded, which the runner
+  # reads as unconfirmed.
   def note_suite do
     # A module held in a variable: the target's app does not depend on `:mix`, which a literal
     # remote call would warn about.
@@ -1173,15 +1220,32 @@ defmodule Mutare.Coverage.HelperTemplate do
 
     if Code.ensure_loaded?(project) and function_exported?(project, :config, 0) do
       config = project.config()
-      dirs = config[:test_paths] || if File.dir?("test"), do: ["test"], else: []
+      dirs = test_dirs(config)
       root = root()
       relative = &(&1 |> Path.expand() |> Path.relative_to(root))
-
       app = relative.(File.cwd!())
-      # Only an umbrella's runs are narrowed to an app, so a single app's suite (at the
-      # root) is not checked.
-      why = if app != ".", do: unnarrowable(config, dirs)
-      :ets.insert(@suites_table, {app, Enum.map(dirs, relative), why})
+
+      # Only on first sight, before a second helper sees the first one's filters in this app.
+      inherited_filters? =
+        case :ets.lookup(@suites_table, app) do
+          [] -> inherited_filters?(app)
+          [{^app, suite}] -> suite.inherited_filters?
+        end
+
+      reason =
+        cond do
+          inherited_filters? -> :inherited_filters
+          app != "." and respelled?(config, dirs) -> :respelled
+          true -> nil
+        end
+
+      suite = %{
+        dirs: Enum.map(dirs, relative),
+        inherited_filters?: inherited_filters?,
+        reason: reason
+      }
+
+      :ets.insert(@suites_table, {app, suite})
     end
 
     :ok
@@ -1189,109 +1253,41 @@ defmodule Mutare.Coverage.HelperTemplate do
     ArgumentError -> :ok
   end
 
-  # Why a run handed each of `dirs` relative to the app, as a narrowed umbrella run hands them,
-  # could not reproduce the running suite, or `nil` when it could. The reasons are
-  # `Mutare.Coverage`'s `t:Mutare.Coverage.unnarrowable/0`, and the runner tells the user
-  # each one's remedy.
-  #
-  # A function in `test_load_filters:` comes first, since neither later check can be made
-  # with one: Mix called it once per file in its task process, and a second call from here
-  # need not answer alike, or return at all. So which files a narrowed run would load from
-  # such an app is not known, and the app is not narrowed.
-  defp unnarrowable(config, dirs) do
-    cond do
-      function_load_filter?(config) -> :function_load_filter
-      respelled?(config, dirs) -> :respelled
-      partial?(config, dirs) -> :partial
-      true -> nil
-    end
+  # The first wrapper in an app runs before its own helpers configure ExUnit.
+  # Filters already present can belong to a previous app that Mix would skip
+  # when given just this app's files or directories. Once an app inherits
+  # filters, even an empty list can depend on earlier helpers: skipping the
+  # one that cleared the filters could bring them back.
+  defp inherited_filters?(app) do
+    app != "." and :ets.info(@suites_table, :size) > 0 and
+      (:ets.match_object(@suites_table, {:_, %{inherited_filters?: true}}, 1) != :"$end_of_table" or
+         Enum.any?([:include, :exclude, :only_test_ids], fn key ->
+           Application.get_env(:ex_unit, key) not in [nil, []]
+         end))
   end
 
-  defp function_load_filter?(config),
-    do: load_filters?() and Enum.any?(config[:test_load_filters] || [], &is_function/1)
-
   # Whether a run handed each of `dirs` relative to the app, as a narrowed umbrella run hands
-  # them, could load or partition other files than the suite's own run, which spells each file
-  # from its test path as written. Mix matches `test_load_filters:` against that spelling, so with
-  # filters only the app-relative spelling itself is safe. `--partitions` deals files out in
-  # sorted order, which a prefix every path shares cannot change but differing ones can.
+  # them, could load other files than the suite's own run, which spells each file from its
+  # test path as written. Mix asks `test_load_filters:` (regexes, names and functions alike)
+  # about that spelling, and nothing else that decides what loads reads it: the default
+  # filter is a suffix, `test_pattern` a basename wildcard, and an ignore filter only
+  # decides whether Mix warns about a file it does not load.
   defp respelled?(config, dirs) do
     cwd = File.cwd!()
 
-    prefixes =
-      Enum.map(dirs, fn dir ->
-        relative = dir |> Path.expand() |> Path.relative_to(cwd)
-
-        if String.ends_with?(dir, relative),
-          do: binary_part(dir, 0, byte_size(dir) - byte_size(relative))
-      end)
-
-    case Enum.uniq(prefixes) do
-      [] -> false
-      [""] -> false
-      [prefix] when is_binary(prefix) -> !!config[:test_load_filters]
-      _differing_or_unshared -> true
-    end
+    !!config[:test_load_filters] and
+      Enum.any?(dirs, &(&1 |> Path.expand() |> Path.relative_to(cwd) != &1))
   end
-
-  # Whether the suite left out a file its test paths hold, as a `mix test` given no path loads
-  # them (`suite_files/3`), and Mix requires each into `Code.required_files/0`. A test alias
-  # that hands `mix test` a narrower path leaves some out, and a narrowed run, handing the
-  # whole directory, would run them. The helper's own call comes before the suite has loaded
-  # anything, so an app is partial until its suite ends, and stays so if it never does.
-  defp partial?(config, dirs) do
-    required = MapSet.new(Code.required_files())
-
-    config
-    |> suite_files(dirs, load_filters?())
-    |> Enum.any?(&(not MapSet.member?(required, Path.expand(&1))))
-  end
-
-  @doc false
-  # The files a `mix test` given no path loads from the test paths `dirs`, each spelled as its
-  # path spells it (`Mix.Tasks.Test`). `load_filters?` says which Mix is choosing. From 1.19,
-  # Mix takes each `test_pattern` match under a directory (any `.ex` or `.exs` by default), or
-  # the path itself when it is a file, and loads those `test_load_filters:` accepts
-  # (`_test.exs` files by default). Before 1.19 it knows no load filters and loads every
-  # `test_pattern` match, `*_test.exs` by default: filtering those by a default it never
-  # applies would leave a `test_pattern: "*_spec.exs"` suite with no file to have left out.
-  #
-  # The filters hold no function: `unnarrowable/2` answers for a suite with one before it
-  # asks this.
-  def suite_files(config, dirs, load_filters?) do
-    pattern = config[:test_pattern] || if(load_filters?, do: "*.{ex,exs}", else: "*_test.exs")
-    files = Enum.flat_map(dirs, &test_path_files(&1, pattern))
-
-    if load_filters? do
-      filters = config[:test_load_filters] || [~r/_test\.exs\z/]
-      Enum.filter(files, fn file -> Enum.any?(filters, &matches?(&1, file)) end)
-    else
-      files
-    end
-  end
-
-  # Whether the running Mix reads `test_load_filters:`, which 1.19 introduced with the wider
-  # default `test_pattern`. Mix is versioned with Elixir, and a 1.19 prerelease has them.
-  defp load_filters?, do: Version.match?(System.version(), ">= 1.19.0-0")
-
-  defp test_path_files(path, pattern) do
-    cond do
-      File.dir?(path) -> Path.wildcard("#{path}/**/#{pattern}")
-      File.regular?(path) -> [path]
-      true -> []
-    end
-  end
-
-  defp matches?(%Regex{} = regex, file), do: Regex.match?(regex, file)
-  defp matches?(binary, file) when is_binary(binary), do: file == binary
 
   # Claims every loaded test module no earlier call claimed for the running suite's app
-  # directory. Never raises: `dump/1` must still write, and a missing table is reported there.
-  defp attribute_test_modules do
+  # directory, with whether that suite included `:skip` (`wholefile_ids/3`). Never raises:
+  # `dump/1` must still write, and a missing table is reported there.
+  defp attribute_test_modules(includes) do
     dir = Path.relative_to(File.cwd!(), root())
+    include_skip? = Enum.any?(includes, &(&1 == :skip or match?({:skip, _}, &1)))
 
-    for module <- :erlang.loaded(), test_module?(module) do
-      :ets.insert_new(@runs_table, {module, dir})
+    for module <- :erlang.loaded(), test_module?(module), not :ets.member(@runs_table, module) do
+      :ets.insert_new(@runs_table, {module, dir, include_skip?})
     end
 
     :ok

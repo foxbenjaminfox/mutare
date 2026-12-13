@@ -65,7 +65,8 @@ defmodule Mutare.Runner.MutantRun do
   run decided it (`Mutare.TestSelection.decided_by/2` recovers it). A selective selection
   arrives narrowed (`Mutare.Runner.CoverageProbe.scoped/4`); run-all is narrowed here.
   """
-  @spec selection(RunCtx.t(), Site.t()) :: TestSelection.t()
+  @spec selection(RunCtx.t(), Site.t()) ::
+          TestSelection.runnable() | TestSelection.staged() | :no_coverage
   def selection(%RunCtx{selection: {:run_all, _degrade}} = ctx, site),
     do: TestSelection.narrow_to_app(:suite, site.file, ctx.scopes)
 

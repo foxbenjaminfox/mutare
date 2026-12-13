@@ -233,8 +233,11 @@ defmodule Mutare.FailureWitnessRunnerTest do
     end
     """)
 
+    # An alias that passes `--formatter` is one Mutare leaves in place
+    # (`Mutare.Project.TestAlias`), so the run takes no probe and the mutant runs the whole
+    # suite.
     assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
-    assert [%{status: :survived, selection: :tests}] = run.results
+    assert [%{status: :survived, selection: :suite}] = run.results
   end
 
   test "a case module no suite runs is not missed from a run of its file", %{

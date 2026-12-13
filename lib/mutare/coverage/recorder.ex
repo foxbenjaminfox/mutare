@@ -472,12 +472,19 @@ defmodule Mutare.Coverage.Recorder do
   what the helper loaded.
 
   The `:harness` bootstrap also notes which ExUnit test modules are already loaded and
-  which `test_helper.exs` files Mix has already required. An earlier helper can itself
-  call code under test, even in a single app whose tests have yet to load. In an umbrella
-  it can also signal a whole unrecorded suite whose scripts define no test module.
-  The dump names these files so `Mutare.Coverage.read_dump/2` refuses incomplete
-  coverage. `:fixture` tables are created by Mutare's own tests, while test modules are
-  loaded, so they note nothing.
+  which files have been required (`HelperTemplate.note_start/1`): what ran before
+  recording began. Mutare wraps the helper of every test directory it read, and Mix
+  requires an app's helpers before its tests, so any test module or `test_helper.exs`
+  there belongs to a suite, or an earlier helper, that the layout misread. The bootstrap
+  also compares the first wrapper's filename with the first helper Mix must load, in case
+  an earlier helper is still running. An earlier helper can itself call code under test,
+  even before any test loads. The dump names these files so `Mutare.Coverage.read_dump/2`
+  refuses incomplete coverage. `:fixture` tables are created by Mutare's own tests, while
+  test modules are loaded, so they note nothing.
+
+  Every wrapped helper notes its suite before running user code: the app's first wrapper
+  can still see filters left by an earlier umbrella app, and an app with no test files may
+  never run an after-suite callback.
   """
   @spec tables_ast(:harness | :fixture) :: Macro.t()
   def tables_ast(scope) when scope in [:harness, :fixture] do
@@ -495,6 +502,8 @@ defmodule Mutare.Coverage.Recorder do
           ],
           do: Map.fetch!(runtime, key)
 
+    note_suite = if scope == :harness, do: quote(do: unquote(@helper_module).note_suite())
+
     quote do
       if :persistent_term.get(unquote(runtime.mode_key), false) do
         if :ets.whereis(unquote(runtime.agg_table)) == :undefined do
@@ -502,9 +511,10 @@ defmodule Mutare.Coverage.Recorder do
             :ets.new(table, [:named_table, :public, :set, write_concurrency: true])
           end
 
-          (unquote_splicing(unrecorded_ast(scope, runtime)))
+          (unquote_splicing(unrecorded_ast(scope)))
         end
 
+        unquote(note_suite)
         :persistent_term.put(unquote(runtime.track_key), true)
         :persistent_term.put(unquote(runtime.helper_start_key), :erlang.loaded())
       end
@@ -512,16 +522,12 @@ defmodule Mutare.Coverage.Recorder do
   end
 
   # Statements spliced after table creation: none for `:fixture`.
-  defp unrecorded_ast(:fixture, _runtime), do: []
+  defp unrecorded_ast(:fixture), do: []
 
-  defp unrecorded_ast(:harness, runtime) do
+  defp unrecorded_ast(:harness) do
     [
       quote do
-        :persistent_term.put(
-          unquote(runtime.unrecorded_key),
-          {Enum.filter(:erlang.loaded(), &function_exported?(&1, :__ex_unit__, 0)),
-           Code.required_files()}
-        )
+        unquote(@helper_module).note_start(__ENV__.file)
       end
     ]
   end
@@ -593,9 +599,6 @@ defmodule Mutare.Coverage.Recorder do
   worker (`HelperTemplate.trace/2`).
 
   The dump notes which app's suite loaded each test module as each suite ends.
-  The helper also notes the test directories its app's suite uses, as Mix computes
-  them with the config loaded, since an app with no test file runs no suite to
-  note them at its end.
   """
   @spec after_suite_ast() :: Macro.t()
   def after_suite_ast do
@@ -604,7 +607,6 @@ defmodule Mutare.Coverage.Recorder do
 
     quote do
       if :persistent_term.get(unquote(mode_key), false) do
-        unquote(helper).note_suite()
         unquote(helper).helpers_loaded()
 
         Code.put_compiler_option(

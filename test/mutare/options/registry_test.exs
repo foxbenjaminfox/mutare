@@ -101,6 +101,7 @@ defmodule Mutare.Options.RegistryTest do
              {"within_lines", "(all lines)"},
              {"test_selection", "tests"},
              {"test_paths", "read from Mix"},
+             {"test_alias", "read from Mix"},
              {"workers", to_string(System.schedulers_online() |> div(2) |> min(4) |> max(1))},
              {"schedulers", "#{Options.new([]).schedulers} per worker"},
              {"partition_env", "(off)"},

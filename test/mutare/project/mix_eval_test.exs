@@ -4,7 +4,7 @@ defmodule Mutare.Project.MixEvalTest do
   use ExUnit.Case, async: true, group: :subprocess_1
 
   alias Mutare.Project
-  alias Mutare.Project.{MixEval, TestLayout, TestPathsError}
+  alias Mutare.Project.{MixEval, TestAlias, TestLayout, TestPathsError}
 
   @names [:core, :web, :solo]
   @umbrella %Project{
@@ -18,20 +18,24 @@ defmodule Mutare.Project.MixEvalTest do
 
   describe "decode/2 — the `mix eval` output contract" do
     test "a single app's test paths, keyed by its directory, beside what the target printed" do
-      output = "warning: something the target printed\n" <> line({:single, ["spec", "test"]})
+      output = "warning: something the target printed\n" <> line({:single, ["spec", "test"], nil})
 
       assert MixEval.decode(output, %Project{copy_root: "x"}) ==
-               %TestLayout{paths: %{"." => ["spec", "test"]}}
+               %TestLayout{
+                 test_alias: %Mutare.Project.TestAlias{},
+                 paths: %{"." => ["spec", "test"]}
+               }
     end
 
     test "an umbrella's test paths per app, including paths outside the app" do
       apps = [
-        {"apps/core", ["apps/core/test"]},
-        {"apps/web", ["apps/web/spec", "integration/web"]},
-        {"apps/solo", []}
+        {"apps/core", ["apps/core/test"], nil},
+        {"apps/web", ["apps/web/spec", "integration/web"], nil},
+        {"apps/solo", [], nil}
       ]
 
-      assert MixEval.decode(line({:umbrella, apps}), @umbrella) == %TestLayout{
+      assert MixEval.decode(line({:umbrella, nil, apps}), @umbrella) == %TestLayout{
+               test_alias: %Mutare.Project.TestAlias{},
                paths: %{
                  "apps/core" => ["apps/core/test"],
                  "apps/web" => ["apps/web/spec", "integration/web"],
@@ -40,10 +44,44 @@ defmodule Mutare.Project.MixEvalTest do
              }
     end
 
+    test "each project's `test` alias, taken apart" do
+      phoenix = ["ecto.create --quiet", "ecto.migrate --quiet", "test"]
+
+      assert %TestLayout{test_alias: test_alias} =
+               MixEval.decode(line({:single, ["test"], phoenix}), %Project{copy_root: "x"})
+
+      assert test_alias == %TestAlias{
+               projects: %{"." => {["ecto.create --quiet", "ecto.migrate --quiet"], "test"}}
+             }
+
+      apps = [
+        {"apps/core", ["apps/core/test"], phoenix},
+        {"apps/web", ["apps/web/test"], ["test --no-start"]},
+        {"apps/solo", [], nil}
+      ]
+
+      assert %TestLayout{test_alias: test_alias} =
+               MixEval.decode(line({:umbrella, ["deps.loadpaths", "test"], apps}), @umbrella)
+
+      assert test_alias == %TestAlias{
+               projects: %{
+                 "." => {["deps.loadpaths"], "test"},
+                 "apps/core" => {["ecto.create --quiet", "ecto.migrate --quiet"], "test"},
+                 "apps/web" => {[], "test --no-start"}
+               }
+             }
+
+      # One alias Mutare cannot take apart makes the project's opaque.
+      apps = List.replace_at(apps, 1, {"apps/web", ["apps/web/test"], :opaque})
+
+      assert %TestLayout{test_alias: {:opaque, {"apps/web", :function}}} =
+               MixEval.decode(line({:umbrella, nil, apps}), @umbrella)
+    end
+
     test "a project that chooses its own target is asked to name it" do
       error =
         assert_raise TestPathsError, fn ->
-          MixEval.decode(line({:single, ["test"]}, {"board", "device"}), %Project{})
+          MixEval.decode(line({:single, ["test"], nil}, {"board", "device"}), %Project{})
         end
 
       assert Exception.message(error) =~
@@ -52,25 +90,25 @@ defmodule Mutare.Project.MixEvalTest do
       assert Exception.message(error) =~ "MIX_TARGET=board mix mutare"
 
       assert_raise TestPathsError, ~r/`mix test` and `mix compile` the Mix target board/, fn ->
-        MixEval.decode(line({:single, ["test"]}, {"board", "board"}), %Project{})
+        MixEval.decode(line({:single, ["test"], nil}, {"board", "board"}), %Project{})
       end
     end
 
     test "a test path that leaves the project is refused" do
       for path <- ["../elsewhere/test", "/abs/test"] do
         assert_raise TestPathsError, ~r/leaves the project/, fn ->
-          MixEval.decode(line({:single, [path]}), %Project{})
+          MixEval.decode(line({:single, [path], nil}), %Project{})
         end
       end
     end
 
     test "Mix disagreeing with the files on the project's shape raises" do
       assert_raise TestPathsError, ~r/disagree on whether "u" is an umbrella/, fn ->
-        MixEval.decode(line({:single, ["test"]}), @umbrella)
+        MixEval.decode(line({:single, ["test"], nil}), @umbrella)
       end
 
       assert_raise TestPathsError, ~r/disagree/, fn ->
-        MixEval.decode(line({:umbrella, []}), %Project{})
+        MixEval.decode(line({:umbrella, nil, []}), %Project{})
       end
     end
 
@@ -123,12 +161,15 @@ defmodule Mutare.Project.MixEvalTest do
         })
 
       assert MixEval.read(Project.resolve(custom)) ==
-               %TestLayout{paths: %{"." => ["spec", "integration/test"]}}
+               %TestLayout{
+                 test_alias: %Mutare.Project.TestAlias{},
+                 paths: %{"." => ["spec", "integration/test"]}
+               }
 
       %{project: plain} = Mutare.Test.Project.build(:mix_eval_plain, %{})
 
       assert MixEval.read(Project.resolve(plain)) ==
-               %TestLayout{paths: %{"." => ["test"]}}
+               %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: %{"." => ["test"]}}
     end
 
     test "an umbrella child named mutare_target loads even when scratch falls back to system temp" do
@@ -148,6 +189,7 @@ defmodule Mutare.Project.MixEvalTest do
       File.write!(build, "blocked")
 
       assert MixEval.read(Project.resolve(over.umbrella)) == %TestLayout{
+               test_alias: %Mutare.Project.TestAlias{},
                paths: %{
                  "apps/mutare_target" => ["apps/mutare_target/spec"],
                  "apps/solo" => []
@@ -178,6 +220,7 @@ defmodule Mutare.Project.MixEvalTest do
       before = File.ls!(root) |> Enum.sort()
 
       assert MixEval.read(Project.resolve(root)) == %TestLayout{
+               test_alias: %Mutare.Project.TestAlias{},
                paths: %{"." => ["test"]}
              }
 
@@ -189,6 +232,7 @@ defmodule Mutare.Project.MixEvalTest do
       File.rename!(Path.join(root, "mix.exs"), Path.join(root, "mix.ci.exs"))
 
       assert MixEval.read(Project.resolve(root, project_file: "mix.ci.exs")) == %TestLayout{
+               test_alias: %Mutare.Project.TestAlias{},
                paths: %{"." => ["test"]}
              }
 
@@ -268,7 +312,10 @@ defmodule Mutare.Project.MixEvalTest do
             """
           })
 
-        assert MixEval.read(Project.resolve(root)) == %TestLayout{paths: %{"." => ["test"]}}
+        assert MixEval.read(Project.resolve(root)) == %TestLayout{
+                 test_alias: %Mutare.Project.TestAlias{},
+                 paths: %{"." => ["test"]}
+               }
       end
     end
 
@@ -323,6 +370,7 @@ defmodule Mutare.Project.MixEvalTest do
       )
 
       assert MixEval.read(Project.resolve(root)) == %TestLayout{
+               test_alias: %Mutare.Project.TestAlias{},
                paths: %{"." => ["spec"]}
              }
     end

@@ -440,9 +440,8 @@ defmodule Mutare.Report.LiveTest do
                  "process no test owns (a spawned process, a setup's on_exit, work still " <>
                  "running after its test), where any test might see its effects",
                "  ↺ 2 of 131 covered mutants run the whole suite: mix test cannot run their " <>
-                 "covering test files by path as the probe ran them (a path holding a ':', a " <>
-                 "test directory outside its umbrella app, or a file the probe did not see " <>
-                 "run under exactly one app)"
+                 "covering test files by path as the probe ran them (a line filter in a path, " <>
+                 "ambiguous umbrella routing, or ExUnit filters an umbrella app inherits)"
              ]
 
       assert [line] = Lines.coverage_notes(coverage(suite: 1, unroutable: 1), false)
@@ -511,6 +510,21 @@ defmodule Mutare.Report.LiveTest do
 
       assert [line] = Lines.coverage_notes(unreadable, false)
       assert line =~ "⚠ coverage dump unreadable (:bad_shape)"
+
+      opaque =
+        coverage(run_all?: true, degrade: %{cause: :test_alias, reason: {".", :function}})
+
+      assert [line] = Lines.coverage_notes(opaque, false)
+
+      assert line =~
+               "⚠ no coverage probe, because the `test` alias of the project holds a function"
+
+      assert line =~ ~s|state one in .mutare.exs: test_alias: ["ecto.create --quiet"|
+      assert line =~ "every covered mutant runs the whole suite"
+
+      unread = coverage(run_all?: true, degrade: %{cause: :test_alias, reason: :unread})
+      assert [line] = Lines.coverage_notes(unread, false)
+      assert line =~ ~s|State the alias beside test_paths: in .mutare.exs (test_alias: ["test"]|
 
       missing = coverage(run_all?: true, degrade: %{cause: :dump_unreadable, error: :enoent})
       assert [line] = Lines.coverage_notes(missing, false)

@@ -122,10 +122,9 @@ defmodule Mutare.Project do
   @doc """
   Per mutate-scope app, the root-relative test dirs (`layout`'s paths) a broad (whole-suite) run
   may be narrowed to: the app itself plus every app that (transitively) depends on
-  it. A mutant in app A can only be killed by a test that executes A's code, and a
-  sibling executes A's code only through a declared dependency — so this set is a
-  safe superset of A's possible killers; narrowing below it would risk a false
-  survivor, so we never do.
+  it. This assumes siblings declare the dependencies they use. Mix also puts
+  undeclared siblings on the code path, so `Mutare.TestSelection.narrow_to_app/3`
+  rejects a scope that would omit a file known to cover the mutant.
 
   The graph is the **declared** inter-app graph, `%{app => [apps it depends on]}`,
   as `Mutare.Project.MixEval` reads it from Mix (nodes and deps outside the
@@ -190,7 +189,8 @@ defmodule Mutare.Project do
 
   Mix reads a positive line number after a `:` as a filter, even after `--`, so a path
   it would read that way is unroutable (`spec:2:cases/a_test.exs` runs `spec`, line 2).
-  Otherwise any file is routable in a single app.
+  An umbrella app can inherit ExUnit filters from a helper that Mix would skip, which
+  the probe flags in `unnarrowable`.
 
   In an umbrella, Mix hands a file under `apps/<app>/` to that app alone, and every other
   argument to each app verbatim, read from the app's own directory, where a root-relative
@@ -202,13 +202,17 @@ defmodule Mutare.Project do
   `test_paths:` without the config Mix gives it. `Mutare.Runner` widens the selections
   naming any other file to the whole suite (`Mutare.Runner.CoverageProbe.route/2`).
   """
-  @spec test_file_routable?(t(), %{Path.t() => [Path.t()]}, Path.t()) :: boolean()
-  def test_file_routable?(%__MODULE__{umbrella?: false}, _ran_by, file),
+  @spec test_file_routable?(t(), %{Path.t() => [Path.t()]}, Path.t(), %{
+          Path.t() => Mutare.Coverage.unnarrowable()
+        }) :: boolean()
+  def test_file_routable?(project, ran_by, file, unnarrowable \\ %{})
+
+  def test_file_routable?(%__MODULE__{umbrella?: false}, _ran_by, file, _unnarrowable),
     do: literal_test_path?(file)
 
-  def test_file_routable?(%__MODULE__{umbrella?: true}, ran_by, file) do
+  def test_file_routable?(%__MODULE__{umbrella?: true}, ran_by, file, unnarrowable) do
     case Map.get(ran_by, file, []) do
-      [dir] -> routed_to?(file, dir)
+      [dir] -> unnarrowable[dir] != :inherited_filters and routed_to?(file, dir)
       _none_or_shared -> false
     end
   end

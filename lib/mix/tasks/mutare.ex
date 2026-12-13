@@ -349,7 +349,26 @@ defmodule Mix.Tasks.Mutare do
       config :my_app, MyApp.Repo,
         database: "my_app_test\#{System.get_env("MIX_TEST_PARTITION")}"
 
-  You must pre-create and migrate the `--workers` partitioned databases (just as is required by `mix test --partitions`). The pool recycles ids across the run, so `--workers 4` needs four databases, not one per mutant; the compile, baseline and coverage probe use partition `1`.
+  The `--workers` partitioned databases must exist and be migrated (just as `mix test --partitions` requires). A `test` alias that creates and migrates the database does so for every partition: Mutare runs the tasks the alias lists before `test` once per partition (see "The `test` alias" below). Without such an alias, pre-create them. The pool recycles ids across the run, so `--workers 4` needs four databases, not one per mutant; the compile, baseline and coverage probe use partition `1`.
+
+  An alias Mutare cannot take apart stays in place, and since it could pass `--partitions`, which deals each database slot different tests, a `--partition-db` run then warns and uses one worker on partition `1`. To vary only the database there, use a separate variable with `--partition-env`.
+
+  ## The `test` alias
+
+  Many projects alias `test` to prepare the environment first:
+
+      # mix.exs
+      aliases: [test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]]
+
+  Mutare reads the alias from `mix.exs` and takes it apart. The tasks before `test` run once, with no mutant active, before the baseline (once per partition under `--partition-db`), and every `mix test` in the sandbox then runs the `test` task with the arguments the alias gives it (`test --no-start`) and nothing else. So a mutant's run does not repeat the setup, and a setup task never runs under a mutant. An umbrella app's alias is read the same way, and Mix runs the setup tasks as `mix test` would have: each in the project it ran in, the apps in the same order, a task that runs at the umbrella root once.
+
+  The setup runs once per run, not once per mutant: a suite that relies on its alias to reset state before every `mix test` (an `ecto.drop` at the front, say) should reset it in `test_helper.exs` instead.
+
+  An alias has to be task strings, the last of them `test`, whose arguments are among `--no-start`, `--include`, `--exclude`, `--seed`, `--max-cases`, `--timeout`, `--trace`, `--no-color`, `--preload-modules`, `--no-compile` and the `--no-*-check` switches. Anything else Mutare cannot take apart: a function, tasks after `test`, `test` run twice, or an argument that chooses files or changes how the run reports (`--only`, `--partitions`, `--formatter`, a path). The run then keeps the alias and says so. It takes no coverage, so every mutant runs the whole suite through the alias, as the baseline did, and none is skipped as uncovered. To get test selection back, write the alias in the readable shape, or state one for Mutare alone in `.mutare.exs`, in the same grammar:
+
+      test_alias: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]
+
+  The stated alias stands for the alias of the whole project (in an umbrella, the root's and every app's): its setup runs at the root, where an entry such as `"do --app my_app ecto.create --quiet"` reaches one app. A `test_paths:` entry in `.mutare.exs` keeps Mutare from evaluating `mix.exs`, so it cannot read the alias either; state it with `test_alias:` (`["test"]` for a project with none).
 
   Only partition `1` is checked before the mutants run: a missing or unmigrated database for any other partition makes every mutant run there fail, and those failures are recorded as kills, inflating the score. After the run, Mutare takes each other partition's fastest kill and reruns its tests on that partition with no mutant active. If they fail (on every `--kill-runs` attempt, so a suite you have called flaky is given the same benefit of the doubt as its kills), or the application won't start, the same tests are run on partition `1`; if they pass there, Mutare warns that the partition's kills may be false. If they fail there too, the tests fail when run on their own, whatever the partition, and Mutare warns about that instead. Only one kill's tests are rerun, so a partition broken for some tests but not those may go unnoticed.
 
@@ -451,6 +470,12 @@ defmodule Mix.Tasks.Mutare do
         # each entry relative to that directory (an app left out gets Mix's default,
         # test/ when it has one)
         # test_paths: [my_app: ["test", "integration"]],
+        # what the project's `test` alias does: omitted, as here, it is read from mix.exs
+        # with the test paths. Its tasks before `test` run once before the baseline, and
+        # every `mix test` in the sandbox then runs the `test` task with the alias's own
+        # arguments. Stated here, for an alias Mutare cannot take apart (a function, say),
+        # it stands for the alias of the whole project, in the same grammar
+        # test_alias: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
         # :tests runs only the individual test cases covering each mutant; :coverage
         # runs whole covering files (opt-out for stateful async:false suites); :full
         # runs the whole suite for every covered mutant

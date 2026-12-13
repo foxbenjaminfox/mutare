@@ -73,7 +73,11 @@ defmodule Mutare.ProjectMixTargetEnvTest do
     assert Exception.message(error) =~ "MIX_TARGET=board mix mutare"
 
     System.put_env("MIX_TARGET", "board")
-    assert MixEval.read(resolved) == %TestLayout{paths: %{"." => ["test"]}}
+
+    assert MixEval.read(resolved) == %TestLayout{
+             test_alias: %Mutare.Project.TestAlias{},
+             paths: %{"." => ["test"]}
+           }
 
     assert {:ok, run} =
              Mutare.run(project,

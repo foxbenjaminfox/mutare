@@ -212,8 +212,7 @@ defmodule Mutare.RuntimeIdTest do
       test_modules: %{"test/b_test.exs" => ["Elixir.BTest"]}
     }
 
-    # `unrecorded`, `test_files`, `suites` and `unnarrowable` name files and directories, not ids,
-    # so they are added to every dump written below.
+    # Add the file and directory metadata to every dump written below.
     files = %{
       unrecorded: [],
       test_files: %{"test/b_test.exs" => ["."]},

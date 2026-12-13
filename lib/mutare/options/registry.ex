@@ -121,6 +121,31 @@ defmodule Mutare.Options.Registry do
     |> Enum.uniq()
   end
 
+  # `nil` (the default) reads the project's `test` alias from Mix, with its test paths. A
+  # list states it instead, for the whole project, in the alias's own grammar: task
+  # strings, the last of them `test`. It has to be one Mutare can take apart, which is the
+  # point of stating it (`Mutare.Project.TestAlias`).
+  defp validate_test_alias!(nil), do: nil
+
+  defp validate_test_alias!(entries) do
+    validate!(
+      entries,
+      fn e -> is_list(e) and e != [] and Enum.all?(e, &is_binary/1) end,
+      ":test_alias must be nil or a non-empty list of Mix task strings ending in \"test\", " <>
+        "as in " <> Mutare.Project.TestAlias.override_example()
+    )
+
+    case Mutare.Project.TestAlias.classify(entries) do
+      {:steps, _setup, _test} ->
+        entries
+
+      {:opaque, why} ->
+        raise ArgumentError,
+              ":test_alias must be one Mutare can take apart, but " <>
+                Mutare.Project.TestAlias.describe({".", why}) <> ", got: " <> inspect(entries)
+    end
+  end
+
   defp validate_app_test_paths!(per_app) do
     validate!(
       per_app,
@@ -800,6 +825,9 @@ defmodule Mutare.Options.Registry do
     |> Enum.map_join("; ", fn {app, paths} -> "#{app}: #{Enum.join(paths, ", ")}" end)
   end
 
+  defp show_test_alias(nil), do: "read from Mix"
+  defp show_test_alias(entries), do: Enum.join(entries, " → ")
+
   defp show_partition_env(nil), do: "(off)"
   defp show_partition_env(name), do: name
 
@@ -893,6 +921,12 @@ defmodule Mutare.Options.Registry do
         default: nil,
         show: &show_test_paths/1,
         validate: &validate_test_paths!/1
+      ),
+      spec(
+        key: :test_alias,
+        default: nil,
+        show: &show_test_alias/1,
+        validate: &validate_test_alias!/1
       ),
       spec(key: :workers, default: nil, cli: :integer, validate: &validate_workers!/1),
       spec(

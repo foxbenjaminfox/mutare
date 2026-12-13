@@ -28,6 +28,7 @@ defmodule Mutare.Report.Live.Lines do
   @phase_labels %{
     scanning: "scanning for mutants…",
     compiling: "compiling metamutant (once)…",
+    test_setup: "running the test alias's setup tasks…",
     baseline: "running baseline suite…",
     coverage_probe: "probing coverage…"
   }
@@ -54,7 +55,7 @@ defmodule Mutare.Report.Live.Lines do
   # === phase lines ===========================================================
 
   @doc """
-  The label of a pre-mutant phase (`:scanning`, `:compiling`, `:baseline`,
+  The label of a pre-mutant phase (`:scanning`, `:compiling`, `:test_setup`, `:baseline`,
   `:coverage_probe`), or `nil` for anything else.
   """
   @spec phase_label(term()) :: String.t() | nil
@@ -244,8 +245,8 @@ defmodule Mutare.Report.Live.Lines do
           summary,
           "",
           "mix test cannot run their covering test files by path as the probe ran them " <>
-            "(a path holding a ':', a test directory outside its umbrella app, or a file " <>
-            "the probe did not see run under exactly one app)"
+            "(a line filter in a path, ambiguous umbrella routing, or ExUnit filters " <>
+            "an umbrella app inherits)"
         )
       ],
       &is_nil/1
@@ -294,6 +295,13 @@ defmodule Mutare.Report.Live.Lines do
   defp degrade_reason(%{cause: :dump_unreadable, error: error}, _umbrella?),
     do: "coverage dump unreadable (#{inspect(error)})"
 
+  # No probe ran: the project keeps a `test` alias that every `mix test` runs whole.
+  defp degrade_reason(%{cause: :test_alias, reason: reason}, _umbrella?),
+    do:
+      "no coverage probe, because #{Mutare.Project.TestAlias.describe(reason)}, so the " <>
+        "alias stays and every `mix test` runs it whole, as the baseline did. " <>
+        Mutare.Project.TestAlias.remedy(reason)
+
   defp degrade_reason(%{cause: :unrecorded_tests, files: [file | rest]}, umbrella?) do
     more = if rest == [], do: "", else: " and #{length(rest)} more"
 
@@ -308,8 +316,8 @@ defmodule Mutare.Report.Live.Lines do
   end
 
   # What "the whole suite" is for this run's broad mutants: an umbrella narrows it to the
-  # owning app's, except for the `unscoped_ids`, whose app has no set to narrow to
-  # (`Mutare.Project.app_test_scopes/5`). A line that counts mutants of both kinds says so.
+  # owning app's, except for the `unscoped_ids`, whose app has no scope or whose scope
+  # omits a covering file. A line that counts mutants of both kinds says so.
   defp broad_label(%{app_scoped?: true} = summary) do
     case scoping(summary) do
       :scoped ->

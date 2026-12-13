@@ -23,6 +23,17 @@ defmodule Mutare.Sandbox.CompilerOptions do
       reports whether the wrapper was applied and, when it was not, why. Some source
       forms cannot be wrapped; those projects compile with inference on.
 
+  The same wrapper is where the sandbox replaces a project's `test` alias: handed the
+  alias's steps, `project_source/2` leaves them in the module for the hook, which puts two
+  aliases in the `aliases:` that `project/0` returns. `test` keeps only its `test` entry,
+  so a sandbox `mix test` runs the `test` task with the alias's own arguments and none of
+  its other tasks (`Mutare.Project.TestAlias`). The tasks before it go to a second alias
+  (`setup_task/0`), which ends in the task of its own name: a recursive task that does
+  nothing, defined by the bootstrap. That task stands where `test` stood, so running the
+  alias takes Mix through the setup as `mix test` did, an umbrella's apps included, and
+  stops short of the tests (`Mutare.Runner` does, before the baseline). A declined wrap leaves the alias as
+  the project wrote it.
+
   `seed_manifest/1` reconciles the inference option in a transplanted Elixir
   compile manifest with that wrapper. Without it, Elixir 1.18/1.19 detects changed
   `elixirc_options` and discards every seeded app beam on the first compile. It
@@ -120,7 +131,28 @@ defmodule Mutare.Sandbox.CompilerOptions do
   # undocumented Mix.ProjectStack API is needed.
   @project_hook :mutare_sandbox_compiler_options
   @module_value_var :mutare_sandbox_module_value
+  # Set in a project module whose `test` alias the hook replaces: to the replacement, and
+  # to the alias that runs the setup the replacement leaves out.
+  @test_alias_attr :mutare_sandbox_test_alias
+  @test_setup_attr :mutare_sandbox_test_setup
+  # The setup alias, and the task it ends in. A Mix task has to live under `Mix.Tasks`;
+  # the name keeps clear of `Mix.Tasks.Mutare`, which a target that depends on Mutare
+  # (Mutare itself, self-hosting) already has.
+  @setup_task "mutare_sandbox.test_setup"
+  @setup_task_module Mix.Tasks.MutareSandbox.TestSetup
   @project_bootstrap (quote do
+                        unless Code.ensure_loaded?(unquote(@setup_task_module)) do
+                          defmodule unquote(@setup_task_module) do
+                            @moduledoc false
+                            use Mix.Task
+
+                            @recursive true
+
+                            @impl true
+                            def run(_args), do: :ok
+                          end
+                        end
+
                         unless Code.ensure_loaded?(unquote(@project_hook)) do
                           defmodule unquote(@project_hook) do
                             defmacro __before_compile__(env) do
@@ -128,24 +160,48 @@ defmodule Mutare.Sandbox.CompilerOptions do
                                    env.module,
                                    :after_compile
                                  ) and Module.defines?(env.module, {:project, 0}) do
+                                test = Module.get_attribute(env.module, unquote(@test_alias_attr))
+
+                                setup =
+                                  Module.get_attribute(env.module, unquote(@test_setup_attr))
+
+                                setup_alias = unquote(String.to_atom(@setup_task))
+
+                                aliased =
+                                  if test do
+                                    quote do
+                                      aliases =
+                                        (project[:aliases] || [])
+                                        |> Keyword.put(:test, unquote(test))
+                                        |> Keyword.put(unquote(setup_alias), unquote(setup))
+
+                                      Keyword.put(project, :aliases, aliases)
+                                    end
+                                  else
+                                    quote(do: project)
+                                  end
+
                                 quote do
                                   defoverridable project: 0
 
                                   def project do
                                     project = super()
 
-                                    if :infer_signatures in Code.available_compiler_options() do
-                                      options =
-                                        Keyword.put(
-                                          project[:elixirc_options] || [],
-                                          :infer_signatures,
-                                          false
-                                        )
+                                    project =
+                                      if :infer_signatures in Code.available_compiler_options() do
+                                        options =
+                                          Keyword.put(
+                                            project[:elixirc_options] || [],
+                                            :infer_signatures,
+                                            false
+                                          )
 
-                                      Keyword.put(project, :elixirc_options, options)
-                                    else
-                                      project
-                                    end
+                                        Keyword.put(project, :elixirc_options, options)
+                                      else
+                                        project
+                                      end
+
+                                    unquote(aliased)
                                   end
                                 end
                               end
@@ -158,7 +214,8 @@ defmodule Mutare.Sandbox.CompilerOptions do
   @bootstrap_quoted Code.string_to_quoted!(@bootstrap_source)
 
   @doc """
-  Override inference in the sandbox copy of a Mix project's effective options.
+  Override inference in the sandbox copy of a Mix project's effective options, and its
+  `test` alias when `test_alias` gives the steps to put in its place.
 
   Returns `{:hooked, source}` when a hook was attached to a module defined in this file,
   and `{:declined, source, reason}` otherwise, `reason` briefly describing why no hook was attached.
@@ -207,19 +264,24 @@ defmodule Mutare.Sandbox.CompilerOptions do
   also fails when Mix pushes a cached umbrella project again. Wrapping the
   project's return value covers both cases without interpreting its build code.
   """
-  @spec project_source(String.t()) :: {:hooked, String.t()} | {:declined, String.t(), String.t()}
-  def project_source(source), do: project_source(source, &render/1)
+  @spec project_source(String.t(), Mutare.Project.TestAlias.steps() | nil) ::
+          {:hooked, String.t()} | {:declined, String.t(), String.t()}
+  def project_source(source, test_alias \\ nil), do: project_source(source, test_alias, &render/1)
 
   # The seam the declining paths are tested through: `render` stands in for Sourceror's
   # renderer, so a test can make the rewrite unfaithful, unparseable, or abort.
   @doc false
-  @spec project_source(String.t(), (Macro.t() -> String.t())) ::
+  @spec project_source(
+          String.t(),
+          Mutare.Project.TestAlias.steps() | nil,
+          (Macro.t() -> String.t())
+        ) ::
           {:hooked, String.t()} | {:declined, String.t(), String.t()}
-  def project_source(source, render) do
+  def project_source(source, test_alias, render) do
     with {:ok, ast} <- read(Sourceror.parse_string(source), "it does not parse"),
-         {ast, hooked?} = wrap_project_modules(ast, false),
+         {ast, {hooked?, _}} = wrap_project_modules(ast, {false, test_alias}),
          rendered = @bootstrap_source <> "\n\n" <> render.(ast) <> "\n",
-         :ok <- same_program(rendered, source) do
+         :ok <- same_program(rendered, source, test_alias) do
       if hooked?,
         do: {:hooked, rendered},
         else: {:declined, rendered, "it defines no module of its own to hook"}
@@ -239,10 +301,10 @@ defmodule Mutare.Sandbox.CompilerOptions do
   # literal, or dropped a hook would ship a `mix.exs` that builds something else, or claim a
   # hook `Seed` then trusts. Accept it only if Elixir reads back the program we meant — the
   # bootstrap, then the original as Elixir reads it, hooked by the same walk.
-  defp same_program(rendered, source) do
+  defp same_program(rendered, source, test_alias) do
     with {:ok, actual} <- read(quoted(rendered), "the rewritten file does not parse"),
          {:ok, original} <- read(quoted(source), "it does not parse") do
-      {expected, _hooked?} = wrap_project_modules(original, false)
+      {expected, _acc} = wrap_project_modules(original, {false, test_alias})
 
       if normalize(actual) == normalize({:__block__, [], [@bootstrap_quoted, expected]}),
         do: :ok,
@@ -298,7 +360,8 @@ defmodule Mutare.Sandbox.CompilerOptions do
 
   # Walks the source, hooking every module defined in it, and reports whether it hooked any.
   # The flag rides along rather than being recovered from the result, because the rendered
-  # string cannot distinguish "no module here" from "hook attached".
+  # string cannot distinguish "no module here" from "hook attached". The `test` alias to
+  # put in each hooked module rides beside it, unchanged.
 
   # A quote is data that can leave the sandbox, including through a macro defined
   # in mix.exs. Never give its modules a dependency on our bootstrap. The bare form is
@@ -307,34 +370,37 @@ defmodule Mutare.Sandbox.CompilerOptions do
   # with no qualified spelling, so `Kernel.quote` names no macro. It is an undefined
   # remote call that evaluates its `do:` block eagerly, making a `defmodule` inside it a
   # real definition that must be hooked like any other.
-  defp wrap_project_modules({:quote, _meta, _args} = node, hooked?), do: {node, hooked?}
+  defp wrap_project_modules({:quote, _meta, _args} = node, acc), do: {node, acc}
 
-  defp wrap_project_modules({form, meta, args}, hooked?) when is_list(args) do
-    {form, hooked?} = wrap_project_modules(form, hooked?)
-    {args, hooked?} = wrap_project_modules(args, hooked?)
+  defp wrap_project_modules({form, meta, args}, acc) when is_list(args) do
+    {form, acc} = wrap_project_modules(form, acc)
+    {args, {_hooked?, test_alias} = acc} = wrap_project_modules(args, acc)
     node = {form, meta, args}
 
     case node do
       {form, meta, [name, [{do_key, body}]]} ->
-        if module_definition?(form) and Mutare.AST.key_atom(do_key) == :do,
-          do: {{form, meta, [name, [{do_key, hook_project_module(body)}]]}, true},
-          else: {node, hooked?}
+        if module_definition?(form) and Mutare.AST.key_atom(do_key) == :do do
+          hooked = hook_project_module(body, test_alias)
+          {{form, meta, [name, [{do_key, hooked}]]}, {true, test_alias}}
+        else
+          {node, acc}
+        end
 
       _ ->
-        {node, hooked?}
+        {node, acc}
     end
   end
 
-  defp wrap_project_modules({left, right}, hooked?) do
-    {left, hooked?} = wrap_project_modules(left, hooked?)
-    {right, hooked?} = wrap_project_modules(right, hooked?)
-    {{left, right}, hooked?}
+  defp wrap_project_modules({left, right}, acc) do
+    {left, acc} = wrap_project_modules(left, acc)
+    {right, acc} = wrap_project_modules(right, acc)
+    {{left, right}, acc}
   end
 
-  defp wrap_project_modules(list, hooked?) when is_list(list),
-    do: Enum.map_reduce(list, hooked?, &wrap_project_modules/2)
+  defp wrap_project_modules(list, acc) when is_list(list),
+    do: Enum.map_reduce(list, acc, &wrap_project_modules/2)
 
-  defp wrap_project_modules(node, hooked?), do: {node, hooked?}
+  defp wrap_project_modules(node, acc), do: {node, acc}
 
   defp module_definition?(:defmodule), do: true
 
@@ -350,16 +416,45 @@ defmodule Mutare.Sandbox.CompilerOptions do
   # `{:module, _, _, value}` — so the body's value is kept in a variable and restated last,
   # for a mix.exs that pattern-matches on it. The variable is a plain name once rendered, so
   # its spelling is chosen to collide with nothing a mix.exs would write itself.
-  defp hook_project_module(body) do
+  #
+  # The steps of a `test` alias to put in place are left in two attributes for the hook,
+  # which reads them as it wraps `project/0`: the `test` entry, and the setup followed by
+  # the task that ends it. A file may define other modules; the attributes are inert there.
+  defp hook_project_module(body, test_alias) do
     hook = Mutare.AST.literal(@project_hook)
     value = Macro.var(@module_value_var, nil)
 
     quote do
       unquote(value) = unquote(body)
+      unquote_splicing(test_alias_attributes(test_alias))
       @before_compile unquote(hook)
       unquote(value)
     end
   end
+
+  defp test_alias_attributes(nil), do: []
+
+  defp test_alias_attributes({setup, test}) do
+    [
+      put_attribute(@test_alias_attr, [test]),
+      put_attribute(@test_setup_attr, setup ++ [@setup_task])
+    ]
+  end
+
+  defp put_attribute(name, entries) do
+    name = Mutare.AST.literal(name)
+    entries = Enum.map(entries, &{:__block__, [], [&1]})
+    # Spelled with no quote context, as the parser reads it back (`same_program/3`).
+    module = {:__MODULE__, [], nil}
+    quote(do: Module.put_attribute(unquote(module), unquote(name), unquote(entries)))
+  end
+
+  @doc """
+  The task that runs the setup of every `test` alias `project_source/2` replaced: an
+  alias in each such project, and elsewhere a task that does nothing.
+  """
+  @spec setup_task() :: String.t()
+  def setup_task, do: @setup_task
 
   @doc """
   Align a freshly seeded Elixir manifest with the sandbox inference override.

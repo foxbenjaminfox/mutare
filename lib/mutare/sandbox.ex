@@ -57,7 +57,7 @@ defmodule Mutare.Sandbox do
 
   alias Mutare.{Options, Project, Schema}
   alias Mutare.Coverage.Recorder
-  alias Mutare.Project.TestLayout
+  alias Mutare.Project.{TestAlias, TestLayout}
   alias Mutare.Run.Context
   alias Mutare.Sandbox.{CompilerOptions, Lock, Mirror, Ownership, Paths, RuntimeConfig, Seed}
   alias Mutare.Sandbox.ProjectEvaluation
@@ -172,9 +172,15 @@ defmodule Mutare.Sandbox do
   (`t:Mutare.Sandbox.Seed.summary/0`), and each `mix.exs` whose type-signature-inference
   override was not applied, paired with the reason, in path order. Such a project compiles with
   inference on, which can stretch the one compile from seconds to hours, so a long compile
-  should not go unexplained.
+  should not go unexplained. `test_alias` is the layout's, as the sandbox holds it: where a
+  readable alias could not be replaced (the same rewrite, declined), it is opaque, and the
+  project files keep the alias they had.
   """
-  @type materialized :: %{seed: Seed.summary(), declined: [{Path.t(), String.t()}]}
+  @type materialized :: %{
+          seed: Seed.summary(),
+          declined: [{Path.t(), String.t()}],
+          test_alias: TestAlias.read()
+        }
 
   @doc """
   Prepare a sandbox for `schema` taken from `root`. Returns the sandbox path and a
@@ -222,7 +228,9 @@ defmodule Mutare.Sandbox do
     # names the `mix.exs` files whose inference override actually landed — which only the
     # rewrite itself knows, and which `Seed.app_build/6` needs below. `declined` pairs each
     # other `mix.exs` with the rewrite's reason.
-    {overrides, wrapped, declined} = override_files(root, schema, project, options, helpers)
+    {overrides, wrapped, declined, test_alias} =
+      override_files(root, schema, project, options, helpers, layout.test_alias)
+
     declined = log_declined(declined)
 
     # Re-materialise the sandbox in place, touching only what changed and pruning what's
@@ -256,7 +264,7 @@ defmodule Mutare.Sandbox do
     # (`:seed_app_build` false) opts out entirely, forcing a cold compile.
     seed = Seed.app_build(root, sandbox, schema, options, project, wrapped)
 
-    {sandbox, %{seed: seed, declined: declined}}
+    {sandbox, %{seed: seed, declined: declined, test_alias: test_alias}}
   end
 
   @doc false
@@ -541,13 +549,14 @@ defmodule Mutare.Sandbox do
   # key space as `Schema.metamutants` and the mirror's source entries) — the **single manifest**
   # `Mirror.sync/4` overlays in both materialisation modes.
   #
-  # Returns `{overrides, wrapped, declined}`, where `wrapped` holds the relative paths of the
-  # `mix.exs` files that came back with an inference hook actually attached, and `declined`
-  # pairs every other one with the rewrite's reason. `Seed` realigns compile manifests against
+  # Returns `{overrides, wrapped, declined, test_alias}`, where `wrapped` holds the relative
+  # paths of the `mix.exs` files that came back with an inference hook actually attached,
+  # `declined` pairs every other one with the rewrite's reason, and `test_alias` is the
+  # project's as the sandbox now holds it (`t:materialized/0`). `Seed` realigns compile manifests against
   # `wrapped`, never against the list we tried: a file we failed to wrap compiles with
   # inference on, and telling its manifest otherwise both leaves the pathology in place and
   # invents a cache-key mismatch that cold-compiles the app.
-  defp override_files(root, %Schema{} = schema, project, options, helpers) do
+  defp override_files(root, %Schema{} = schema, project, options, helpers, test_alias) do
     # Each override carries the bytes it was generated from (`Mirror.override/0`), read once,
     # here or by the scan, so the record of what the sandbox holds names what the run consumed.
     overrides =
@@ -571,13 +580,37 @@ defmodule Mutare.Sandbox do
     # Wrap in place; only the handful of mix.exs entries need rewriting.
     root_project = Project.project_file(project, ".")
 
-    overrides
-    |> Map.keys()
-    |> Enum.filter(&(&1 == root_project or Path.basename(&1) == "mix.exs"))
-    |> Enum.reduce({overrides, MapSet.new(), []}, fn rel, {acc, wrapped, declined} ->
+    files =
+      overrides
+      |> Map.keys()
+      |> Enum.filter(&(&1 == root_project or Path.basename(&1) == "mix.exs"))
+
+    # A readable `test` alias is replaced in every project file that holds one, or in none:
+    # the setup the runner takes over is the setup those files lose. So one declined wrap
+    # among them keeps every alias, and the run treats the project's alias as opaque.
+    replacements = alias_replacements(project, test_alias)
+    {wrapped_overrides, wrapped, declined} = wrap_projects(overrides, files, replacements)
+
+    case Enum.find(declined, fn {rel, _reason} -> Map.has_key?(replacements, rel) end) do
+      nil ->
+        {wrapped_overrides, wrapped, declined, test_alias}
+
+      {rel, reason} ->
+        {kept_overrides, wrapped, declined} = wrap_projects(overrides, files, %{})
+        {kept_overrides, wrapped, declined, {:opaque, {:unwrapped, rel, reason}}}
+    end
+  end
+
+  defp alias_replacements(_project, {:opaque, _reason}), do: %{}
+
+  defp alias_replacements(project, %TestAlias{projects: projects}),
+    do: Map.new(projects, fn {dir, steps} -> {Project.project_file(project, dir), steps} end)
+
+  defp wrap_projects(overrides, files, replacements) do
+    Enum.reduce(files, {overrides, MapSet.new(), []}, fn rel, {acc, wrapped, declined} ->
       {content, origin} = Map.fetch!(acc, rel)
 
-      case CompilerOptions.project_source(content) do
+      case CompilerOptions.project_source(content, Map.get(replacements, rel)) do
         {:hooked, source} ->
           {Map.put(acc, rel, {@bootstrap <> ProjectEvaluation.wrap(source), origin}),
            MapSet.put(wrapped, rel), declined}
