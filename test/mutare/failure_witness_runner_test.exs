@@ -149,6 +149,36 @@ defmodule Mutare.FailureWitnessRunnerTest do
     assert crashed.outcome == :failed_then_crashed
   end
 
+  test "what follows the user's helper is read apart from its aliases and imports", %{
+    project: project,
+    sandbox: sandbox
+  } do
+    File.write!(Path.join(project, "lib/conditions.ex"), """
+    defmodule Conditions do
+      defmacro if(_, _), do: raise("called the helper's if")
+      defmacro unless(_, _), do: raise("called the helper's unless")
+      defmacro path(_), do: raise("called the helper's path")
+    end
+    """)
+
+    File.write!(Path.join(project, "test/test_helper.exs"), """
+    ExUnit.start()
+    alias Example.{Application, Atom, Base, Code, Enum, ExUnit, File, GenServer, Keyword, Path, Process, System}
+    import Kernel, except: [if: 2, unless: 2, ==: 2, or: 2, >: 2, -: 2, ++: 2, is_nil: 1, is_binary: 1]
+    import Conditions, warn: false
+    """)
+
+    File.write!(Path.join(project, "test/calc_test.exs"), """
+    defmodule CalcTest do
+      use ExUnit.Case
+      test "add zero", do: assert(Calc.add(1, 0) == 1)
+    end
+    """)
+
+    assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+    assert [%{status: :survived, selection: :tests}] = run.results
+  end
+
   test "a pass that did not load every selected file reaches no verdict" do
     # The `test` alias passes `--partitions 2`: of `a` and `b` together Mix runs `a` alone.
     %{project: project} =

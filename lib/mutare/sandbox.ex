@@ -432,9 +432,19 @@ defmodule Mutare.Sandbox do
       "\n" <>
       user_source <>
       "\n" <>
-      attribution <>
-      @coverage_after_suite <>
-      @failure_witness
+      isolated(attribution <> @coverage_after_suite <> @failure_witness)
+  end
+
+  # What follows the user's helper is evaluated from a string, in an environment of its own.
+  # Written inline it would be read under whatever the helper aliased and imported:
+  # `alias MyApp.Application` sends the witness's `Application.get_env/2` to the target's
+  # module, and `import Kernel, except: [if: 2]` takes its conditionals. The one call left
+  # in the helper's scope names its module from the root, which no alias reaches.
+  defp isolated(source) do
+    """
+    # ---- injected by Mutare: evaluated apart from this helper's aliases and imports ----
+    Elixir.Code.eval_string(#{inspect(source, printable_limit: :infinity)})
+    """
   end
 
   # The probe-gated calls to each coverage-attribution extension

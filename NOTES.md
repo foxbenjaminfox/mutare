@@ -5678,6 +5678,22 @@ wrong with the verdicts, and a permanent mismatch would warn on every run. Our o
 against the other cause, an ExUnit that prepares tags differently, is the runner tests
 that assert `selection: :tests` in a project whose helper excludes a tag.
 
+### What follows the user's helper is evaluated apart from it `[done]` (2026-12-13)
+
+The coverage dump's registration and the failure witness follow the user's test helper in
+the wrapped file, and were written inline: read under whatever the helper aliased and
+imported. `alias MyApp.Application` sent the witness's `Application.get_env/2` to the
+target's module, and `import Kernel, except: [if: 2]` took its conditionals; the witness
+then raised at the suite's end, in every mutant's run. Qualifying each call
+(`Elixir.System.get_env`, `Elixir.Kernel.if(…)`) was tried and is a list that has to be kept
+complete by hand, in generated code nobody reads: it missed an imported macro named like one
+of the formatter's own private functions. `Sandbox.helper_contents/2` instead renders the
+whole tail as one `Elixir.Code.eval_string("…")`: a string is evaluated in an environment
+of its own, and the one call left in the helper's scope names its module from the root,
+which an alias cannot reach. The snippets themselves stay plain Elixir. What precedes the
+user's helper (the selector, the watchers, the capture tables) is read before any of its
+aliases exist.
+
 ### The probe's census of test files `[done]` (2026-12-09)
 
 The probe's dump lists every test file the run loaded (`Coverage`'s `test_files`): the
