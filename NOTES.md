@@ -5559,13 +5559,17 @@ cannot stand for:
 - **A failure.** A probe that is not green (red, overrun, unreadable dump) leaves the verdict
   to the plain baseline, which tells a red suite (abort) from a probe problem (one more
   probe, then run-all), as before. A red suite costs one extra run over the old order.
-  A probe that overran its cap is probed again only when the baseline gives a larger cap;
-  under the same cap it would overrun again.
+  A probe that overran its cap is not probed again: the cap it had is `:probe_timeout` or
+  one scaled from a baseline already run, so the same probe would overrun again.
 - **`:baseline_runs` > 1**, a flakiness check of plain runs, which runs first.
 
 Before any baseline there is no cap to derive the probe's from, so a probe standing for the
-baseline is uncapped unless `:probe_timeout` or `:timeout` is set — as the baseline itself
-always was.
+baseline is uncapped unless `:probe_timeout` is set — as the baseline itself always was. An
+explicit `:timeout` does not cap it. That timeout may be sized for a mutant's covering tests:
+`timeout: 2500` over a 30 s suite capped the probe at 25 s, the probe overran, the run fell
+to run-all, and every mutant then timed out on the whole suite, a kill by verdict. For the
+same reason a probe that follows a baseline gets ten times the larger of the baseline's
+time and the per-mutant cap.
 
 ### What a run ran is its census, not its arguments `[done]` (2026-11-26)
 

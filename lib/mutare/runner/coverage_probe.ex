@@ -90,9 +90,9 @@ defmodule Mutare.Runner.CoverageProbe do
   whole run's selection quality. The probe run is wall-clock capped for the same reason: a
   pathological interaction between the coverage capture and the target's hot loops must
   degrade to run-all, not hang the whole run at the probe stage. `:probe_timeout` sets the
-  cap; after a baseline it is by default a generous multiple (ten) of the per-mutant cap,
-  since instrumentation adds overhead a plain baseline doesn't have. A probe that stands for
-  the baseline has no per-mutant cap to derive one from, and is uncapped unless
+  cap; after a baseline it is by default ten times the larger of that baseline's time and
+  the per-mutant cap, since instrumentation adds overhead a plain baseline doesn't have. A
+  probe that stands for the baseline has no time to derive one from, and is uncapped unless
   `:probe_timeout` is set, as a baseline is.
 
   Every path into "run the whole suite" is loud. The selection's `summarize/1` counts
@@ -132,7 +132,7 @@ defmodule Mutare.Runner.CoverageProbe do
   """
   @type degrade ::
           %{cause: :probe_failed, exit_status: non_neg_integer()}
-          | %{cause: :probe_timed_out, cap_ms: pos_integer() | nil}
+          | %{cause: :probe_timed_out, cap_ms: pos_integer()}
           | %{cause: :dump_unreadable, error: term()}
 
   @typedoc """
@@ -247,7 +247,7 @@ defmodule Mutare.Runner.CoverageProbe do
       {:ok, div(micros, 1000), coverage}
     else
       {:status, false} ->
-        if Exit.timed_out?(status), do: {:not_green, :overran}, else: {:not_green, :failed}
+        if overran?(status, opts[:cap]), do: {:not_green, :overran}, else: {:not_green, :failed}
 
       {:error, _unusable} ->
         {:not_green, :failed}
@@ -386,7 +386,7 @@ defmodule Mutare.Runner.CoverageProbe do
 
   # Run the probe, retrying a failed attempt while attempts remain; `:ok` on a green
   # run, else `{:error, degrade}` naming why (`t:degrade/0`). A cap overrun
-  # (`Exit.timed_out?/1`) is NOT retried: the overrun is systematic — the retry
+  # (`overran?/2`) is NOT retried: the overrun is systematic — the retry
   # would just burn another full cap and overrun again. Each attempt clears the
   # dump first: `ExUnit.after_suite/1` writes it even for a failing suite, so a
   # failed attempt can leave a partial dump the next read must not trust.
@@ -398,7 +398,7 @@ defmodule Mutare.Runner.CoverageProbe do
       Exit.success?(status) ->
         :ok
 
-      not Exit.timed_out?(status) and attempts_left > 1 ->
+      not overran?(status, opts[:cap]) and attempts_left > 1 ->
         Logger.warning(
           "coverage probe exited #{status} (the baseline was green, so likely a flaky test); " <>
             "retrying (#{attempts_left - 1} left) rather than degrading to run-all selection"
@@ -424,10 +424,14 @@ defmodule Mutare.Runner.CoverageProbe do
   end
 
   defp degrade(status, cap) do
-    if Exit.timed_out?(status),
+    if overran?(status, cap),
       do: %{cause: :probe_timed_out, cap_ms: cap},
       else: %{cause: :probe_failed, exit_status: status}
   end
+
+  # Only an armed watcher overruns: an uncapped suite that exits with the watcher's code
+  # did so itself, and failed like any other.
+  defp overran?(status, cap), do: is_integer(cap) and Exit.timed_out?(status)
 
   # The root the probe's test files are made relative to, inside its VM: the sandbox through
   # no symlink, since the VM spells each test file through the real directory, and a parent
@@ -448,7 +452,7 @@ defmodule Mutare.Runner.CoverageProbe do
   # halted by its own cap, which is the one failure whose remedy (`:probe_timeout`)
   # differs from an ordinary suite failure.
   defp probe_failure(status, cap) do
-    if Exit.timed_out?(status) do
+    if overran?(status, cap) do
       "coverage probe overran its #{cap}ms cap and was halted " <>
         "(set `:probe_timeout` / --probe-timeout if the instrumented suite is legitimately slow)"
     else

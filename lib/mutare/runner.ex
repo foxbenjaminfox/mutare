@@ -493,17 +493,11 @@ defmodule Mutare.Runner do
 
   # A probe that was not green: the plain baseline, unless the flakiness check already ran
   # one, decides between a red suite (abort) and a probe problem. A probe problem gets one
-  # more probe, after the baseline as it always was — unless the failed one overran a cap the
-  # baseline would not raise, which the same probe would overrun again: run-all instead.
-  defp not_green(
-         why,
-         failed_cap,
-         schema,
-         sandbox,
-         %Context{options: options} = context,
-         opts,
-         plain_ms
-       ) do
+  # more probe, after the baseline as it always was — unless the failed one overran its cap.
+  # A cap the first probe had is `:probe_timeout` or one scaled from the flakiness check's
+  # baseline, and this baseline changes neither, so the same probe would overrun again:
+  # run-all instead.
+  defp not_green(why, cap, schema, sandbox, %Context{options: options} = context, opts, plain_ms) do
     on_phase = Context.hook(context, :on_phase)
 
     with {:ok, plain_ms} <-
@@ -511,17 +505,15 @@ defmodule Mutare.Runner do
              do: {:ok, plain_ms},
              else: run_baseline(on_phase, sandbox, options, opts)
            ) do
-      cap = probe_cap(plain_ms, schema, options)
-
       {selection, test_files, unknown_exclusions} =
-        if why == :overran and not (is_integer(cap) and cap > failed_cap) do
-          {{:run_all, %{cause: :probe_timed_out, cap_ms: failed_cap}}, MapSet.new(),
+        if why == :overran do
+          {{:run_all, %{cause: :probe_timed_out, cap_ms: cap}}, MapSet.new(),
            CoverageProbe.unknown_exclusions(nil)}
         else
           on_phase.(:coverage_probe)
 
           CoverageProbe.run(sandbox, schema, options.test_selection, [
-            {:cap, cap},
+            {:cap, probe_cap(plain_ms, schema, options)},
             {:attempts, 1} | opts
           ])
         end
@@ -626,23 +618,23 @@ defmodule Mutare.Runner do
   end
 
   # The coverage probe's wall-clock cap. An explicit `:probe_timeout` (ms) wins — the same
-  # explicit-beats-derived shape as `timeout_cap/3`; otherwise a generous multiple of the
-  # per-mutant cap a plain baseline's time gives, since the instrumented run legitimately pays
+  # explicit-beats-derived shape as `timeout_cap/3`; otherwise ten times the larger of the
+  # plain baseline's time and the per-mutant cap, since the instrumented run legitimately pays
   # coverage-capture overhead a plain run doesn't. It exists only so a pathological capture
   # slowdown degrades to run-all selection instead of hanging the whole run at the probe
   # stage; a probe anywhere near the derived bound is already far outside normal overhead.
-  # With no time to derive it from — a probe that stands for the baseline — the probe is
-  # uncapped, as a baseline is.
+  # The baseline's time counts beside the cap because an explicit `:timeout` may be sized
+  # for a mutant's covering tests, far below the whole suite the probe runs. With no time to
+  # derive it from — a probe that stands for the baseline — the probe is uncapped, as a
+  # baseline is, whatever `:timeout` says: capped by it, a suite longer than ten such
+  # timeouts loses its selection, and every mutant then times out on the whole suite.
   defp probe_cap(_whole_ms, _schema, %Options{probe_timeout: ms}) when is_integer(ms) and ms > 0,
     do: ms
 
-  defp probe_cap(whole_ms, schema, %Options{} = options) do
-    if is_nil(whole_ms) and not explicit_timeout?(options),
-      do: nil,
-      else: timeout_cap(whole_ms, schema, options) * 10
-  end
+  defp probe_cap(nil, _schema, %Options{}), do: nil
 
-  defp explicit_timeout?(%Options{timeout: ms}), do: is_integer(ms) and ms > 0
+  defp probe_cap(whole_ms, schema, %Options{} = options),
+    do: max(whole_ms, timeout_cap(whole_ms, schema, options)) * 10
 
   # Remove an auto-generated fresh sandbox once the run is done with it, so
   # `--no-keep-sandbox` throwaway dirs don't accumulate in the temp dir across runs.

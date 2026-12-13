@@ -12,6 +12,36 @@ defmodule Mutare.TimeoutTest do
   @moduletag :runner
   @moduletag timeout: 180_000
 
+  test "a mutant timeout shorter than the suite does not cap the probe that stands for the baseline" do
+    %{project: project, sandbox: sandbox} =
+      Project.build(:slow_probe, %{
+        "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+        "test/unrelated_test.exs" => """
+        defmodule UnrelatedTest do
+          use ExUnit.Case
+          test "slow", do: Process.sleep(300)
+        end
+        """
+      })
+
+    # Ten such timeouts are 100 ms, less than the suite takes. A probe capped there overruns
+    # and the run falls to run-all, where the mutant no test covers times out: a kill.
+    owner = self()
+
+    assert {:ok, run} =
+             Mutare.run(project,
+               sandbox: sandbox,
+               timeout: 10,
+               mutators: [:arithmetic],
+               on_phase: &send(owner, {:phase, &1})
+             )
+
+    assert_received {:phase, :coverage_probe}
+    refute_received {:phase, :baseline}
+    assert_received {:phase, {:coverage_done, %{cap_ms: 10, run_all?: false}}}
+    assert [%Result{status: :no_coverage}] = run.results
+  end
+
   test "an infinite-loop mutation is capped and counts as a timeout (a kill)" do
     %{project: project, sandbox: sandbox} =
       Project.build(:loop, %{

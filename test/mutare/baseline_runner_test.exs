@@ -160,6 +160,23 @@ defmodule Mutare.Runner.BaselineRunnerTest do
 
     @tag :runner
     @tag timeout: 180_000
+    test "an uncapped probe that exits with the watcher's code failed, and is probed again" do
+      %{project: project, sandbox: sandbox} = logging_project(:uncapped_exit)
+
+      File.write!(Path.join(project, "test/test_helper.exs"), """
+      if System.get_env("MUTARE_COVERAGE") && is_nil(System.get_env("MUTARE_TIMEOUT")) do
+        System.halt(124)
+      end
+      ExUnit.start()
+      """)
+
+      assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
+      assert [@baseline, @probe | _mutants] = runs(sandbox)
+      assert [%{status: :killed, selection: :tests}] = run.results
+    end
+
+    @tag :runner
+    @tag timeout: 180_000
     test "several baseline runs are plain runs ahead of the probe" do
       %{project: project, sandbox: sandbox} = logging_project(:baseline_runs_first)
 
