@@ -578,6 +578,44 @@ defmodule Mutare.LiftTest do
       assert apply(Mutare.MacroBodyLiftFixture, :code, [50]) == :error
     end
 
+    test "a variable named unquote_splicing leaves the function liftable" do
+      source = """
+      defmodule SpliceName do
+        def f(unquote_splicing) when unquote_splicing > 0, do: :yes
+        def f(x), do: x + 1
+      end
+      """
+
+      sites =
+        Mutare.Test.SourcePatch.assert_patches(source, [:relational, :clause_drop],
+          f: [0],
+          f: [1]
+        )
+
+      assert Enum.any?(sites, &(&1.mutator == :relational))
+      assert Enum.count(sites, &(&1.mutator == :clause_drop)) == 2
+    end
+
+    test "a clause with spliced arguments still mutates its return value in place" do
+      for definition <- [
+            "def f(unquote_splicing(args)), do: 2 + 2",
+            "defp f(unquote_splicing(args)) when 1 > 0, do: 2 + 2"
+          ] do
+        source = """
+        defmodule SplicedBody do
+          (args = [:b, :c]; #{definition})
+          def run, do: f(:b, :c)
+        end
+        """
+
+        sites =
+          Mutare.Test.SourcePatch.assert_patches(source, [:return_value, :relational], run: [])
+
+        assert for(site <- sites, site.line == 2, do: {site.mutator, site.mutated_code}) ==
+                 [return_value: "0", return_value: "1"]
+      end
+    end
+
     test "clauses inside parentheses stay in place, and so do the function's other clauses" do
       for body <- [
             "(def f(1), do: 3; def f(2), do: 7)\n  def f(x) when x > 2, do: x + 3\n  def f(x), do: x",
@@ -624,6 +662,32 @@ defmodule Mutare.LiftTest do
         assert [%{mutator: :arithmetic}] = sites
         assert log =~ "a clause of f/1 is written as a pipe into `def` — not lifting"
         assert log =~ "write it as `def f(…)` to enable lifting"
+      end
+    end
+
+    test "spliced statement heads block lifting at every arity, even across parentheses" do
+      for generated <- [
+            "(args = [:b, :c]; def f(unquote_splicing(args)), do: :second)",
+            "args = [:b, :c]; def f(unquote_splicing(args)), do: :second"
+          ] do
+        source = """
+        defmodule SplicedStatement do
+          def f(:a, x) when x > 0, do: :first
+          #{generated}
+          def f(x) when x > 0, do: :one
+          def g(x) when x > 0, do: :unrelated
+        end
+        """
+
+        calls = [f: [:a, 1], f: [:b, :c], f: [1], g: [1]]
+
+        sites =
+          Mutare.Test.SourcePatch.assert_patches(source, [:relational, :clause_drop], calls,
+            warnings: false
+          )
+
+        assert sites != []
+        assert Enum.all?(sites, &(&1.line == 5 and &1.mutator == :relational))
       end
     end
 

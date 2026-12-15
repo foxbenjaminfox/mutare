@@ -16537,3 +16537,12 @@ the planner does with the clauses. An `alias Kernel, as: K` inside them
 makes a later `K.def` a definition the planner must see. `ModuleScope`
 walks a statement sequence in one lexical environment for `Uses`,
 `Behaviours` and `Resolve`, keeping the wrappers and their metadata.
+
+A head can also splice its arguments: `def f(unquote_splicing(args))`. That
+one argument node can supply any arity. `name_arity/1` keeps the name and
+answers `:unknown` for the arity, so the clause joins no fixed-arity run and
+blocks lifting every `f`, leaving unrelated names alone. Import rebuilding
+and the unit-return pass use the same reading. The spliced clause is still
+emitted in place with ordinary function-body analysis: it has a return
+position. Only the one-argument call splices. A variable named
+`unquote_splicing` has an atom context and counts as one ordinary argument.

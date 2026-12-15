@@ -15,8 +15,8 @@ defmodule Mutare.Transform.ModulePlan do
   #   * `{:lift, %FunctionPlan{}}` — a clause group to duplicate behind a dispatcher;
   #   * `{:in_place, [clause]}`    — a clause group whose clauses stay put (bodies
   #     still mutate); used for groups that can't or needn't lift, and for
-  #     non-consecutive clauses (see below), and every clause inside a parenthesized
-  #     statement block (`parenthesized/2`);
+  #     non-consecutive clauses, single clauses with spliced arguments, and every
+  #     clause inside a parenthesized statement block (`parenthesized/2`);
   #   * `{:statement, node}`       — any other statement, classified by
   #     `Mutare.Transform` as a nested scope, a statement block, a macro block, or
   #     compile-time scaffold.
@@ -96,7 +96,7 @@ defmodule Mutare.Transform.ModulePlan do
     items =
       Enum.map(chunks, fn
         {:other, statement} ->
-          {:statement, statement}
+          plan_ungrouped(statement)
 
         {:clauses, clauses} ->
           plan_clause_group(
@@ -129,15 +129,26 @@ defmodule Mutare.Transform.ModulePlan do
 
     items =
       Enum.map(chunks, fn
-        {:other, statement} -> {:statement, statement}
+        {:other, statement} -> plan_ungrouped(statement)
         {:clauses, clauses} -> {:in_place, clauses}
       end)
 
     %__MODULE__{items: items}
   end
 
+  # A splice leaves the clause outside fixed-arity runs, so the head
+  # collector blocks lifting every arity of its name. Its body still has
+  # all the semantics of an ordinary function, including return positions.
+  defp plan_ungrouped({vis, _, [head | _]} = node) when vis in [:def, :defp] do
+    if definition_form(node) == vis and match?({_, :unknown}, name_arity(head)),
+      do: {:in_place, [node]},
+      else: {:statement, node}
+  end
+
+  defp plan_ungrouped(statement), do: {:statement, statement}
+
   @doc """
-  The `{visibility, name, arity}` of a `def`/`defp` clause, or `nil` for anything
+  The `{visibility, name, arity}` of a bare, fixed-arity `def`/`defp` clause, or `nil` for anything
   else. Public so `Mutare.Transform` can tell a clause-bearing block apart from a
   plain one without re-deriving the shape.
   """
@@ -145,8 +156,8 @@ defmodule Mutare.Transform.ModulePlan do
   def clause_signature({vis, _meta, [head | _rest]} = node) when vis in [:def, :defp] do
     if Calls.kernel_call?(node) do
       case name_arity(head) do
-        {name, arity} -> {vis, name, arity}
-        :error -> nil
+        {name, arity} when is_integer(arity) -> {vis, name, arity}
+        _ -> nil
       end
     end
   end
@@ -253,10 +264,10 @@ defmodule Mutare.Transform.ModulePlan do
   def delegate_heads(funs), do: List.wrap(funs)
 
   @doc false
-  # The `{name, arity}` a definition head declares, or `:error` when it is statically unknowable
-  # — the dynamic-head hole this planner accepts. Public for `Mutare.Transform.UnitReturns`,
-  # which reads `defdelegate` heads with it (`clause_signature/1` covers the `def`/`defp` ones).
-  @spec name_arity(Macro.t()) :: {atom(), non_neg_integer()} | :error
+  # A spliced argument list hides the arity but leaves the name visible.
+  # Only a dynamic name prevents even name-wide blocking. UnitReturns
+  # and the import and lifting safeguards all need the same distinction.
+  @spec name_arity(Macro.t()) :: {atom(), non_neg_integer() | :unknown} | :error
   def name_arity({:when, _, [call | _guards]}), do: name_arity(call)
 
   # `def unquote(head)` splices the *whole* head in — name and arity both unknowable, and
@@ -264,7 +275,12 @@ defmodule Mutare.Transform.ModulePlan do
   # spelling rather than a function called `unquote/1`.
   def name_arity({:unquote, _, [_head]}), do: :error
 
-  def name_arity({name, _, args}) when is_atom(name) and is_list(args), do: {name, length(args)}
+  def name_arity({name, _, args}) when is_atom(name) and is_list(args) do
+    if Enum.any?(args, &match?({:unquote_splicing, _, [_]}, &1)),
+      do: {name, :unknown},
+      else: {name, length(args)}
+  end
+
   def name_arity({name, _, context}) when is_atom(name) and is_atom(context), do: {name, 0}
   def name_arity(_), do: :error
 
@@ -592,26 +608,13 @@ defmodule Mutare.Transform.ModulePlan do
       :error ->
         acc
 
-      {name, arity} ->
-        if spliced?(head) do
-          {exact, MapSet.put(wildcard, name)}
-        else
-          {MapSet.put(exact, {name, arity}), wildcard}
-        end
+      {name, :unknown} ->
+        {exact, MapSet.put(wildcard, name)}
+
+      signature ->
+        {MapSet.put(exact, signature), wildcard}
     end
   end
-
-  @doc false
-  # Whether a `def`/`defp` head splices its argument list (`def f(unquote_splicing(args))`), so its
-  # arity is statically unknown. Public for `Mutare.Transform.UnitReturns`, which must then treat
-  # every arity of that name as unclassifiable — the same wildcard this planner records.
-  @spec spliced?(Macro.t()) :: boolean()
-  def spliced?({:when, _, [call | _guards]}), do: spliced?(call)
-
-  def spliced?({_name, _, args}) when is_list(args),
-    do: Enum.any?(args, &match?({:unquote_splicing, _, _}, &1))
-
-  def spliced?(_head), do: false
 
   # --- local definitions, for import rebuilds ----------------------------------
 
@@ -685,12 +688,11 @@ defmodule Mutare.Transform.ModulePlan do
       :error ->
         :any
 
+      {name, :unknown} ->
+        {exact, MapSet.put(wildcard, name)}
+
       {name, arity} ->
-        if spliced?(head) do
-          {exact, MapSet.put(wildcard, name)}
-        else
-          {Enum.into((arity - default_count(head))..arity, exact, &{name, &1}), wildcard}
-        end
+        {Enum.into((arity - default_count(head))..arity, exact, &{name, &1}), wildcard}
     end
   end
 

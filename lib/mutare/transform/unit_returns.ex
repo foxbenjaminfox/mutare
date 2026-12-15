@@ -61,7 +61,7 @@ defmodule Mutare.Transform.UnitReturns do
   # arity. A **`defdelegate`** blocks the signature it names: the delegate mints a sibling `def`
   # clause nothing static can see, and it can return anything — "one explicit clause, delegate
   # the rest" is exactly the shape where a visible `:ok` carries a success bit. A delegate is
-  # read by the same two planner helpers as a `def` (`ModulePlan.name_arity/1` + `spliced?/1`),
+  # read by the same planner helper as a `def` (`ModulePlan.name_arity/1`),
   # so a dynamic delegate head forfeits the module just as a dynamic `def` head does.
   # All of it mirrors the residual holes `Mutare.Transform.ModulePlan` accepts for lifting. Nested
   # module scopes are pruned at the same boundaries the planner uses (`scope_boundary?/1`, which
@@ -275,14 +275,13 @@ defmodule Mutare.Transform.UnitReturns do
 
   defp classify({_vis, _meta, [head | _rest]}, _form, true, acc), do: block_heads([head], acc)
 
-  defp classify({_vis, _meta, [head | rest]} = clause, _form, false, {groups, dynamic?, blocked}) do
+  defp classify({_vis, _meta, [head | rest]} = clause, _form, false, acc) do
     case signature(clause) do
       nil ->
-        {groups, true, blocked}
+        block_heads([head], acc)
 
       sig ->
-        blocked =
-          if ModulePlan.spliced?(head), do: block_name(blocked, elem(sig, 0)), else: blocked
+        {groups, dynamic?, blocked} = acc
 
         case rest do
           # A bodiless head (`def f(x \\ default)`) defines no return path.
@@ -306,10 +305,11 @@ defmodule Mutare.Transform.UnitReturns do
         :error ->
           {groups, true, blocked}
 
-        {name, _arity} = sig ->
-          if ModulePlan.spliced?(head),
-            do: {groups, dynamic?, block_name(blocked, name)},
-            else: {groups, dynamic?, block_signature(blocked, sig)}
+        {name, :unknown} ->
+          {groups, dynamic?, block_name(blocked, name)}
+
+        sig ->
+          {groups, dynamic?, block_signature(blocked, sig)}
       end
     end)
   end
@@ -320,7 +320,7 @@ defmodule Mutare.Transform.UnitReturns do
   defp add_verdict(groups, sig, verdict),
     do: Map.update(groups, sig, [verdict], &[verdict | &1])
 
-  # `{name, arity}` of a `def`/`defp` clause, or `nil` for a dynamic head. Visibility is dropped:
+  # `{name, arity}` of a `def`/`defp` clause, or `nil` for a dynamic name or arity. Visibility is dropped:
   # the classification is about what a function returns, not who may call it.
   defp signature(clause) do
     case ModulePlan.clause_signature(clause) do

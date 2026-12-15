@@ -113,6 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `alias`, `import` or `require` written inside parentheses applies to the statements
   after the parentheses, as it does when Elixir compiles them. Mutare resolved those
   statements without it, so a call through such an alias went unrecognized.
+- A `def` whose head splices its arguments (`def f(unquote_splicing(args))`) written
+  directly in a module body is no longer read as `f/1`. It could be lifted with the
+  `f/1` clauses beside it, behind a dispatcher of the wrong arity.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the
