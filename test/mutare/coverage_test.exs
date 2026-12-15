@@ -55,7 +55,8 @@ defmodule Mutare.CoverageTest do
       by_test: %{},
       wholefile: %{},
       test_names: %{},
-      test_files: []
+      test_files: [],
+      test_modules: %{}
     }
 
   describe "read_dump/1" do
@@ -77,7 +78,11 @@ defmodule Mutare.CoverageTest do
           }
         },
         test_files: ["test/a_test.exs", "test/b_test.exs"],
-        test_modules: %{"test/a_test.exs" => ["Elixir.ATest"], "test/b_test.exs" => []}
+        test_modules: %{
+          "test/a_test.exs" => ["Elixir.ATest"],
+          "test/b_test.exs" => ["Elixir.BTest"],
+          "test/c_test.exs" => []
+        }
       }
 
       File.write!(path, :erlang.term_to_binary(payload))
@@ -101,7 +106,8 @@ defmodule Mutare.CoverageTest do
 
       assert test_modules == %{
                "test/a_test.exs" => MapSet.new(["Elixir.ATest"]),
-               "test/b_test.exs" => MapSet.new()
+               "test/b_test.exs" => MapSet.new(["Elixir.BTest"]),
+               "test/c_test.exs" => MapSet.new()
              }
 
       assert aggregate == MapSet.new([1, 2, 3])
@@ -170,8 +176,8 @@ defmodule Mutare.CoverageTest do
     end
 
     @tag :tmp_dir
-    test "errors (for run-all fallback) on a dump missing any of the five keys", %{tmp_dir: dir} do
-      # The helper always writes all five (`Mutare.Coverage.Recorder`), so a missing key is a
+    test "errors (for run-all fallback) on a dump missing any of its keys", %{tmp_dir: dir} do
+      # The helper always writes them all (`Mutare.Coverage.HelperTemplate`), so a missing key is a
       # malformed dump — not a partial capture to read as empty, which could mask lost
       # attribution behind a false survivor.
       for key <- Map.keys(empty_dump()) do
@@ -183,6 +189,35 @@ defmodule Mutare.CoverageTest do
                         "expected a dump without #{key} to degrade to :bad_shape"
                end) =~ "unexpected shape"
       end
+    end
+
+    @tag :tmp_dir
+    test "errors (for run-all fallback) when a covering file has no test module", %{tmp_dir: dir} do
+      # A selection names `by_file`'s files, and a mutant's run of one is checked to have
+      # started its test modules: a file with none would be checked against nothing.
+      covering = %{
+        empty_dump()
+        | aggregate: %{nil => [1]},
+          by_file: %{"test/a_test.exs" => %{nil => [1]}}
+      }
+
+      for {label, modules} <- [
+            {"unlisted", %{}},
+            {"empty", %{"test/a_test.exs" => []}},
+            {"another-file", %{"test/b_test.exs" => ["Elixir.BTest"]}}
+          ] do
+        path = Path.join(dir, "unplaced_#{label}.terms")
+        File.write!(path, :erlang.term_to_binary(%{covering | test_modules: modules}))
+
+        assert capture_log(fn ->
+                 assert {:error, :bad_shape} = Coverage.read_dump(path)
+               end) =~ "unexpected shape"
+      end
+
+      path = Path.join(dir, "placed.terms")
+      placed = %{covering | test_modules: %{"test/a_test.exs" => ["Elixir.ATest"]}}
+      File.write!(path, :erlang.term_to_binary(placed))
+      assert {:ok, %{test_modules: %{"test/a_test.exs" => _}}} = Coverage.read_dump(path)
     end
 
     @tag :tmp_dir

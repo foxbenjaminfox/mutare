@@ -233,9 +233,24 @@ defmodule Mutare.Sandbox.CommandTest do
       assert Command.ran_selection?({:files, ["test/b_test.exs"]}, @modules, both_of_b)
     end
 
-    test "a file the probe saw no test module in asks for none" do
-      assert Command.ran_selection?({:files, ["test/c_test.exs"]}, @modules, census([], []))
-      assert Command.ran_selection?({:files, ["test/a_test.exs"]}, %{}, census([], []))
+    test "a caller with no probe asks for no file's modules" do
+      assert Command.ran_selection?({:files, ["test/a_test.exs"]}, nil, census([], []))
+
+      # Its named tests are still asked for.
+      selection = {:tests, ["test/a_test.exs"], ["test x"]}
+      refute Command.ran_selection?(selection, nil, census(["Elixir.ATest"], []))
+      assert Command.ran_selection?(selection, nil, census(["Elixir.ATest"], ["test x"]))
+    end
+
+    test "a selected file the probe's modules lack raises: it is not a file of no modules" do
+      for modules <- [@modules, %{}] do
+        assert_raise KeyError, fn ->
+          Command.ran_selection?({:files, ["test/c_test.exs"]}, modules, census([], []))
+        end
+      end
+
+      # Without a census nothing is asked, of any file.
+      assert Command.ran_selection?({:files, ["test/c_test.exs"]}, @modules, :unknown)
     end
 
     test "Mix decides what a whole run is, and without a census nothing can be told" do

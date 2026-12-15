@@ -233,7 +233,11 @@ defmodule Mutare.RuntimeIdTest do
 
     # An unknown id in *any* field must invalidate the dump, even when its aggregate is valid.
     # Only the censuses of test files and their modules carry no mutant ids.
-    empty = payload |> Map.new(fn {field, _} -> {field, %{}} end) |> Map.put(:test_files, [])
+    empty =
+      payload
+      |> Map.new(fn {field, _} -> {field, %{}} end)
+      |> Map.merge(Map.take(payload, [:test_modules]))
+      |> Map.put(:test_files, [])
 
     for field <- Map.keys(payload) -- [:test_files, :test_modules] do
       field_only = Map.merge(empty, Map.take(payload, [field]))

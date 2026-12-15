@@ -56,8 +56,9 @@ defmodule Mutare.Coverage do
       tests covered anything. A case script loaded any other way — by a test helper,
       or from inside a test file — is not one.
     * `:test_modules` — `%{test_file => [module]}`: the test modules of each file that
-      the run saw cover something, which any run of that file starts. Absent from an older
-      dump.
+      the run saw cover something, which any run of that file starts. Every file of
+      `:by_file` has at least one: a hit is placed in a file through its test module. A
+      dump in which one has none is unusable.
     * `:excluded` — `%{test_file => [test names]}`: the tests each suite's filters
       excluded, for every file of a suite where the helper's reading of those filters
       adds up to ExUnit's own count of excluded tests. A file of any other suite is
@@ -104,7 +105,8 @@ defmodule Mutare.Coverage do
       (`setup_all`/`on_exit`), which `:tests` must not narrow to named tests.
     * `test_names` — per test file, the covering tests in `by_test`, each by module and name.
     * `test_files` — the test files the run loaded.
-    * `test_modules` — per test file, its test modules that covered something.
+    * `test_modules` — per test file, its test modules that covered something: at least
+      one for every file of `by_file`, and so for every file a selection names.
     * `excluded` — per test file the run loaded, the names of the tests its configuration
       excluded (none, for most files). A file absent from it is one whose exclusions are
       not known, and so is one marked `{:miscounted, derived, counted}`: there the probe's
@@ -130,8 +132,17 @@ defmodule Mutare.Coverage do
   @type excluded ::
           MapSet.t(String.t()) | {:miscounted, non_neg_integer(), non_neg_integer() | nil}
 
-  @enforce_keys [:aggregate, :by_file, :unlabeled, :by_test, :wholefile, :test_names, :test_files]
-  defstruct @enforce_keys ++ [test_modules: %{}, excluded: %{}]
+  @enforce_keys [
+    :aggregate,
+    :by_file,
+    :unlabeled,
+    :by_test,
+    :wholefile,
+    :test_names,
+    :test_files,
+    :test_modules
+  ]
+  defstruct @enforce_keys ++ [excluded: %{}]
 
   @doc """
   Read and decode the probe's coverage dump at `path`.
@@ -190,9 +201,7 @@ defmodule Mutare.Coverage do
          test_names: test_names,
          test_files: MapSet.new(decoded.test_files),
          test_modules:
-           Map.new(Map.get(decoded, :test_modules, %{}), fn {file, modules} ->
-             {file, MapSet.new(modules)}
-           end),
+           Map.new(decoded.test_modules, fn {file, modules} -> {file, MapSet.new(modules)} end),
          excluded: excluded(decoded)
        }}
     end
@@ -268,8 +277,8 @@ defmodule Mutare.Coverage do
   defp runtime_id(nil, id), do: id
   defp runtime_id(namespace, id), do: {namespace, id}
 
-  # The decoded payload must be a map carrying all seven keys with the field types the rest of the
-  # module assumes (the helper always writes all seven — `Mutare.Coverage.HelperTemplate`). A
+  # The decoded payload must be a map carrying all eight keys with the field types the rest of the
+  # module assumes (the helper always writes all eight — `Mutare.Coverage.HelperTemplate`). A
   # valid-but-wrong-shaped term (e.g. an atom, or a map missing a key) routes to `:bad_shape` →
   # the caller's run-all fallback, never a false `:no_coverage` and never an unhandled
   # `{:ok, term}` crashing the `with`.
@@ -289,7 +298,8 @@ defmodule Mutare.Coverage do
            by_test: by_test,
            wholefile: wholefile,
            test_names: test_names,
-           test_files: test_files
+           test_files: test_files,
+           test_modules: test_modules
          } = dump
        ) do
     if grouped_ids?(aggregate) and
@@ -297,10 +307,11 @@ defmodule Mutare.Coverage do
          map_of?(Map.get(dump, :miscounted, %{}), &is_binary/1, &counts?/1) and
          map_of?(test_names, &is_binary/1, &grouped?(&1, fn tests -> test_ids?(tests) end)) and
          names?(test_files) and
-         map_of?(Map.get(dump, :test_modules, %{}), &is_binary/1, &names?/1) and
+         map_of?(test_modules, &is_binary/1, &names?/1) and
          grouped_ids?(unlabeled) and
          grouped_ids?(wholefile) and
          map_of?(by_file, &is_binary/1, &grouped_ids?/1) and
+         placed?(by_file, test_modules) and
          grouped?(by_test, &names?/1),
        do: :ok,
        else: :bad_shape
@@ -316,6 +327,13 @@ defmodule Mutare.Coverage do
   defp namespace?(namespace), do: is_nil(namespace) or (is_binary(namespace) and namespace != "")
 
   defp id?(id), do: is_integer(id) and id > 0
+
+  # Every file that covered something did so through a test module the dump names. A
+  # selection's files are `by_file`'s, and a mutant's run of one is checked against its
+  # modules (`Mutare.Sandbox.Command.ran_selection?/3`): a file with none would be checked
+  # against nothing.
+  defp placed?(by_file, test_modules),
+    do: Enum.all?(Map.keys(by_file), &match?([_ | _], Map.get(test_modules, &1)))
 
   defp ids?(list), do: is_list(list) and Enum.all?(list, &id?/1)
 

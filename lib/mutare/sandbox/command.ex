@@ -330,18 +330,19 @@ defmodule Mutare.Sandbox.Command do
 
   `:test_modules` is no run option: it is the test modules the coverage probe saw run in
   each test file (`Mutare.Coverage`'s `test_modules`), which a clean run of a selection that
-  names files is checked against (`ran_selection?/3`). Without it nothing is known of a
-  file's modules, and only the tests a selection names are checked.
+  names files is checked against (`ran_selection?/3`). A caller with no probe leaves it
+  out: nothing is then known of any file's modules, and only the tests a selection names
+  are checked. Given, it must hold every file the selection names.
   """
   @spec timed_test(
           Path.t(),
           TestSelection.runnable(),
           Mutare.RuntimeId.t(),
-          keyword()
+          [Invocation.run_opt() | {:test_modules, test_modules()}]
         ) ::
           Result.t()
   def timed_test(sandbox, selection, mutant_id, opts \\ []) do
-    {test_modules, opts} = Keyword.pop(opts, :test_modules, %{})
+    {test_modules, opts} = Keyword.pop(opts, :test_modules)
 
     RunDir.with_dir(fn run_dir ->
       opts =
@@ -385,8 +386,13 @@ defmodule Mutare.Sandbox.Command do
   A whole-suite or per-app selection names no files, and is what Mix makes of it. Where
   there is no census (`:unknown`: an alias replaced the formatters of some suite of the
   run) nothing can be told, and the answer is `true`, as before there was a census.
+
+  `test_modules` is `nil` for a caller with no probe, and no file's modules are then asked
+  for. A map holds every file the selection names, as `Mutare.Coverage` guarantees of the
+  selections made from it: a file it lacks raises, where reading it as a file of no modules
+  would pass the run unchecked.
   """
-  @spec ran_selection?(TestSelection.runnable(), test_modules(), FailureWitness.census()) ::
+  @spec ran_selection?(TestSelection.runnable(), test_modules() | nil, FailureWitness.census()) ::
           boolean()
   def ran_selection?(_selection, _test_modules, :unknown), do: true
 
@@ -398,11 +404,10 @@ defmodule Mutare.Sandbox.Command do
 
   def ran_selection?(_whole, _test_modules, _census), do: true
 
-  defp started?(files, test_modules, census) do
-    Enum.all?(files, fn file ->
-      MapSet.subset?(Map.get(test_modules, file, MapSet.new()), census.modules)
-    end)
-  end
+  defp started?(_files, nil, _census), do: true
+
+  defp started?(files, test_modules, census),
+    do: Enum.all?(files, &MapSet.subset?(Map.fetch!(test_modules, &1), census.modules))
 
   # A coverage selection names each test with its module, under its file.
   defp ran?([{_file, _tests} | _] = groups, census) do

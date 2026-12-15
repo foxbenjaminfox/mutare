@@ -147,18 +147,20 @@ defmodule Mutare.Sandbox.Command.Invocation do
   enable a watcher, probe, witness or filter omitted from this invocation's options. The
   remaining absent options emit nothing.
   """
-  @type run_opts :: [
-          cap: pos_integer() | nil,
-          compile_cap: pos_integer() | nil,
-          compile: boolean(),
-          coverage: {Path.t(), Path.t()} | nil,
-          failure_witness: Path.t() | nil,
-          test_names: Path.t() | nil,
-          max_heap_mb: pos_integer() | nil,
-          schedulers: pos_integer() | :all | nil,
-          project_root: Path.t() | nil,
-          partition: [{String.t(), String.t()}]
-        ]
+  @type run_opts :: [run_opt()]
+
+  @typedoc "One run option of `t:run_opts/0`."
+  @type run_opt ::
+          {:cap, pos_integer() | nil}
+          | {:compile_cap, pos_integer() | nil}
+          | {:compile, boolean()}
+          | {:coverage, {Path.t(), Path.t()} | nil}
+          | {:failure_witness, Path.t() | nil}
+          | {:test_names, Path.t() | nil}
+          | {:max_heap_mb, pos_integer() | nil}
+          | {:schedulers, pos_integer() | :all | nil}
+          | {:project_root, Path.t() | nil}
+          | {:partition, [{String.t(), String.t()}]}
 
   @doc """
   Run `mix <args>` in `sandbox` as a fresh OS process, returning

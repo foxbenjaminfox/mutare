@@ -5660,6 +5660,16 @@ The excluded tests the witness listed in a run given no names went too. They wer
 only for a selection that has names, so no run ever compared them: the guard they stood
 for is the selection-time one below.
 
+**A selected file's modules are fetched, never defaulted** (2026-12-15). Probe and witness
+compare no path, but a selection's file is still looked up in `test_modules`, and the probe
+spells both (`HelperTemplate.source_file/1`). Looked up with a default, a file the map
+lacked read as a file of no modules, and every clean run of it passed the check: the
+spelling mismatch again, this time with no symptom at all. `Coverage.read_dump/2` now
+refuses a dump where a file of `by_file` has no test module (run-all, with its warning),
+so every file a selection can name is in the map, and `Command.ran_selection?/3` fetches
+it and raises on a miss, which only a bug in Mutare produces. A caller with no probe hands
+over no map (`nil`), and has only the tests it names checked.
+
 **A case with no compile source is placed by its ExUnit file** (2026-12-13). A module
 compiled `:deterministic` (`@compile :deterministic`, or `ERL_COMPILER_OPTIONS=deterministic`
 over a whole reproducible build) records no source, and the dump dropped what such a test
