@@ -119,6 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A clause that declares default arguments beside other clauses of its function is no
   longer offered as a clause drop. Deleting it in the source would also delete the
   shorter arities, which the running mutant kept.
+- Diffs and `--events` patches are correct in a file with CRLF line endings. The patch
+  landed on the wrong line.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the

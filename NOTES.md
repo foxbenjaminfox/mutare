@@ -13068,6 +13068,11 @@ parentheses, so they survive the patch.
   expression of a clause body) one column too far, over the line break, so the patch joined
   the next clause onto it. `NodeRange` ends it at its `:closing` + 2.
 
+**CRLF in patches.** Sourceror 1.12.4 counts CRLF twice when applying a
+patch. Keep the parser's coordinates and give the patcher just the lines
+the edit spans, with LF between them. Those internal line endings fall
+inside the edit. Every line ending outside it survives byte for byte.
+
 **Known limits.**
 - Elixir's parser records no `:parens` meta for a parenthesized *unary* operand: `not (!a)`
   parses exactly as `not !a` would, so a range cannot be told to cover that `)`, and a

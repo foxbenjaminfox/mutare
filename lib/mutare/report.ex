@@ -14,8 +14,31 @@ defmodule Mutare.Report do
 
   @doc "Apply a single mutation to the original source string."
   @spec patch(Site.t(), String.t()) :: String.t()
-  def patch(%Site{} = site, source) do
-    Sourceror.patch_string(source, [Sourceror.Patch.new(site.range, site.mutated_code)])
+  def patch(%Site{} = site, source), do: patch_range(source, site.range, site.mutated_code)
+
+  @doc false
+  @spec patch_range(String.t(), map(), String.t()) :: String.t()
+  def patch_range(source, range, change) do
+    if String.contains?(source, "\r\n") do
+      # Sourceror.patch_string counts CRLF as two line breaks. Give it only
+      # the affected lines, keeping the first line's indentation. Every
+      # newline inside that window is replaced anyway. Leave the original
+      # line endings on either side intact, even in a mixed file.
+      span = range.end[:line] - range.start[:line] + 1
+      {before, tail} = Enum.split(String.split(source, "\n"), range.start[:line] - 1)
+      {lines, rest} = Enum.split(tail, span)
+      window = lines |> Enum.join("\n") |> String.replace("\r\n", "\n")
+
+      local = %{
+        start: [line: 1, column: range.start[:column]],
+        end: [line: span, column: range.end[:column]]
+      }
+
+      patched = Sourceror.patch_string(window, [Sourceror.Patch.new(local, change)])
+      Enum.join(before ++ [patched | rest], "\n")
+    else
+      Sourceror.patch_string(source, [Sourceror.Patch.new(range, change)])
+    end
   end
 
   @doc """

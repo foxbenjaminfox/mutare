@@ -161,7 +161,7 @@ defmodule Mutare.Report.Events do
   defp patch(%Site{} = site, source) do
     [before, after_range] =
       source
-      |> Sourceror.patch_string([Sourceror.Patch.new(site.range, @marker)])
+      |> Mutare.Report.patch_range(site.range, @marker)
       |> String.split(@marker)
 
     {between(source, before, after_range),

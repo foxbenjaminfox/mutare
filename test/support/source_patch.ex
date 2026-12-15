@@ -56,7 +56,7 @@ defmodule Mutare.Test.SourcePatch do
   @spec patch(String.t(), Mutare.Site.t()) :: String.t()
   def patch(source, site) do
     change = if site.operation == :delete, do: "", else: site.mutated_code
-    Sourceror.patch_string(source, [%{range: site.range, change: change}])
+    Mutare.Report.patch_range(source, site.range, change)
   end
 
   # Nest the patched source in a uniquely named shell, as `compile_metamutant/3` does, and

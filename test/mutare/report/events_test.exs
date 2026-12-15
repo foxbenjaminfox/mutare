@@ -60,6 +60,20 @@ defmodule Mutare.Report.EventsTest do
     end
   end
 
+  test "events and patches respect the original range across mixed line endings" do
+    fallback = "def f(x) do\r\n    x\r\n  end"
+
+    source =
+      "defmodule Shop do\r\n  def f(1), do: 1\r\n  #{fallback}\r\n  def h, do: 3\nend\r\n"
+
+    [_, site] = Transform.transform_string_with_sites(source, mutators: [:clause_drop]).sites
+
+    assert Mutare.Report.patch(site, source) == String.replace(source, fallback, "")
+    event = decode(Events.mutant(%Result{site: site, status: :survived}, source, 1))
+    assert event["original"] == fallback
+    assert event["replacement"] == ""
+  end
+
   test "a range's columns count graphemes" do
     # `é` is two bytes, and `👍🏽` two code points but one grapheme: a column counted in bytes or
     # code points would land past the `a + b` it names.
