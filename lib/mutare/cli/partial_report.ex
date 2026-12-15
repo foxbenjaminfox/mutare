@@ -12,10 +12,12 @@ defmodule Mutare.CLI.PartialReport do
   #     returns, and exits 0. What to write depends on how far the run got, so `begin/3`
   #     replaces the callback the scan ran under.
   #
-  # `close/2` ends both once the runner returns: the final reports go to the same paths, and a
-  # checkpoint landing after them would overwrite a complete report with a partial one. A signal
-  # after `close/2` finds the final reports being written (atomically), so it writes none: it
-  # runs the callback `close/2` gave, which has no reports to write, and halts.
+  # `close/2` stops checkpointing before the final reports go to the same paths.
+  # A checkpoint landing after them would overwrite a complete report with a
+  # partial one. During the final writes a signal runs the callback `close/2`
+  # gave, which has no reports to write, and halts.
+  # Once the reports are written, `complete/2` arbitrates with `interrupt/1`.
+  # The winner owns the finish event. Only completion may save progress.
   # NOTES "A killed run keeps its reports".
 
   use GenServer
@@ -41,7 +43,7 @@ defmodule Mutare.CLI.PartialReport do
     tenth: 0,
     unwritten?: false,
     timer: nil,
-    closed?: false
+    phase: :open
   ]
 
   @typedoc "Called on SIGTERM with the results accepted so far, in source order."
@@ -79,17 +81,38 @@ defmodule Mutare.CLI.PartialReport do
     do: Mutare.Run.Context.listen(context, :reporter, &GenServer.cast(server, {:record, &1}))
 
   @doc """
-  Stops checkpointing and recording: the final reports are about to be written. A SIGTERM from
-  now on gets `on_interrupt`, which must not write a report (the final writes are under way);
-  by default it does nothing.
+  Stops checkpointing and recording before the final reports. Until `complete/2`
+  claims the run, a SIGTERM gets `on_interrupt`, which must leave the reports
+  alone. By default it does nothing.
   """
   @spec close(GenServer.server(), on_interrupt()) :: :ok
   def close(server, on_interrupt \\ fn _results -> :ok end) when is_function(on_interrupt, 1),
     do: GenServer.call(server, {:close, on_interrupt})
 
   @doc """
-  On SIGTERM: hands the results so far to the `on_interrupt` callback that now applies, then
-  halts with status 143 whatever the callback did. Returns only under a `:halt` that does.
+  After the final writes, claim completion before saving progress and ending
+  the event log. The caller runs `finish` under its sandbox lock, so neither
+  the schema nor the results have to travel to this process again.
+
+  A SIGTERM that wins first interrupts the run. A later one waits until
+  `finish` returns before halting, without changing the run's outcome.
+  """
+  @spec complete(GenServer.server(), (-> any())) :: :ok | :interrupted
+  def complete(server, finish) do
+    with :ok <- GenServer.call(server, :claim_completion, :infinity) do
+      try do
+        finish.()
+        :ok
+      after
+        GenServer.call(server, :finished, :infinity)
+      end
+    end
+  end
+
+  @doc """
+  On SIGTERM, hands the results so far to the current `on_interrupt` callback
+  unless completion has already claimed the run. Halts with status 143 even
+  if the callback fails. Returns only under a `:halt` that does.
   """
   @spec interrupt(GenServer.server()) :: :ok
   def interrupt(server), do: GenServer.call(server, :interrupt, :infinity)
@@ -101,8 +124,31 @@ defmodule Mutare.CLI.PartialReport do
   def handle_call({:begin, schema, on_interrupt}, _from, state),
     do: {:reply, :ok, %{state | schema: schema, on_interrupt: on_interrupt}}
 
-  def handle_call({:close, on_interrupt}, _from, state),
-    do: {:reply, :ok, %{state | closed?: true, on_interrupt: on_interrupt}}
+  def handle_call({:close, on_interrupt}, _from, %{phase: :open} = state),
+    do: {:reply, :ok, %{state | phase: :closed, on_interrupt: on_interrupt}}
+
+  def handle_call({:close, _}, _from, %{phase: :interrupted} = state),
+    do: {:reply, :ok, state}
+
+  def handle_call(:claim_completion, _from, %{phase: :closed} = state),
+    do: {:reply, :ok, %{state | phase: {:finishing, []}}}
+
+  def handle_call(:claim_completion, _from, %{phase: :interrupted} = state),
+    do: {:reply, :interrupted, state}
+
+  def handle_call(:interrupt, from, %{phase: {:finishing, waiting}} = state),
+    do: {:noreply, %{state | phase: {:finishing, [from | waiting]}}}
+
+  def handle_call(:finished, _from, %{phase: {:finishing, waiting}} = state) do
+    if waiting != [], do: state.halt.(@sigterm_status)
+    for caller <- waiting, do: GenServer.reply(caller, :ok)
+    {:reply, :ok, %{state | phase: :finished}}
+  end
+
+  def handle_call(:interrupt, _from, %{phase: :finished} = state) do
+    state.halt.(@sigterm_status)
+    {:reply, :ok, state}
+  end
 
   def handle_call(:interrupt, _from, state) do
     results = Enum.reverse(state.results)
@@ -113,11 +159,12 @@ defmodule Mutare.CLI.PartialReport do
       state.halt.(@sigterm_status)
     end
 
-    {:reply, :ok, state}
+    {:reply, :ok, %{state | phase: :interrupted}}
   end
 
   @impl true
-  def handle_cast({:record, _result}, %{closed?: true} = state), do: {:noreply, state}
+  def handle_cast({:record, _result}, %{phase: phase} = state) when phase != :open,
+    do: {:noreply, state}
 
   def handle_cast({:record, %Result{} = result}, state) do
     state = %{state | results: [result | state.results], count: state.count + 1, unwritten?: true}
@@ -129,7 +176,7 @@ defmodule Mutare.CLI.PartialReport do
   end
 
   @impl true
-  def handle_info({:checkpoint, ref}, %{timer: ref, closed?: false} = state),
+  def handle_info({:checkpoint, ref}, %{timer: ref, phase: :open} = state),
     do: {:noreply, checkpoint(%{state | timer: nil})}
 
   def handle_info({:checkpoint, _orphaned}, state), do: {:noreply, state}

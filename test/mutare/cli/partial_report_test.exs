@@ -125,6 +125,57 @@ defmodule Mutare.CLI.PartialReportTest do
     assert_received {:halt, 143}
   end
 
+  test "an interruption during final reporting precludes completion", %{tmp_dir: tmp_dir} do
+    %{partial: partial} = start(tmp_dir, 1)
+    :ok = PartialReport.close(partial)
+    :ok = PartialReport.interrupt(partial)
+    assert :interrupted = PartialReport.complete(partial, fn -> flunk("saved progress") end)
+  end
+
+  test "closing after an interrupt cannot reopen the run", %{tmp_dir: tmp_dir} do
+    %{partial: partial} = start(tmp_dir, 1)
+    :ok = PartialReport.interrupt(partial)
+    :ok = PartialReport.close(partial)
+    assert :interrupted = PartialReport.complete(partial, fn -> flunk("saved progress") end)
+  end
+
+  test "a late signal waits for progress and the finish event", %{tmp_dir: tmp_dir} do
+    %{partial: partial} = start(tmp_dir, 1)
+    parent = self()
+    :ok = PartialReport.close(partial, fn _ -> send(parent, :interrupted) end)
+
+    task =
+      Task.async(fn ->
+        PartialReport.complete(partial, fn ->
+          send(parent, :finishing)
+
+          receive do
+            :resume -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :finishing, 2_000
+    interruption = Task.async(fn -> PartialReport.interrupt(partial) end)
+    assert eventually(fn -> match?({:finishing, [_]}, :sys.get_state(partial).phase) end)
+    refute_received {:halt, _}
+    send(task.pid, :resume)
+    assert :ok = Task.await(task)
+    assert :ok = Task.await(interruption)
+    assert_received {:halt, 143}
+    refute_received :interrupted
+  end
+
+  test "a signal after completion leaves the finish event alone", %{tmp_dir: tmp_dir} do
+    %{partial: partial} = start(tmp_dir, 1)
+    parent = self()
+    :ok = PartialReport.close(partial, fn _ -> send(parent, :interrupted) end)
+    :ok = PartialReport.complete(partial, fn -> :ok end)
+    :ok = PartialReport.interrupt(partial)
+    assert_received {:halt, 143}
+    refute_received :interrupted
+  end
+
   test "the halt happens even when the callback raises", %{tmp_dir: tmp_dir} do
     test = self()
     options = Options.new(reporters: [{:json, Path.join(tmp_dir, "r.json")}])
