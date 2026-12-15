@@ -377,7 +377,8 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   (`Mutare.Site.Parenthesize`, from the operator position `Resolve.OperandPositions` stamps).
   Check either with `SourcePatch.assert_patches/4`, never by string equality — NOTES "A
   replacement is rendered without its context". Patch through `Report.patch_range/3`, never
-  `Sourceror.patch_string/2` itself, which misplaces a range in a CRLF source.
+  `Sourceror.patch_string/2` itself, which misplaces a range in a CRLF source and indents the
+  lines of a string inside a multi-line replacement.
 - **Two line spaces, decoupled.** Poison works in metamutant-line space (via `Manifest`); the report
   works in original-line space. They never need relating — don't reintroduce a mapping. (Coverage
   uses neither; it keys by mutant id.)

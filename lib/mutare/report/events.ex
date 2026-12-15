@@ -153,8 +153,8 @@ defmodule Mutare.Report.Events do
 
   # The source text in the site's range, and the text the patch puts there. Both are read off
   # `Mutare.Report.patch/2`, the patch the human report diffs, so the event cannot disagree with
-  # it: `Sourceror.patch_string/2` re-indents a multi-line replacement to its first line, which
-  # makes the spliced text differ from `mutated_code`. The source on either side of the range is
+  # it: the patch indents a multi-line replacement to the line it lands on, which makes the
+  # spliced text differ from `mutated_code`. The source on either side of the range is
   # what a patch at that range leaves alone, found by patching a marker over it.
   @marker "\0mutare-range\0"
 

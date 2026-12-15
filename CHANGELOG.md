@@ -137,6 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A mutant of a call written in parentheses as a statement of its own (`(abs(x))`), and
   a dropped clause written that way (`(def f(1), do: 1)`), keep both parentheses in the
   report. The range took the closing one and left the opening one.
+- A mutant whose replacement holds a string or sigil that spans lines is shown with that
+  literal's text as the mutant had it. The report indented the literal's own lines along
+  with the rest of the replacement.
 - `--only` with a glob (`--only 'lib/*.ex'`) no longer aborts when `--since` leaves
   nothing to test. The pattern was looked up as a file name, so it read as missing.
 - A `--sandbox` path that names a symlink is refused when it ends in `/` or `/.` too.

@@ -11,6 +11,7 @@ defmodule Mutare.Report do
   alias Mutare.Report.HarnessDiagnostic
   alias Mutare.Result.Status
   alias Mutare.Run.BrokenPartition
+  alias Mutare.Transform.NodeRange
 
   @doc "Apply a single mutation to the original source string."
   @spec patch(Site.t(), String.t()) :: String.t()
@@ -34,12 +35,69 @@ defmodule Mutare.Report do
         end: [line: span, column: range.end[:column]]
       }
 
-      patched = Sourceror.patch_string(window, [Sourceror.Patch.new(local, change)])
-      Enum.join(before ++ [patched | rest], "\n")
+      Enum.join(before ++ [patch_lines(window, local, change) | rest], "\n")
     else
-      Sourceror.patch_string(source, [Sourceror.Patch.new(range, change)])
+      patch_lines(source, range, change)
     end
   end
+
+  defp patch_lines(text, range, change) do
+    change = indented(change, text, range)
+    Sourceror.patch_string(text, [Sourceror.Patch.new(range, change, false)])
+  end
+
+  # A replacement that spans lines is rendered from column 1, so the lines after its first
+  # take the indentation of the line it lands on, as `Sourceror.patch_string/2` would give
+  # them. A line that continues a string or sigil is that literal's text, though, and is left
+  # as it is: indented, the patch would show a string the mutant never held.
+  defp indented(change, text, range) do
+    case String.split(change, "\n") do
+      [_one_line] ->
+        change
+
+      [first | rest] ->
+        landing = text |> String.split("\n") |> Enum.at(range.start[:line] - 1)
+
+        [indentation] =
+          Regex.run(~r/^(?:  )*/, String.slice(landing, 0, range.start[:column] - 1))
+
+        literal = literal_continuations(change)
+
+        rest
+        |> Enum.with_index(2)
+        |> Enum.map(fn {line, number} ->
+          if number in literal, do: line, else: indentation <> line
+        end)
+        |> then(&Enum.join([first | &1], "\n"))
+    end
+  end
+
+  # The lines of `code` that begin inside a quote- or sigil-delimited literal. A heredoc's
+  # lines are not among them: its text is counted from its closing fence, which is indented
+  # with them. A replacement that does not parse alone (a clause, a keyword key) has every
+  # line indented.
+  defp literal_continuations(code) do
+    case Sourceror.parse_string(code, emit_warnings: false) do
+      {:ok, quoted} ->
+        {_quoted, lines} = Macro.prewalk(quoted, MapSet.new(), &{&1, continuations(&1, &2)})
+        lines
+
+      {:error, _reason} ->
+        MapSet.new()
+    end
+  end
+
+  defp continuations({_form, meta, _args} = node, lines) when is_list(meta) do
+    with delimiter when is_binary(delimiter) <- meta[:delimiter],
+         false <- delimiter in [~S/"""/, ~S/'''/],
+         %{start: start, end: finish} <- NodeRange.get(node) do
+      Enum.into((start[:line] + 1)..finish[:line]//1, lines)
+    else
+      _ -> lines
+    end
+  end
+
+  defp continuations(_node, lines), do: lines
 
   @doc """
   Header line for a surviving mutant, e.g.

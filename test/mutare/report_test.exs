@@ -69,6 +69,35 @@ defmodule Mutare.ReportTest do
                "+    (user_record.enabled and account_settings.active and notification_preferences.email_allowed) or user_record.age > 18"
   end
 
+  test "patch/2 indents a multi-line replacement, but not the lines of a string inside it" do
+    source = """
+    defmodule Shop do
+      def label(n) do
+        n +
+          String.length(
+            case n do
+              1 -> "one
+      item"
+              _ -> "many"
+            end
+          )
+      end
+    end
+    """
+
+    [site] =
+      Mutare.Transform.transform_string_with_sites(source, mutators: [:arithmetic]).sites
+
+    # The replacement is rendered from column 1, and the string's second line is its text.
+    assert site.mutated_code =~ "\n  String.length("
+    assert site.mutated_code =~ ~s("one\n  item")
+
+    patched = Report.patch(site, source)
+    assert patched =~ "    n -\n      String.length("
+    assert patched =~ ~s("one\n  item")
+    assert String.replace(patched, "n -", "n +") == source
+  end
+
   test "patch/2 and diff/2 change the site's own line in a CRLF source" do
     source = "defmodule Shop do\r\n  def total(a, b) do\r\n    a + b\r\n  end\r\nend\r\n"
 

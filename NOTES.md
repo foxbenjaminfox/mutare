@@ -13087,6 +13087,16 @@ now held before the node's innermost `)`. A clause in parentheses of its own,
 `()` now, and `FunctionPlan` does not extend that deletion over a following `;`, which
 stands after the `)`.
 
+**A replacement's literal lines are not indented.** `Sourceror.patch_string/2` indents
+every line of a multi-line replacement after the first to the line it lands on. A
+replacement that holds a string spanning lines (`x + f "a⏎b"` → `x - f("a⏎b")`) had the
+string's own lines indented with the rest, so the patch showed a string the mutant never
+held. `Report.patch_range/3` now applies that indentation itself and skips the lines that
+begin inside a quote- or sigil-delimited literal, which it finds by parsing the
+replacement. A heredoc's lines are indented with its fence, which keeps its text. A
+replacement that does not parse alone (a clause, a keyword key) is indented whole, as
+before.
+
 **A clause drop takes the `;` that follows it.** With another statement
 after the clause on its line (`def f(1), do: 1; def f(x), do: x`), deleting
 the clause alone would leave its `;` beside the previous statement's. The
