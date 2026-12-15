@@ -40,7 +40,7 @@ defmodule Mutare.Runner.RunCtx do
           deadline: integer() | nil,
           stage_checks: Mutare.Runner.StageCheck.t(),
           test_modules: Mutare.Sandbox.Command.test_modules(),
-          hydrate: %Mutare.Runner.Hydrate{} | nil,
+          hydrate: Mutare.Runner.Hydrate.t() | nil,
           on_start: (term() -> any()),
           reporter: (term() -> any()),
           on_phase: (term() -> any())

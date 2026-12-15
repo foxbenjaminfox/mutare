@@ -28,17 +28,12 @@ defmodule Mutare.Runner.Hydrate do
   # smallest surviving id is not the file's first mutant, and a re-render started there pairs
   # every id with another site's code (NOTES "Defer the per-mutant diff render to report time").
 
-  alias Mutare.{Options, Result, Schema, Site, Transform}
+  alias Mutare.{Result, Schema, Site, Transform}
   alias Mutare.Result.Status
 
-  @enforce_keys [:options, :files, :cache]
-  defstruct @enforce_keys
-
-  @opaque t :: %__MODULE__{
-            options: Options.t(),
-            files: %{optional(String.t()) => Mutare.Schema.Source.t()},
-            cache: pid()
-          }
+  # This is copied to *every* task, even one that immediately finds the
+  # stream capped. Keep the file index and render inputs behind the pid.
+  @opaque t :: pid()
 
   @doc """
   A hydrator for `schema` when the run deferred site diffs, else `nil`.
@@ -50,19 +45,21 @@ defmodule Mutare.Runner.Hydrate do
   def maybe_new(_schema, %{defer_site_code: false}), do: nil
 
   def maybe_new(%Schema{} = schema, %{defer_site_code: true}) do
-    {:ok, cache} = Agent.start_link(fn -> %{} end)
+    options = schema.snapshot.context.options
 
-    %__MODULE__{
-      options: schema.snapshot.context.options,
-      files: Schema.source_records(schema),
-      cache: cache
-    }
+    files =
+      for %{rel: file, source: source, rendered: %{start_id: start_id}} <- schema.snapshot.files,
+          into: %{},
+          do: {file, {:source, source, start_id}}
+
+    {:ok, cache} = Agent.start_link(fn -> {options, files} end)
+    cache
   end
 
   @doc "Stop the memo agent. A no-op for the eager (`nil`) path."
   @spec stop(t() | nil) :: :ok
   def stop(nil), do: :ok
-  def stop(%__MODULE__{cache: cache}), do: Agent.stop(cache)
+  def stop(cache), do: Agent.stop(cache)
 
   @doc """
   Fill in `result`'s site diff code when the result will be displayed and the code was deferred.
@@ -73,22 +70,22 @@ defmodule Mutare.Runner.Hydrate do
   @spec result(t() | nil, Result.t()) :: Result.t()
   def result(nil, result), do: result
 
-  def result(%__MODULE__{} = h, %Result{site: %Site{original_code: nil} = site} = result) do
+  def result(cache, %Result{site: %Site{original_code: nil} = site} = result) do
     if displayed?(result.status),
-      do: %{result | site: hydrate(h, site)},
+      do: %{result | site: hydrate(cache, site)},
       else: result
   end
 
   # Already carries code (eager site, or a previously-hydrated one): nothing to do.
-  def result(%__MODULE__{}, %Result{} = result), do: result
+  def result(_cache, %Result{} = result), do: result
 
   # A status whose result leaves a line behind in the live reporter — the only ones that render a
   # diff as the run streams. Derived from the `Mutare.Result.Status` registry so a new
   # leave-behind status is covered without editing this module.
   defp displayed?(status), do: Status.fetch!(status).leave_behind != nil
 
-  defp hydrate(%__MODULE__{} = h, %Site{} = site) do
-    case Map.get(file_codes(h, site.file), site.id) do
+  defp hydrate(cache, %Site{} = site) do
+    case codes(cache, site.file, site.id) do
       {original_code, mutated_code} ->
         %{site | original_code: original_code, mutated_code: mutated_code}
 
@@ -98,26 +95,35 @@ defmodule Mutare.Runner.Hydrate do
     end
   end
 
-  # `%{id => {original_code, mutated_code}}` for `file`, rendered once and memoised. The render
-  # runs outside the agent so concurrent workers don't serialise on a slow re-render.
-  defp file_codes(%__MODULE__{cache: cache} = h, file) do
-    case Agent.get(cache, &Map.get(&1, file)) do
-      nil ->
-        codes = render_file_codes(h, file)
-        Agent.update(cache, &Map.put_new(&1, file, codes))
-        codes
+  # On a hit only the requested pair crosses the process boundary. On a
+  # miss the worker gets one source and its transform options, renders outside
+  # the agent, and replaces the source with the deterministic lookup table.
+  defp codes(cache, file, id) do
+    case Agent.get(cache, &lookup(&1, file, id)) do
+      {:render, source, opts} ->
+        rendered =
+          source
+          |> Transform.render_sites(opts)
+          |> Map.new(&{&1.id, {&1.original_code, &1.mutated_code}})
 
-      codes ->
-        codes
+        Agent.update(cache, fn {options, files} ->
+          {options, Map.put(files, file, {:rendered, rendered})}
+        end)
+
+        Map.get(rendered, id)
+
+      pair ->
+        pair
     end
   end
 
-  defp render_file_codes(%__MODULE__{} = h, file) do
-    %{source: source, rendered: %{start_id: start_id}} = Map.fetch!(h.files, file)
-    opts = Schema.render_opts(h.options, file, start_id)
+  defp lookup({options, files}, file, id) do
+    case Map.fetch!(files, file) do
+      {:source, source, start_id} ->
+        {:render, source, Schema.render_opts(options, file, start_id)}
 
-    source
-    |> Transform.render_sites(opts)
-    |> Map.new(&{&1.id, {&1.original_code, &1.mutated_code}})
+      {:rendered, codes} ->
+        Map.get(codes, id)
+    end
   end
 end
