@@ -62,12 +62,30 @@ defmodule Mutare.Transform.NodeRange do
     node = Mutare.Transform.WrittenPipe.resugar(node)
 
     node
-    |> unparenthesized()
-    |> Sourceror.get_range()
+    |> own_range()
     |> from_leading_parenthesis(node)
     |> to_trailing_parenthesis(node)
     |> correct(node)
   end
+
+  # The node's range inside the parentheses written around it (`unparenthesized/1`).
+  # Dropping the `:parens` meta is not enough for a call that is a statement: Sourceror ends
+  # it at its `:end_of_expression`, which lies past the `)`. `(abs(x))` on a line of its own
+  # was ranged `abs(x))`, so a replacement took the closing parenthesis and left the opening
+  # one. The end is therefore held before the node's innermost `)`.
+  defp own_range(node),
+    do: node |> unparenthesized() |> Sourceror.get_range() |> before_own_closing(node)
+
+  defp before_own_closing(%Sourceror.Range{} = range, {_form, meta, _args}) when is_list(meta) do
+    closings =
+      for parens <- Keyword.get_values(meta, :parens),
+          closing = parens[:closing],
+          do: [line: closing[:line], column: closing[:column]]
+
+    %{range | end: Enum.min_by([range.end | closings], &position/1)}
+  end
+
+  defp before_own_closing(range, _node), do: range
 
   # A node begins where its leftmost piece begins, that piece's own parentheses included.
   # Sourceror gets this right for an operator's left operand and wrong for a dot's: it ranges
@@ -131,7 +149,7 @@ defmodule Mutare.Transform.NodeRange do
     # A string or sigil that spans lines is left out: Sourceror counts its end column from
     # the start line (`interpolated_range/3`), and that wrong end must not move its parent's.
     own =
-      case node |> unparenthesized() |> Sourceror.get_range() |> correct(node) do
+      case node |> own_range() |> correct(node) do
         %Sourceror.Range{start: start, end: finish} ->
           unless meta[:delimiter] && start[:line] != finish[:line], do: finish
 

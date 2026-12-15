@@ -13078,6 +13078,15 @@ A string or sigil that spans lines does not extend its parent: Sourceror counts 
 column from its first line, and `def f(1), do: "a⏎b"`, which Sourceror ends correctly at
 the statement's `:end_of_expression`, would be moved by it.
 
+**A parenthesized call that is a statement stops before its own `)`.** `NodeRange` drops
+a node's `:parens` meta so that its range stops inside them, but Sourceror ends a call that
+is a statement at its `:end_of_expression`, which lies past the `)`. `(abs(x))` on a line
+of its own was ranged `abs(x))`, and its return-value mutant patched as `(nil`. The end is
+now held before the node's innermost `)`. A clause in parentheses of its own,
+`(def f(1), do: 1)`, is such a statement: its drop took the `)` and left the `(`. It leaves
+`()` now, and `FunctionPlan` does not extend that deletion over a following `;`, which
+stands after the `)`.
+
 **A clause drop takes the `;` that follows it.** With another statement
 after the clause on its line (`def f(1), do: 1; def f(x), do: x`), deleting
 the clause alone would leave its `;` beside the previous statement's. The

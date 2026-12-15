@@ -142,6 +142,25 @@ defmodule Mutare.SourcePatchParensTest do
     end
   end
 
+  test "a parenthesized call that is a statement keeps both its parentheses" do
+    for {body, mutators} <- [
+          {"(abs(x))", [:return_value]},
+          {"(abs x)", [:return_value]},
+          {"(Kernel.abs(x))", [:return_value]},
+          {"(abs(x))\n    x + 1", [:call_removal, :arithmetic]},
+          {"(abs(x)); x + 1", [:call_removal]}
+        ] do
+      source = "defmodule Fixture do\n  def f(x) do\n    #{body}\n  end\nend"
+      assert [_ | _] = assert_patches(source, mutators, f: [2], f: [-3])
+    end
+  end
+
+  test "a dropped clause in parentheses of its own leaves them, and the `;` after them" do
+    source = "defmodule Fixture do\n  (def f(1), do: 1); def f(x), do: x\nend"
+    assert [first, _] = assert_patches(source, [:clause_drop], f: [1], f: [2])
+    assert patch(source, first) == "defmodule Fixture do\n  (); def f(x), do: x\nend"
+  end
+
   test "a bitstring that ends a clause body stops at its `>>`" do
     # Sourceror ranges a `<<…>>` carrying `end_of_expression` meta one column too far — over
     # the line break, so the patch joined the next clause onto this one.

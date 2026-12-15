@@ -513,13 +513,15 @@ defmodule Mutare.Transform.FunctionPlan do
 
   # The clause's footprint, and the `;` after it when another statement follows on the same
   # line: left behind, that `;` would stand next to the previous statement's separator. A
-  # separator with no newline after it can only be a `;`.
+  # separator with no newline after it can only be a `;`. A clause in parentheses of its own
+  # keeps them, and with them the `;`, which follows the `)`: `(def f(1), do: 1); def …`
+  # becomes `(); def …`.
   defp drop_range({_vis, meta, _args} = clause) do
     range = NodeRange.get(clause)
 
     case meta[:end_of_expression] do
       [_ | _] = separator ->
-        if separator[:newlines] == 0,
+        if separator[:newlines] == 0 and not Keyword.has_key?(meta, :parens),
           do: %{range | end: [line: separator[:line], column: separator[:column] + 1]},
           else: range
 

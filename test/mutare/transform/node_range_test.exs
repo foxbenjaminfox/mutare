@@ -73,6 +73,17 @@ defmodule Mutare.Transform.NodeRangeTest do
     end
   end
 
+  describe "a parenthesized call that is a statement" do
+    test "ends before its own closing parenthesis" do
+      # Sourceror ends a statement call at its `:end_of_expression`, past the `)`.
+      range = NodeRange.get(first_statement("(abs(x))"))
+      assert {range.start, range.end} == {[line: 1, column: 2], [line: 1, column: 8]}
+
+      range = NodeRange.get(first_statement("((abs x))"))
+      assert {range.start, range.end} == {[line: 1, column: 3], [line: 1, column: 8]}
+    end
+  end
+
   describe "sigil closing-delimiter under-count" do
     test "a regex with one escaped delimiter spans its full written width" do
       # `~r/a\/b/u` is 9 chars (1..9), so the corrected end is column 10 — one wider
