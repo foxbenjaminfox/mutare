@@ -18,6 +18,19 @@ defmodule Mutare.SourcePatchParensTest do
              assert_patches(source, [:clause_drop], f: [0], f: [1], f: [0, 5], f: [1, 5])
   end
 
+  test "a dropped clause takes the semicolon after it when a statement follows on its line" do
+    source =
+      "defmodule Fixture do\n  def g, do: 0; def f(1), do: 1; def f(x), do: x; def h, do: 3\nend"
+
+    assert [first, second] = assert_patches(source, [:clause_drop], g: [], f: [1], f: [2], h: [])
+
+    assert patch(source, first) ==
+             "defmodule Fixture do\n  def g, do: 0;  def f(x), do: x; def h, do: 3\nend"
+
+    assert patch(source, second) ==
+             "defmodule Fixture do\n  def g, do: 0; def f(1), do: 1;  def h, do: 3\nend"
+  end
+
   test "a parenthesized operand keeps its parentheses" do
     source = """
     defmodule Fixture do

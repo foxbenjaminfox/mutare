@@ -100,6 +100,17 @@ defmodule Mutare.ReportTest do
              "-  def f(0) do\n-    :z\n-  end"
   end
 
+  test "diff/2 shows what remains when a dropped clause shares its line" do
+    line = "  def g, do: 0; def f(1), do: 1; def f(x), do: x; def h, do: 3"
+    source = "defmodule M do\n#{line}\nend"
+
+    [_, site] =
+      Mutare.Transform.transform_string_with_sites(source, mutators: [:clause_drop]).sites
+
+    assert Report.diff(site, source) ==
+             "-#{line}\n+  def g, do: 0; def f(1), do: 1;  def h, do: 3"
+  end
+
   # Regression: a call-final keyword argument (`String.split(x, trim: true)`) used
   # to render corrupt survivor diffs — the boolean value's range was one column too
   # wide (Sourceror counts a phantom colon for bare `true`/`false`/`nil`), eating the

@@ -13068,6 +13068,15 @@ parentheses, so they survive the patch.
   expression of a clause body) one column too far, over the line break, so the patch joined
   the next clause onto it. `NodeRange` ends it at its `:closing` + 2.
 
+**A clause drop takes the `;` that follows it.** With another statement
+after the clause on its line (`def f(1), do: 1; def f(x), do: x`), deleting
+the clause alone would leave its `;` beside the previous statement's. The
+parser says which separator ended a statement: only a `;` has no newline after
+it, so `FunctionPlan` extends the deletion over a separator whose `:newlines`
+is 0. A `;` at the end of a line stays. Alone on its line it still parses,
+unless the line before ends in one too. The human diff shows the patched
+line, so whatever else stands on it survives on the added side.
+
 **CRLF in patches.** Sourceror 1.12.4 counts CRLF twice when applying a
 patch. Keep the parser's coordinates and give the patcher just the lines
 the edit spans, with LF between them. Those internal line endings fall

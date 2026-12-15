@@ -504,10 +504,27 @@ defmodule Mutare.Transform.FunctionPlan do
 
     if Spec.find(mutators, Mutare.Mutators.ClauseDrop) && length(implementations) >= 2 do
       for {clause, index} <- implementations, is_nil(ClauseAST.defaults(clause)) do
-        %Candidate.Drop{clause_index: index, report: Report.delete(clause, NodeRange.get(clause))}
+        %Candidate.Drop{clause_index: index, report: Report.delete(clause, drop_range(clause))}
       end
     else
       []
+    end
+  end
+
+  # The clause's footprint, and the `;` after it when another statement follows on the same
+  # line: left behind, that `;` would stand next to the previous statement's separator. A
+  # separator with no newline after it can only be a `;`.
+  defp drop_range({_vis, meta, _args} = clause) do
+    range = NodeRange.get(clause)
+
+    case meta[:end_of_expression] do
+      [_ | _] = separator ->
+        if separator[:newlines] == 0,
+          do: %{range | end: [line: separator[:line], column: separator[:column] + 1]},
+          else: range
+
+      nil ->
+        range
     end
   end
 

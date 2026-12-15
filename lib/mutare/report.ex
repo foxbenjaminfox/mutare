@@ -70,14 +70,6 @@ defmodule Mutare.Report do
   or removes a line in the middle of the fragment.
   """
   @spec diff(Site.t(), String.t()) :: String.t()
-  def diff(%Site{operation: :delete} = site, source) do
-    # Clause-drop: the whole clause is removed, so show its lines as deletions.
-    lines = String.split(source, "\n")
-
-    site.range.start[:line]..site.range.end[:line]
-    |> Enum.map_join("\n", &("-" <> line_at(lines, &1)))
-  end
-
   def diff(%Site{} = site, source) do
     original_lines = String.split(source, "\n")
     patched_lines = String.split(patch(site, source), "\n")
@@ -89,9 +81,17 @@ defmodule Mutare.Report do
     # the same first line through `last + delta`. Diffing the two windows against each
     # other (rather than pairing line `n` with line `n`) keeps the unchanged tail aligned.
     patched_last = last + (length(patched_lines) - length(original_lines))
+    patched = window(patched_lines, first, patched_last)
+
+    # A clause drop often leaves just indentation. A neighbouring statement
+    # on the same line, however, must still appear on the added side.
+    patched =
+      if site.operation == :delete,
+        do: Enum.reject(patched, &(String.trim(&1) == "")),
+        else: patched
 
     window(original_lines, first, last)
-    |> List.myers_difference(window(patched_lines, first, patched_last))
+    |> List.myers_difference(patched)
     |> Enum.flat_map(&diff_lines/1)
     |> Enum.join("\n")
   end
@@ -330,12 +330,4 @@ defmodule Mutare.Report do
       "\n"
     )
   end
-
-  # The `""` default of `Enum.at/3` is unreachable: callers only request lines
-  # within the site's range, always in-file, so the fallback never fires. Neither
-  # swapping it (`"" -> "mutare"`) nor dropping it (`Enum.at/2`, which returns `nil`)
-  # is observable. Scoped to `[string, default_drop]` so the genuinely tested index
-  # arithmetic (`n - 1`) on this line still runs (and is killed).
-  # mutare:ignore[string, default_drop] the "" fallback is unreachable; ranges are always in-file
-  defp line_at(lines, n), do: Enum.at(lines, n - 1, "")
 end

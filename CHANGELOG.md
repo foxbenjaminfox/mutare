@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shorter arities, which the running mutant kept.
 - Diffs and `--events` patches are correct in a file with CRLF line endings. The patch
   landed on the wrong line.
+- Dropping a clause that shares its line with a following statement
+  (`def f(1), do: 1; def f(x), do: x`) removes the `;` after it, and the report's diff
+  shows the rest of the line.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the
