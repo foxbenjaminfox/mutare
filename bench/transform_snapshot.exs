@@ -9,10 +9,10 @@
 # the generators; it reads the corpus file and calls `Mutare.transform_string/2`.
 
 defmodule TransformSnapshot do
-  alias Mutare.Test.{CleanSourcePatchGenerators, SourcePatchGenerators}
+  alias Mutare.Test.{ClauseLayoutGenerators, CleanSourcePatchGenerators, SourcePatchGenerators}
 
   def corpus(file) do
-    items = project_sources() ++ patch_fixtures() ++ clean_fixtures()
+    items = project_sources() ++ patch_fixtures() ++ clean_fixtures() ++ layout_fixtures()
     File.write!(file, :erlang.term_to_binary(items))
     IO.puts("#{length(items)} corpus items -> #{file}")
   end
@@ -61,6 +61,14 @@ defmodule TransformSnapshot do
     for boundary <- g.boundaries(), routing <- g.routings(), spelling <- g.spellings() do
       recipe = %{boundary: boundary, routing: routing, spelling: spelling, values: [], initial: 0}
       fixture("clean-#{boundary}-#{routing}-#{spelling}", g.fixture(recipe))
+    end
+  end
+
+  # The pairwise cover, not the cross-product: the layout dimensions multiply to tens of
+  # thousands of programs.
+  defp layout_fixtures do
+    for {recipe, i} <- Enum.with_index(ClauseLayoutGenerators.pairwise()) do
+      fixture("layout-#{i}", Map.put(ClauseLayoutGenerators.fixture(recipe), :opts, []))
     end
   end
 

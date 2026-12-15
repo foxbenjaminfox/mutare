@@ -308,7 +308,8 @@ bench/transform_diff.sh v0.3.1 /tmp/work  # keep old/, new/ and transform.diff f
 
 The corpus is every source under `lib/` and `examples/*/lib/` with the default mutators, plus
 the full cross-product of both source-patch fixture vocabularies (`SourcePatchGenerators`,
-`CleanSourcePatchGenerators`) under their own mutators and routes. The working tree writes
+`CleanSourcePatchGenerators`) under their own mutators and routes, and the pairwise cover of
+the clause layouts (`ClauseLayoutGenerators`). The working tree writes
 the corpus once and both revisions read that file, so a base revision that predates the
 generators is still compared on the same programs. The base is a `git archive` export that
 borrows this checkout's `deps` and a copy of its `_build`; no worktree, branch or stash is
@@ -327,7 +328,7 @@ output is checked by the source-patch properties (`mix test --only property`).
 
 `replay_fix.sh` asks whether today's generated source-patch suites would have caught a past
 defect. For each fix commit it copies the working tree, reverses that commit's `lib/` changes
-alone, and runs both generated suites there. (Checking out the whole pre-fix `lib/` would
+alone, and runs the generated suites there. (Checking out the whole pre-fix `lib/` would
 drop every later fix too, and the suites would fail for those.)
 
 ```sh
@@ -336,9 +337,10 @@ bench/replay_fix.sh /tmp/replay e604042d 226550f4 8d59d5fb
 
 Each commit prints `caught`, `missed`, `unrevertable` or `unbuildable`. A `missed` defect
 names a dimension the generators lack: the fix's own regression test shows which construct
-to add to `SourcePatchGenerators` or `CleanSourcePatchGenerators`. After adding it, replay the
+to add to `SourcePatchGenerators`, `CleanSourcePatchGenerators` or, for a clause drop's
+range, `ClauseLayoutGenerators`. After adding it, replay the
 commit again; the working tree is what gets copied, so the new dimension need not be
 committed first. `unrevertable` means later work rewrote the fixed lines, and `unbuildable`
 that the reversed `lib/` does not compile; neither says anything about the oracle.
 
-A replay recompiles what the reversal touched and runs both suites, a few minutes per commit.
+A replay recompiles what the reversal touched and runs the suites, a few minutes per commit.

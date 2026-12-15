@@ -85,39 +85,10 @@ defmodule Mutare.Test.SourcePatchGenerators do
     ]
 
   @doc "Recipes that together contain every pair of values from two different dimensions."
-  def pairwise do
-    dimensions = dimensions()
-
-    candidates =
-      Enum.reduce(dimensions, [%{offset: 0}], fn {dimension, values}, recipes ->
-        for recipe <- recipes, value <- values, do: Map.put(recipe, dimension, value)
-      end)
-
-    cover(candidates, MapSet.new(Enum.flat_map(candidates, &pairs/1)), [])
-  end
+  def pairwise, do: Mutare.Test.Pairwise.recipes(dimensions(), %{offset: 0})
 
   @doc "The cross-dimension value pairs one recipe contains."
-  def pairs(recipe) do
-    entries =
-      for {dimension, _values} <- dimensions(), do: {dimension, Map.fetch!(recipe, dimension)}
-
-    for {left, i} <- Enum.with_index(entries),
-        right <- Enum.drop(entries, i + 1),
-        do: {left, right}
-  end
-
-  # Greedy: take the recipe covering the most still-uncovered pairs. Deterministic, since
-  # `Enum.max_by/2` keeps the first of equals and the candidates are in a fixed order.
-  defp cover(candidates, uncovered, chosen) do
-    if MapSet.size(uncovered) == 0 do
-      Enum.reverse(chosen)
-    else
-      best =
-        Enum.max_by(candidates, fn recipe -> Enum.count(pairs(recipe), &(&1 in uncovered)) end)
-
-      cover(candidates, MapSet.difference(uncovered, MapSet.new(pairs(best))), [best | chosen])
-    end
-  end
+  def pairs(recipe), do: Mutare.Test.Pairwise.pairs(recipe, dimensions())
 
   def recipe do
     let {operand, spelling, delivery, callee, wrapped?, offset} <-

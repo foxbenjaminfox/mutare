@@ -16,7 +16,7 @@ set -u
 work=${1:?usage: bench/replay_fix.sh WORK_DIR FIX_COMMIT...}
 shift
 root=$(git rev-parse --show-toplevel)
-suites="test/mutare/transform_source_patch_property_test.exs test/mutare/transform_clean_source_patch_property_test.exs"
+suites="test/mutare/transform_source_patch_property_test.exs test/mutare/transform_clean_source_patch_property_test.exs test/mutare/clause_drop_layout_property_test.exs"
 mkdir -p "$work"
 export MIX_ENV=test
 

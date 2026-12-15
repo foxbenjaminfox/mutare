@@ -60,7 +60,9 @@ one test module, `Compile.Names`: two modules compiling one fixture name fail ev
 metamutant does under that mutant — the way to test a delivery shape or a range, since string
 equality on `mutated_code` cannot see a wrong span; `SourcePatchGenerators` /
 `CleanSourcePatchGenerators` are its generated vocabularies, where a new construct or routing
-word is added as an operand so the pairwise recipes cross it with everything),
+word is added as an operand so the pairwise recipes cross it with everything;
+`ClauseLayoutGenerators` is the vocabulary of how a clause is written among its neighbours,
+which is all a dropped clause's range depends on),
 `Mutare.Test.BindingOracleGenerators` + `BindingOracle` (programs and callees for checking the
 binding readers against the compiler itself — `bindings_oracle_property_test`, NOTES "The
 binding readers are checked against the compiler"),

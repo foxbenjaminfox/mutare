@@ -13096,6 +13096,18 @@ is 0. A `;` at the end of a line stays. Alone on its line it still parses,
 unless the line before ends in one too. The human diff shows the patched
 line, so whatever else stands on it survives on the added side.
 
+Where a dropped clause's deletion ends depends on layout alone: the separator, what wraps
+the clause, how its body ends, its neighbours, the line ending, where the module's `end`
+sits. `ClauseLayoutGenerators` states those dimensions and
+`clause_drop_layout_property_test` checks their pairwise cover and a random sample with
+`SourcePatch.assert_patches/4`. Run once over every combination, it found the
+parenthesized-statement defect above and the multi-line string the right spine must not
+follow. It holds only layouts whose clauses lift, and leaves out the two separators the
+paragraph above accepts, a `;` that ends a line and one that starts the next: with either
+between every two statements, all 352 layouts tried gave a patch that does not parse. Of
+the 1,408 layouts it does hold, the eight of the multi-line string under "Known limits"
+are the only ones that fail.
+
 **CRLF in patches.** Sourceror 1.12.4 counts CRLF twice when applying a
 patch. Keep the parser's coordinates and give the patcher just the lines
 the edit spans, with LF between them. Those internal line endings fall
@@ -13108,6 +13120,11 @@ inside the edit. Every line ending outside it survives byte for byte.
   The property exempts exactly this (the text its range covers has an unclosed parenthesis).
 - `Parenthesize` models a binary operator with spaces around it, as `mix format` writes it:
   `a-0` → `a--1` in unformatted source is not caught.
+- A string that spans lines carries no closing position, and Sourceror counts its end
+  column from its first line. A node that ends with one is ranged rightly only where
+  something else fixes its end: a statement's `:end_of_expression`, or the `)` written
+  around it. `def f(x), do: "a⏎b" end`, the module's `end` on the string's last line, has
+  neither, and is the one layout `ClauseLayoutGenerators` exempts (`known_limit?/1`).
 
 ### A unary operator over a selector `[upstream]` (2026-09-20)
 
