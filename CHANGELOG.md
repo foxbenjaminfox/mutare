@@ -104,6 +104,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   build under `ERL_COMPILER_OPTIONS=deterministic`) no longer loses its coverage. Its tests
   were left out of the selection of every mutant they cover, so a mutant another test file
   also covered could survive though one of them kills it.
+- A function with clauses inside parentheses (`(def f(1), do: 1; def f(2), do: 2)` beside
+  `def f(x), do: x`) no longer fails the baseline. Mutare gave the clauses inside a
+  dispatcher that shadowed those outside. They now stay where they are and mutate only
+  their bodies, and a warning says to remove the parentheses to get guard, head-pattern
+  and clause-drop mutants. A definition written as a pipe (`f(x) |> def(do: x)`) is
+  treated the same way. It used to fail the invariant check.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the

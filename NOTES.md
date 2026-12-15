@@ -16506,3 +16506,28 @@ alias another), and raises `Mutare.Schema.AliasedPathError` on two names for one
 symlinked source is a file of its own. Where `stat` reports no inode (Windows reports 0),
 nothing is compared. A `--since` file after a case-only rename git never recorded
 (`core.ignorecase`) still selects nothing, as it did before this branch.
+
+### Clauses inside parentheses are not lifted (2026-12-15)
+
+Parentheses around module statements introduce no scope, so
+`(def f(1), do: 1; def f(2), do: 2)` can be followed by `def f(x), do: x`.
+The planner used to plan the statements inside as a sequence of their own
+and gave those clauses a dispatcher. The enclosing sequence reads the heads
+in any nested statement and so left `def f(x)` in place, where the
+dispatcher shadowed it with no mutant active.
+
+`ModulePlan.parenthesized/2` now leaves every clause inside parentheses in
+place. The function keeps its body mutants and loses the guard, head-pattern
+and clause-drop ones, and the warning names the remedy: remove the
+parentheses. A clause group holding a definition written as a pipe
+(`f(x) |> def(do: x)`) is declined the same way. Lifted, its copy was
+rendered as the pipe again, which no reader of the metamutant recognised.
+
+Planning one group across the parentheses was tried and withdrawn. A dropped
+clause then has to be deleted as a statement, which may share its line and
+its parentheses with others, and its end has to be found from separators the
+parser does not record: a newline and a `;` followed by a newline get the
+same `:end_of_expression`. That took an index of the file's semicolons, the
+enclosing block's closing token and a site keyed away from the start of its
+patch. Nobody writes these shapes by hand, and removing the parentheses
+costs the author nothing.

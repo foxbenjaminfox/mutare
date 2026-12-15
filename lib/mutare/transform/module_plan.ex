@@ -15,7 +15,8 @@ defmodule Mutare.Transform.ModulePlan do
   #   * `{:lift, %FunctionPlan{}}` — a clause group to duplicate behind a dispatcher;
   #   * `{:in_place, [clause]}`    — a clause group whose clauses stay put (bodies
   #     still mutate); used for groups that can't or needn't lift, and for
-  #     non-consecutive clauses (see below);
+  #     non-consecutive clauses (see below), and every clause inside a parenthesized
+  #     statement block (`parenthesized/2`);
   #   * `{:statement, node}`       — any other statement, classified by
   #     `Mutare.Transform` as a nested scope, a statement block, a macro block, or
   #     compile-time scaffold.
@@ -26,6 +27,7 @@ defmodule Mutare.Transform.ModulePlan do
   alias Mutare.Transform.Calls
   alias Mutare.Transform.Config
   alias Mutare.Transform.FunctionPlan
+  alias Mutare.Transform.Meta
 
   @type item ::
           {:lift, FunctionPlan.t()}
@@ -58,6 +60,7 @@ defmodule Mutare.Transform.ModulePlan do
     non_consecutive = non_consecutive_signatures(chunks)
     metaprogrammed = metaprogrammed_heads(chunks)
     delegated = delegated_heads(chunks)
+    piped = piped_signatures(chunks)
 
     # Each blocked signature gets exactly one warning, for its binding reason.
     # User-requested `:skip_lifting` wins the diagnosis: it is the most direct
@@ -86,6 +89,8 @@ defmodule Mutare.Transform.ModulePlan do
         non_consecutive_only(non_consecutive, metaprogrammed, delegated, skipped),
         config.file
       )
+
+      warn_piped(without_skipped(piped, skipped), config.file)
     end
 
     items =
@@ -100,11 +105,35 @@ defmodule Mutare.Transform.ModulePlan do
             non_consecutive,
             metaprogrammed,
             delegated,
+            piped,
             mutators
           )
       end)
 
     %__MODULE__{items: items, skip_lifting_matches: matched_entries(skipped, module)}
+  end
+
+  @doc """
+  Plan the statements inside parentheses: every clause stays in place.
+
+  Parentheses around module statements introduce no scope, so a function's
+  clauses can sit on both sides of one. A dispatcher planned for the clauses
+  inside would shadow those outside with no mutant active. The enclosing
+  sequence already declines to lift a signature defined in here, since it
+  reads these heads as it reads any definition nested in a statement.
+  """
+  @spec parenthesized([Macro.t()], Config.t()) :: t()
+  def parenthesized(statements, %Config{} = config) do
+    chunks = chunk_clause_runs(statements)
+    if config.warnings, do: warn_parenthesized(clause_group_signatures(chunks), config.file)
+
+    items =
+      Enum.map(chunks, fn
+        {:other, statement} -> {:statement, statement}
+        {:clauses, clauses} -> {:in_place, clauses}
+      end)
+
+    %__MODULE__{items: items}
   end
 
   @doc """
@@ -126,7 +155,15 @@ defmodule Mutare.Transform.ModulePlan do
 
   # --- clause-group classification ------------------------------------------
 
-  defp plan_clause_group(clauses, skipped, non_consecutive, metaprogrammed, delegated, mutators) do
+  defp plan_clause_group(
+         clauses,
+         skipped,
+         non_consecutive,
+         metaprogrammed,
+         delegated,
+         piped,
+         mutators
+       ) do
     signature = clause_signature(hd(clauses))
     {_vis, name, arity} = signature
 
@@ -160,7 +197,11 @@ defmodule Mutare.Transform.ModulePlan do
     # unknowable. `collect_heads/3` owns the walk, its keying, and its pruning
     # rules (including why macro bodies — `__using__` boilerplate above all —
     # don't count).
-    if signature in skipped or signature in non_consecutive or
+    #
+    # A clause written as a pipe (`f(x) |> def(do: x)`) is declined for a different
+    # reason: lifting would have to respell the definition, and its footprint is the
+    # pipe's (`piped_signatures/1`).
+    if signature in skipped or signature in non_consecutive or signature in piped or
          blocked?({name, arity}, metaprogrammed) or blocked?({name, arity}, delegated) do
       {:in_place, clauses}
     else
@@ -332,6 +373,36 @@ defmodule Mutare.Transform.ModulePlan do
     warn(signatures, file, fn name, arity ->
       "clauses of #{name}/#{arity} are non-consecutive — not lifting " <>
         "(no guard or clause-drop mutants for it); group the clauses to enable lifting"
+    end)
+  end
+
+  # The clause groups holding a definition written as a pipe: `f(x) |> def(do: x)` is
+  # `def(f(x), do: x)` to every pass, the planner included. Its body mutates in place like
+  # any other; a lifted copy would be rendered as that pipe again, and a dropped clause's
+  # deletion would have to cover the pipe. Nobody writes one outside a test, so the group is
+  # left in place and the warning names the spelling that lifts.
+  defp piped_signatures(chunks) do
+    for {:clauses, clauses} <- chunks,
+        Enum.any?(clauses, &Meta.written_pipe_meta/1),
+        uniq: true,
+        do: clause_signature(hd(clauses))
+  end
+
+  defp warn_piped(signatures, file) do
+    warn(signatures, file, fn name, arity ->
+      "a clause of #{name}/#{arity} is written as a pipe into `def` — not lifting " <>
+        "(no guard, head-pattern, or clause-drop mutants for it); " <>
+        "write it as `def #{name}(…)` to enable lifting"
+    end)
+  end
+
+  # A clause inside parentheses is never lifted, and the enclosing sequence declines to
+  # lift the clauses beside it. Removing the parentheses is the whole remedy, so say so.
+  defp warn_parenthesized(signatures, file) do
+    warn(signatures, file, fn name, arity ->
+      "clauses of #{name}/#{arity} are inside parentheses — not lifting them or the " <>
+        "function's other clauses (no guard, head-pattern, or clause-drop mutants for it); " <>
+        "remove the parentheses to enable lifting"
     end)
   end
 

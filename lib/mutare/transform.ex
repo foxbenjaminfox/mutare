@@ -970,10 +970,11 @@ defmodule Mutare.Transform do
   #
   #   * a nested `defmodule` recurses through the full planner
   #     (`transform_node`), so an inner module is lifted/mutated like a top-level one;
-  #   * a parenthesized/semicolon `__block__` keeps its block shape but sends its
-  #     children back through this module-statement pipeline — clause groups still
-  #     plan together, nested scopes still recurse, and compile-time-only children
-  #     stay scaffolded instead of falling into the runtime expression walk;
+  #   * a parenthesized/semicolon `__block__` keeps its block shape and sends its
+  #     children back through this module-statement pipeline, planned in place
+  #     (`ModulePlan.parenthesized/2`): the clauses mutate their bodies where they
+  #     stand, nested scopes still recurse, and compile-time-only children stay
+  #     scaffolded instead of falling into the runtime expression walk;
   #   * an unknown module-level macro call with a block keeps the macro shell and
   #     non-block args compile-time, but analyzes block bodies as runtime because
   #     a DSL macro may unquote them into generated functions;
@@ -995,7 +996,9 @@ defmodule Mutare.Transform do
   end
 
   defp transform_statement({:__block__, meta, statements}, ctx) do
-    {statements, ctx} = transform_statements(statements, ctx)
+    {statements, ctx} =
+      statements |> ModulePlan.parenthesized(ctx.config) |> emit_module_plan(ctx)
+
     {{:__block__, meta, statements}, ctx}
   end
 

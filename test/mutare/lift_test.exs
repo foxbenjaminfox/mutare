@@ -578,6 +578,55 @@ defmodule Mutare.LiftTest do
       assert apply(Mutare.MacroBodyLiftFixture, :code, [50]) == :error
     end
 
+    test "clauses inside parentheses stay in place, and so do the function's other clauses" do
+      for body <- [
+            "(def f(1), do: 3; def f(2), do: 7)\n  def f(x) when x > 2, do: x + 3\n  def f(x), do: x",
+            "def f(1), do: 3\n  def f(2), do: 7\n  (def f(x) when x > 2, do: x + 3; def f(x), do: x)",
+            "def f(1), do: 3\n  ((def f(2), do: 7); (def f(x) when x > 2, do: x + 3)); def f(x), do: x"
+          ] do
+        source = "defmodule Fixture do\n  #{body}\nend"
+        calls = for input <- [0, 1, 2, 3], do: {:f, [input]}
+
+        {sites, log} =
+          with_log(fn ->
+            Mutare.Test.SourcePatch.assert_patches(
+              source,
+              [:clause_drop, :relational, :arithmetic],
+              calls
+            )
+          end)
+
+        # With a dispatcher for the clauses on one side, the other side's would never match.
+        assert [%{mutator: :arithmetic}] = sites
+        assert log =~ "clauses of f/1 are inside parentheses — not lifting"
+        assert log =~ "remove the parentheses to enable lifting"
+      end
+    end
+
+    test "a definition written as a pipe stays in place with the clauses beside it" do
+      for clause <- [
+            "f(x) |> def(do: x + 2)",
+            "x |> (f() |> def(do: x + 2))",
+            "(f(x) when x > 0) |> def(do: x + 2)"
+          ] do
+        source = "defmodule Fixture do\n  def f(1), do: 1\n  #{clause}\nend"
+
+        {sites, log} =
+          with_log(fn ->
+            Mutare.Test.SourcePatch.assert_patches(
+              source,
+              [:clause_drop, :relational, :arithmetic],
+              f: [1],
+              f: [2]
+            )
+          end)
+
+        assert [%{mutator: :arithmetic}] = sites
+        assert log =~ "a clause of f/1 is written as a pipe into `def` — not lifting"
+        assert log =~ "write it as `def f(…)` to enable lifting"
+      end
+    end
+
     test "a spliced generated head blocks the name at every arity" do
       # `unquote_splicing` makes the generated arity unknowable statically, so
       # the head degrades to a bare-name wildcard: `g/1` stays unlifted even
