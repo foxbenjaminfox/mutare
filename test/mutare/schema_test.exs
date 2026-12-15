@@ -1326,6 +1326,16 @@ defmodule Mutare.SchemaTest do
       assert Schema.missing_paths(root, paths: ["apps/core/lib", "lib"]) == ["lib"]
     end
 
+    test "matches file and directory globs before filtering sources", %{root: root} do
+      write(root, "apps/core/lib/a.ex", "")
+      write(root, "apps/core/lib/.hidden.ex", "")
+      File.mkdir_p!(Path.join(root, "apps/core/empty"))
+      paths = ["apps/*/empty", "apps/*/lib/*.ex", "apps/*/lib/*hidden.ex", "apps/*/missing"]
+
+      assert Schema.missing_paths(root, paths: paths, exclude: ["apps/core"]) ==
+               ["apps/*/lib/*hidden.ex", "apps/*/missing"]
+    end
+
     test "resolves each path under every mutated umbrella app", %{root: root} do
       project = %Mutare.Project{
         copy_root: root,

@@ -246,9 +246,9 @@ defmodule Mutare.Schema do
   end
 
   @doc """
-  The selected paths that do not exist: the `:paths` entries that exist under no
-  scope of the target project, then the files `:lines` names that do not exist
-  under it.
+  The `:paths` entries that match nothing in any scope of the target project,
+  then the files `:lines` names that do not exist under it. A directory matches
+  even when it contains no Elixir sources.
 
   Paths resolve against the target project (in an umbrella, `:paths` against each
   mutated app and `:lines` against the umbrella root), not the directory `mix` was
@@ -263,7 +263,7 @@ defmodule Mutare.Schema do
 
     missing =
       Enum.reject(context.options.paths, fn base ->
-        Enum.any?(scopes, &File.exists?(Path.join(root, join_scope(&1, base))))
+        Enum.any?(scopes, &(glob(root, [join_scope(&1, base)]) != []))
       end)
 
     missing_line_files =
