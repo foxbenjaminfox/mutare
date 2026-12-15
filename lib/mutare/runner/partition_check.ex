@@ -21,7 +21,7 @@ defmodule Mutare.Runner.PartitionCheck do
   # wherever they run — they rely on tests outside their selection, or are flaky — so the
   # kills they made may be false on any partition, and the warning says that instead. A
   # rerun, confirmation or control that reaches no verdict warns only that the partition
-  # could not be checked, and records nothing.
+  # could not be checked. None of these partitions can supply kills to `--rerun`.
   # Verdicts are left as recorded: the warning names the partition so the user can repair
   # it and rerun. NOTES "A partition's kills are checked by rerunning one with no mutant".
 
@@ -38,8 +38,8 @@ defmodule Mutare.Runner.PartitionCheck do
   @doc """
   Rerun each partition's fastest kill (`kills_to_rerun/1`) there with no mutant active,
   and warn about each partition where those tests fail while they pass on partition 1.
-  Returns those partitions, for `Mutare.Run`'s `:broken_partitions`. When partitioning is
-  off, no result has a partition, so there is nothing to rerun.
+  Returns the broken partitions and the ids of kills the checks left in doubt.
+  When partitioning is off, no result has a partition, so there is nothing to rerun.
 
   Announces `{:checking_partitions, count}` through `on_phase` when there is something to
   rerun: no result reports in while it runs, so without it the finished progress display
@@ -49,11 +49,11 @@ defmodule Mutare.Runner.PartitionCheck do
   partition. It ignores the time budget: it launches no mutant. Each confirmation and
   control adds capped `:kill_runs` attempts and their infrastructure retries.
   """
-  @spec run(RunCtx.t(), [Result.t()]) :: [BrokenPartition.t()]
+  @spec run(RunCtx.t(), [Result.t()]) :: {[BrokenPartition.t()], MapSet.t(pos_integer())}
   def run(%RunCtx{} = ctx, results) do
     case kills_to_rerun(results) do
       [] ->
-        []
+        {[], MapSet.new()}
 
       kills ->
         ctx.on_phase.({:checking_partitions, length(kills)})
@@ -64,18 +64,46 @@ defmodule Mutare.Runner.PartitionCheck do
         # same for each mutant's task).
         task_ctx = %{ctx | reporter: &unreported/1}
 
-        kills
-        |> Enum.map(&{&1, %{task_ctx | selection: own_selection(ctx, &1)}})
-        |> Task.async_stream(fn {kill, kill_ctx} -> rerun(kill_ctx, kill) end,
-          max_concurrency: length(kills),
-          timeout: :infinity
-        )
-        |> Enum.flat_map(fn {:ok, failed} -> failed end)
-        # Drain every concurrent check before confirming timeouts without contention.
-        |> Enum.flat_map(&confirm_timeout(ctx, &1))
+        outcomes =
+          kills
+          |> Enum.map(&{&1, %{task_ctx | selection: own_selection(ctx, &1)}})
+          |> Task.async_stream(fn {kill, kill_ctx} -> rerun(kill_ctx, kill) end,
+            max_concurrency: length(kills),
+            timeout: :infinity
+          )
+          |> Enum.flat_map(fn {:ok, failed} -> failed end)
+          # Drain every concurrent check before confirming timeouts without contention.
+          |> Enum.flat_map(&confirm_timeout(ctx, &1))
+
+        {unchecked, failed} = Enum.split_with(outcomes, &match?({:unchecked, _}, &1))
+
         # Partition 1 is one environment, so the controls run one at a time.
-        |> Enum.flat_map(&control(ctx, &1))
+        controls = Enum.map(failed, &control(ctx, &1))
+        broken = for %BrokenPartition{} = partition <- controls, do: partition
+
+        suspect =
+          Enum.map(unchecked, &elem(&1, 1)) ++ Enum.map(failed, fn {r, _, _} -> r.partition end)
+
+        selections =
+          for {:failed_everywhere, selection} <- controls,
+              do: TestSelection.invocation_key(selection)
+
+        {broken, suspect_kills(ctx, results, suspect, selections)}
     end
+  end
+
+  # If a selection also fails on partition 1 with no mutant, the selection
+  # itself is suspect on every partition, including the baseline's.
+  defp suspect_kills(_ctx, _results, [], []), do: MapSet.new()
+
+  defp suspect_kills(ctx, results, partitions, selections) do
+    for result <- results,
+        Result.kill?(result.status),
+        result.partition in partitions or
+          (selections != [] and
+             TestSelection.invocation_key(MutantRun.deciding_tests(ctx, result)) in selections),
+        into: MapSet.new(),
+        do: result.site.id
   end
 
   @doc """
@@ -98,10 +126,8 @@ defmodule Mutare.Runner.PartitionCheck do
 
   defp own_selection(%RunCtx{selection: selection}, _kill), do: selection
 
-  # The kill's tests, rerun on its own partition with no mutant: of a staged selection, the
-  # stage that killed.
-  defp rerun(%RunCtx{} = ctx, %Result{site: site, partition: partition} = kill) do
-    selection = ctx |> MutantRun.selection(site) |> TestSelection.decided_by(kill.selection)
+  defp rerun(%RunCtx{} = ctx, %Result{partition: partition} = kill) do
+    selection = MutantRun.deciding_tests(ctx, kill)
     failed_on_partition(kill, selection, MutantRun.unmutated(ctx, selection, partition))
   end
 
@@ -115,7 +141,7 @@ defmodule Mutare.Runner.PartitionCheck do
   defp confirm_timeout(_ctx, failed), do: [failed]
 
   # `[{kill, selection, rerun}]` when the rerun on the kill's partition failed; `[]` when it
-  # passed, or when it reached no verdict, which leaves that partition unchecked.
+  # passed. No verdict leaves that partition unchecked.
   defp failed_on_partition(%Result{site: site, partition: partition} = kill, selection, rerun) do
     cond do
       OutcomePolicy.kill?(rerun.outcome) ->
@@ -132,7 +158,7 @@ defmodule Mutare.Runner.PartitionCheck do
           rerun
         )
 
-        []
+        [{:unchecked, partition}]
     end
   end
 
@@ -149,11 +175,11 @@ defmodule Mutare.Runner.PartitionCheck do
         }
 
         warn(ctx, site, broken)
-        [broken]
+        broken
 
       OutcomePolicy.kill?(control.outcome) ->
         warn_fails_everywhere(site, partition, control)
-        []
+        {:failed_everywhere, selection}
 
       true ->
         warn_unchecked(
@@ -164,7 +190,7 @@ defmodule Mutare.Runner.PartitionCheck do
           control
         )
 
-        []
+        :unchecked
     end
   end
 

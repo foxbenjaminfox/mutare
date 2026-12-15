@@ -72,7 +72,7 @@ defmodule Mutare.Runner.PartitionCheckTest do
     }
 
     # With the pool disabled, no run records a partition.
-    assert PartitionCheck.run(ctx, [result(nil, :killed)]) == []
+    assert PartitionCheck.run(ctx, [result(nil, :killed)]) == {[], MapSet.new()}
     refute_received {:phase, _}
   end
 end

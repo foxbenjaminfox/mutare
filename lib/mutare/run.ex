@@ -13,6 +13,7 @@ defmodule Mutare.Run do
     * `:stopped_early` — whether an early-stop condition (`:max_survivors` or `:time_budget`) stopped the per-mutant phase before every mutant was evaluated, or prevented a provisional timeout from being confirmed. When true, `:results` is usually a source-order prefix rather than the full schema; if every mutant launched before the time budget elapsed, the full set may be present with one or more timeout results left unconfirmed. A survivor stop is deterministic (the first N survivors); a time-budget stop depends on how far the run got before the budget elapsed.
     * `:recovery` — a `t:recovery/0` summary when the one compile needed compile-poison recovery (some mutation would not compile, so it was dropped and the metamutant rebuilt), or `nil` when it compiled clean on the first attempt. It records how many rebuild rounds it took, which mutant ids were dropped, and any unknown block macros that were escalated (skipped wholesale). The Mix task turns the escalations into a copy-pasteable `:call_routes` suggestion so a second run needn't rediscover the same poison — see `Mutare.Poison.Hint`.
     * `:broken_partitions` — under `:partition_env`, each partition other than `1` whose environment failed the run's tests with no mutant active (`Mutare.Run.BrokenPartition`), in partition order; `[]` otherwise. Only partition `1` is checked before the mutants run, so after them each other partition's fastest kill has its tests rerun there with no mutant active; when they fail on every `:kill_runs` attempt, the same tests are run on partition `1`, and the partition is listed only if they pass there. A partition listed here likely failed every run on it for reasons unrelated to the mutants, and each of those failures is still recorded as a kill, so the score may be inflated. The verdicts are left as recorded because some of those kills may be real.
+    * `:uncertain_kills` — the report IDs of kills left in doubt by stage or partition checks or still awaiting timeout confirmation when the budget expired. Their results stand in this run. They cannot justify skipping the mutant on a rerun.
   """
 
   alias Mutare.{Result, Schema}
@@ -70,8 +71,9 @@ defmodule Mutare.Run do
           baseline_ms: non_neg_integer(),
           stopped_early: boolean(),
           recovery: recovery() | nil,
-          broken_partitions: [BrokenPartition.t()]
+          broken_partitions: [BrokenPartition.t()],
+          uncertain_kills: MapSet.t(pos_integer())
         }
 
-  defstruct @enforce_keys ++ [recovery: nil, broken_partitions: []]
+  defstruct @enforce_keys ++ [recovery: nil, broken_partitions: [], uncertain_kills: MapSet.new()]
 end

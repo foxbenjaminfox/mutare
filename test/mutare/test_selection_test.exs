@@ -42,6 +42,19 @@ defmodule Mutare.TestSelectionTest do
     assert TestSelection.names(selection) == ["test works"]
   end
 
+  test "the same paths and name filter produce one invocation despite different coverage" do
+    left = TestSelection.covering_tests([{"a", [{"A", "foo"}]}, {"b", [{"B", "bar"}]}])
+    right = TestSelection.covering_tests([{"a", [{"A", "bar"}]}, {"b", [{"B", "foo"}]}])
+    key = TestSelection.invocation_key(left)
+
+    refute left == right
+    assert key == TestSelection.invocation_key(right)
+    assert key == TestSelection.invocation_key(TestSelection.tests(["b", "a"], ["foo", "bar"]))
+    refute key == TestSelection.invocation_key(TestSelection.tests(["a"], ["foo", "bar"]))
+    refute key == TestSelection.invocation_key(TestSelection.tests(["a", "b"], ["foo"]))
+    refute key == TestSelection.invocation_key(TestSelection.files(["a", "b"]))
+  end
+
   describe "narrow_to_app/3" do
     @scopes %{core: ["apps/core/test", "apps/web/test"], empty: []}
 

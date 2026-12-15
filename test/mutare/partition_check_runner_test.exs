@@ -19,8 +19,8 @@ defmodule Mutare.PartitionCheckRunnerTest do
 
   import ExUnit.CaptureLog
 
-  alias Mutare.{Options, Result, Site}
-  alias Mutare.Runner.{PartitionCheck, Partitions, RunCtx}
+  alias Mutare.{Options, Result, Site, TestSelection}
+  alias Mutare.Runner.{PartitionCheck, Partitions, RunCtx, StageCheck}
   alias Mutare.Sandbox.Command.Exit
   alias Mutare.Test.Project
 
@@ -90,6 +90,10 @@ defmodule Mutare.PartitionCheckRunnerTest do
            ] = run.broken_partitions
 
     assert %{partition: 2, status: :killed} = Enum.find(run.results, &(&1.site.id == mutant))
+
+    assert run.uncertain_kills ==
+             MapSet.new(for %{partition: 2, site: site} <- run.results, do: site.id)
+
     refute log =~ "partition 1's kills"
   end
 
@@ -181,6 +185,62 @@ defmodule Mutare.PartitionCheckRunnerTest do
     assert log =~ "on partition 2 fail there and on partition 1 too"
   end
 
+  test "a failed control casts doubt on the same Mix invocation across coverage groups" do
+    a = "test/a_test.exs"
+    b = "test/b_test.exs"
+
+    %{project: project} =
+      Project.build(:partition_names, %{
+        a => """
+        defmodule ATest do
+          use ExUnit.Case
+          test "foo", do: flunk("fails unmutated")
+          test "bar", do: :ok
+        end
+        """,
+        b => """
+        defmodule BTest do
+          use ExUnit.Case
+          test "foo", do: :ok
+          test "bar", do: :ok
+        end
+        """
+      })
+
+    selections = %{
+      1 =>
+        TestSelection.covering_tests([
+          {a, [{"Elixir.ATest", "test foo"}]},
+          {b, [{"Elixir.BTest", "test bar"}]}
+        ]),
+      2 =>
+        TestSelection.covering_tests([
+          {a, [{"Elixir.ATest", "test bar"}]},
+          {b, [{"Elixir.BTest", "test foo"}]}
+        ]),
+      3 =>
+        TestSelection.covering_tests([
+          {a, [{"Elixir.ATest", "test bar"}]},
+          {b, [{"Elixir.BTest", "test bar"}]}
+        ])
+    }
+
+    kills =
+      for {id, partition} <- [{1, 2}, {2, 1}, {3, 1}] do
+        %Result{
+          site: %Site{id: id, file: "lib/calc.ex", line: 1},
+          status: :killed,
+          partition: partition,
+          duration_ms: 1,
+          selection: :tests
+        }
+      end
+
+    {{[], suspect}, log} = check(project, {:selective, selections}, kills, workers: 2)
+    assert log =~ "on partition 2 fail there and on partition 1 too"
+    assert suspect == MapSet.new([1, 2])
+  end
+
   for {outcome, confirm?, kill_runs, failure} <- [
         {:passed, true, 1, nil},
         {:passed, true, 2, nil},
@@ -242,35 +302,6 @@ defmodule Mutare.PartitionCheckRunnerTest do
           """
         })
 
-      assert {_output, 0} = Project.compile(project)
-
-      pool = Partitions.new(@slot_var, 3)
-      test_pid = self()
-
-      ctx = %RunCtx{
-        options:
-          Options.new(
-            partition_env: @slot_var,
-            workers: 3,
-            confirm_timeouts: confirm?,
-            kill_runs: kill_runs,
-            harness_retries: 0
-          ),
-        sandbox: project,
-        project_root: project,
-        selection: {:run_all, nil},
-        cap: 60_000,
-        scopes: %{},
-        partitions: pool,
-        # Partition checks, including confirmation, must still run after the budget.
-        deadline: System.monotonic_time(:millisecond) - 1,
-        stage_checks: Mutare.Runner.StageCheck.new(),
-        test_modules: %{},
-        on_start: fn _ -> :ok end,
-        reporter: fn _ -> :ok end,
-        on_phase: &send(test_pid, {:phase, &1})
-      }
-
       kills =
         for partition <- [2, 3] do
           %Result{
@@ -281,8 +312,15 @@ defmodule Mutare.PartitionCheckRunnerTest do
           }
         end
 
-      {broken, log} = with_log(fn -> PartitionCheck.run(ctx, kills) end)
-      Partitions.stop(pool)
+      {{broken, suspect}, log} =
+        check(project, {:run_all, nil}, kills,
+          workers: 3,
+          confirm_timeouts: confirm?,
+          kill_runs: kill_runs
+        )
+
+      assert suspect ==
+               if(confirm? and outcome == :passed, do: MapSet.new(), else: MapSet.new([2, 3]))
 
       assert_received {:phase, {:checking_partitions, 2}}
 
@@ -313,6 +351,37 @@ defmodule Mutare.PartitionCheckRunnerTest do
           refute log =~ "could not check"
         end
       end
+    end
+  end
+
+  defp check(project, selection, kills, opts) do
+    assert {_, 0} = Project.compile(project)
+    pool = Partitions.new(@slot_var, opts[:workers])
+    checks = StageCheck.new()
+    test_pid = self()
+
+    ctx = %RunCtx{
+      options: Options.new([partition_env: @slot_var, harness_retries: 0] ++ opts),
+      sandbox: project,
+      project_root: project,
+      selection: selection,
+      cap: 60_000,
+      scopes: %{},
+      partitions: pool,
+      # Partition checks, including confirmation, must still run after the budget.
+      deadline: System.monotonic_time(:millisecond) - 1,
+      stage_checks: checks,
+      test_modules: %{},
+      on_start: fn _ -> :ok end,
+      reporter: fn _ -> :ok end,
+      on_phase: &send(test_pid, {:phase, &1})
+    }
+
+    try do
+      with_log(fn -> PartitionCheck.run(ctx, kills) end)
+    after
+      Partitions.stop(pool)
+      StageCheck.stop(checks)
     end
   end
 end

@@ -73,6 +73,7 @@ defmodule Mutare.Runner do
     Compile,
     CoverageProbe,
     Hydrate,
+    MutantRun,
     PartitionCheck,
     Partitions,
     RunCtx,
@@ -400,21 +401,23 @@ defmodule Mutare.Runner do
         }
 
         {results, stopped_early} = Stream.stream_and_collect(ctx, schema.sites)
-        {results, confirmation_stopped_early} = Stream.confirm_timeouts(ctx, results)
+        {results, unconfirmed} = Stream.confirm_timeouts(ctx, results)
+        contradicted = MutantRun.contradicted_kills(ctx, results)
 
         # Only partition 1 was checked before the mutants ran; rerun one kill per other
         # partition with no mutant active, and warn where it fails. After the stream, so
         # each rerun has its partition to itself.
-        broken_partitions = PartitionCheck.run(ctx, results)
+        {broken_partitions, unchecked} = PartitionCheck.run(ctx, results)
 
         run = %Run{
           schema: schema,
           results: results,
           sandbox: sandbox,
           baseline_ms: prepared.baseline_ms,
-          stopped_early: stopped_early or confirmation_stopped_early,
+          stopped_early: stopped_early or MapSet.size(unconfirmed) > 0,
           recovery: recovery,
-          broken_partitions: broken_partitions
+          broken_partitions: broken_partitions,
+          uncertain_kills: unchecked |> MapSet.union(unconfirmed) |> MapSet.union(contradicted)
         }
 
         finalize_run(run, options)

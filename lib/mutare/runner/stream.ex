@@ -8,7 +8,8 @@ defmodule Mutare.Runner.Stream do
   # uncontended re-run that settles a provisional streamed `:timeout` (`:confirm_timeouts`).
   # `deadline/1` reads the budget once, as the phase begins. Both passes take the
   # `Mutare.Runner.RunCtx` — the partition pool, deadline, hooks, and options all ride there — and
-  # return `{results_in_source_order, stopped_early?}`.
+  # return results in source order. The stream flags an early stop. Confirmation
+  # names the ids still pending when the budget ran out.
 
   alias Mutare.{Duration, Options, Result}
   alias Mutare.Runner.{MutantRun, Partitions, RunCtx}
@@ -188,28 +189,28 @@ defmodule Mutare.Runner.Stream do
   # survivors past the requested cap — the honest reading of a run that was already
   # stopped early. With `:confirm_timeouts` off (`--no-confirm-timeouts`) the streamed
   # verdicts stand as reported.
-  @spec confirm_timeouts(RunCtx.t(), [collected()]) :: {[Result.t()], boolean()}
+  # Return exactly the IDs that still need confirmation. Any such ID
+  # makes the run partial, and cannot supply a kill to a later rerun.
+  @spec confirm_timeouts(RunCtx.t(), [collected()]) :: {[Result.t()], MapSet.t(pos_integer())}
   def confirm_timeouts(%RunCtx{reporter: reporter, deadline: deadline} = ctx, results) do
-    case Enum.count(results, &match?(%MutantRun{}, &1)) do
-      0 ->
-        {results, false}
+    count = Enum.count(results, &match?(%MutantRun{}, &1))
 
-      count ->
-        expired = past_deadline?(deadline)
-        unless expired, do: ctx.on_phase.({:confirming_timeouts, count})
-
-        Enum.map_reduce(results, expired, fn
-          %Result{} = result, stopped ->
-            {result, stopped}
-
-          %MutantRun{} = provisional, stopped ->
-            if stopped or past_deadline?(deadline) do
-              {MutantRun.report(provisional, reporter), true}
-            else
-              confirmed = MutantRun.run(ctx, provisional.result.site)
-              {MutantRun.report(confirmed, reporter), false}
-            end
-        end)
+    if count > 0 and not past_deadline?(deadline) do
+      ctx.on_phase.({:confirming_timeouts, count})
     end
+
+    Enum.map_reduce(results, MapSet.new(), fn
+      %Result{} = result, pending ->
+        {result, pending}
+
+      %MutantRun{} = provisional, pending ->
+        if past_deadline?(deadline) do
+          {MutantRun.report(provisional, reporter),
+           MapSet.put(pending, provisional.result.site.id)}
+        else
+          confirmed = MutantRun.run(ctx, provisional.result.site)
+          {MutantRun.report(confirmed, reporter), pending}
+        end
+    end)
   end
 end

@@ -63,6 +63,19 @@ defmodule Mutare.TestSelection do
 
   def names({:tests, _, names}), do: names
 
+  @doc """
+  Identify the invocation that a runnable selection asks Mix to execute.
+
+  Mix applies the union of names to *every* selected file. Keep the per-file
+  groups on the actual selection for checking what ran against its census.
+  """
+  @spec invocation_key(runnable()) ::
+          broad() | files() | {:tests, nonempty_list(Path.t()), nonempty_list(String.t())}
+  def invocation_key({:tests, paths, _} = selection),
+    do: {:tests, paths, Enum.uniq(names(selection))}
+
+  def invocation_key(selection), do: selection
+
   @spec app(nonempty_list(Path.t())) :: app()
   def app([_ | _] = dirs), do: {:app, Enum.sort(dirs)}
 

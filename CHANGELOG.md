@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Mutare.Run` has `:uncertain_kills`: the report ids of kills that a stage check, a
+  partition check or an unconfirmed timeout left in doubt. The results are unchanged.
 - `test_paths:` in `.mutare.exs` names a single app's test directories, matching
   `test_paths:` in its `mix.exs`. Mutare wraps each one's `test_helper.exs` with the
   selector and coverage bootstrap, so a project whose tests live outside `test/` gets

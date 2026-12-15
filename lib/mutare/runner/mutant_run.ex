@@ -81,6 +81,30 @@ defmodule Mutare.Runner.MutantRun do
     end
   end
 
+  @doc "The invocation that decided a result, including which stage of a staged run."
+  @spec deciding_tests(RunCtx.t(), Result.t()) :: TestSelection.runnable()
+  def deciding_tests(ctx, result),
+    do: ctx |> selection(result.site) |> TestSelection.decided_by(result.selection)
+
+  # A file run alone can kill one mutant before a different, staged
+  # mutant exposes that it fails without any mutation. Reconsider all
+  # kills after the last check, including timeout confirmations.
+  @spec contradicted_kills(RunCtx.t(), [Result.t()]) :: MapSet.t(pos_integer())
+  def contradicted_kills(ctx, results) do
+    failed = StageCheck.failed(ctx.stage_checks)
+
+    if MapSet.size(failed) == 0 do
+      MapSet.new()
+    else
+      for result <- results,
+          Result.kill?(result.status),
+          invocation = TestSelection.invocation_key(deciding_tests(ctx, result)),
+          MapSet.member?(failed, {invocation, ctx.cap, result.partition}),
+          into: MapSet.new(),
+          do: result.site.id
+    end
+  end
+
   # `partition` is the run's partition slot (`nil` when partitioning is off), handed to every
   # attempt as its `:partition` run option and recorded on the result.
   defp classify(_ctx, %Site{poisoned: true} = site, _partition), do: skipped(site, :poisoned)
