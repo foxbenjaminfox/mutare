@@ -854,6 +854,27 @@ defmodule Mutare.TransformContextTest do
       assert_compiles(meta)
     end
 
+    test "an alias inside a statement block makes a qualified fallback visible to lifting" do
+      source = """
+      defmodule GroupedAlias do
+        (alias Kernel, as: K; @moduledoc false)
+        def f(%{}), do: 1
+        def f({_, _}), do: 2
+        K.def f(x), do: x + 1
+      end
+      """
+
+      calls = for input <- [%{}, {1, 2}, 5], do: {:f, [input]}
+
+      assert [%{mutator: :arithmetic}] =
+               Mutare.Test.SourcePatch.assert_patches(
+                 source,
+                 [:clause_drop, :arithmetic],
+                 calls,
+                 warnings: false
+               )
+    end
+
     test "a parenthesized statement block with no definitions is inert" do
       source = """
       defmodule CompileOnlyBlock do

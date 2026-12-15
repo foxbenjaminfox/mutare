@@ -110,6 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their bodies, and a warning says to remove the parentheses to get guard, head-pattern
   and clause-drop mutants. A definition written as a pipe (`f(x) |> def(do: x)`) is
   treated the same way. It used to fail the invariant check.
+- An `alias`, `import` or `require` written inside parentheses applies to the statements
+  after the parentheses, as it does when Elixir compiles them. Mutare resolved those
+  statements without it, so a call through such an alias went unrecognized.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the

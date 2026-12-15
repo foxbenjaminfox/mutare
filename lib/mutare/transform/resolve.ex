@@ -21,8 +21,8 @@ defmodule Mutare.Transform.Resolve do
   # `register/2` extends the alias env (via `Aliases.register`) *and* the import env (via
   # `Imports.register`, which resolves its module path through the alias env in force) at each
   # statement, and each statement is walked under the env established by its predecessors.
-  # Nested scopes inherit (the env passes *down* into children); a child's additions don't
-  # leak back out (`map_reduce` discards the threaded env). This is also why there is one walk
+  # Nested scopes inherit the environment and keep their additions local. Parenthesized
+  # statement blocks belong to the surrounding scope. This is also why there is one walk
   # rather than two passes: a second pass would rebuild the same alias env to resolve imports.
   #
   # Environment.Inputs: `aliases` (the alias map), `imports` (`%{module_path => selector}`), `kernel`
@@ -104,7 +104,12 @@ defmodule Mutare.Transform.Resolve do
   # resolving calls, expanding uses, or invoking classifiers inside the boundary.
   @doc false
   @spec advance_context(Macro.t(), map()) :: map()
-  def advance_context(stmt, %{resolution: env} = context) do
+  def advance_context(stmt, %{resolution: _} = context),
+    do: ModuleScope.reduce_statements(stmt, context, &advance_statement/2)
+
+  def advance_context(_stmt, context), do: context
+
+  defp advance_statement(stmt, %{resolution: env} = context) do
     aliases = register_aliases(stmt, env)
 
     {imports, kernel} =
@@ -118,8 +123,6 @@ defmodule Mutare.Transform.Resolve do
         }
     }
   end
-
-  def advance_context(_stmt, context), do: context
 
   # Relocation and binding analysis must recognize preserved Kernel stages without
   # resolving the surrounding syntax or invoking its classifiers. Read only the operator
@@ -361,6 +364,17 @@ defmodule Mutare.Transform.Resolve do
   @spec nid(Macro.t()) :: non_neg_integer() | nil
   def nid(node), do: NodeIds.get(node)
 
+  # A statement sequence keeps one environment through parentheses. Visit
+  # each statement before registering its directives for later siblings.
+  # A replacement can reuse a call's metadata on any block wrapper, which
+  # never denotes a call and must shed its old stamps too.
+  defp walk({:__block__, _, stmts} = block, env) when is_list(stmts) do
+    on_block =
+      if env.unchanged, do: &Lifecycle.invalidate_call_resolution/1, else: &Function.identity/1
+
+    ModuleScope.map_statements(block, env, &walk_statement/2, on_block)
+  end
+
   # The walk enters source once. Over a mutant (`reroute/2`) the environment names the
   # resolved calls of the offered node: one resolved in the environment now in force comes
   # back as it is, subtree and all (`resolved_here?/3`); any other node is source the walk has
@@ -374,20 +388,10 @@ defmodule Mutare.Transform.Resolve do
 
   defp walk(node, env), do: walk_node(node, env)
 
+  defp walk_statement(stmt, env), do: {walk(stmt, env), register(stmt, env)}
+
   defp preserved(syntax, %{unchanged: %MapSet{}}), do: Lifecycle.preserve_written(syntax)
   defp preserved(syntax, _env), do: syntax
-
-  # A statement sequence: fold the env left-to-right so an `alias`/`import` extends it for the
-  # *subsequent* siblings only. Each statement is walked under the env in force *before* it
-  # (so a directive resolves nothing on its own line, and order is textual).
-  defp walk_node({:__block__, meta, stmts}, env) when is_list(stmts) do
-    {walked, _env} =
-      Enum.map_reduce(stmts, env, fn stmt, env ->
-        {walk(stmt, env), register(stmt, env)}
-      end)
-
-    {:__block__, meta, walked}
-  end
 
   # A `quote` body is quoted data, not a lexical child scope in the source being transformed.
   # Walk only live quote parts: option values (evaluated where the quote expression runs) and

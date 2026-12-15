@@ -60,6 +60,21 @@ defmodule Mutare.BehavioursTest do
       assert behaviours_of(source, "B") == [MyApp.Custom]
     end
 
+    test "a statement block shares its aliases and behaviours with its module" do
+      source = """
+      defmodule M do
+        (alias MyApp.Custom, as: CB; @behaviour GenServer)
+        @behaviour CB
+        defmodule Inner do
+          @behaviour CB
+        end
+      end
+      """
+
+      assert behaviours_of(source, "M") == [GenServer, MyApp.Custom]
+      assert behaviours_of(source, "Inner") == [MyApp.Custom]
+    end
+
     test "an @behaviour named through a `require X, as: B` alias resolves" do
       source = """
       defmodule R do

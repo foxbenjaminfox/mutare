@@ -1,6 +1,6 @@
 defmodule Mutare.Transform.ModuleScope do
   @moduledoc false
-  # The **implicit-alias** vocabulary shared by the three module-scope-aware pre-passes
+  # The lexical scope rules shared by the three module-scope-aware pre-passes
   # (`Uses`, `Resolve`, `Behaviours`). Elixir auto-introduces an alias for a nested module a
   # body defines, in scope for that body and for the definition's following siblings:
   #
@@ -30,6 +30,41 @@ defmodule Mutare.Transform.ModuleScope do
   # head, or a child of an already-unresolved parent). A caller that reaches it stamps/resolves
   # nothing under that scope rather than run with a wrong `__CALLER__.module` / wrong key.
   @unresolved Aliases.unresolved_module()
+
+  @doc """
+  Walk a statement sequence in one lexical environment, keeping its written shape.
+
+  Parentheses group statements without introducing a scope. Carry the environment
+  through nested blocks, stopping at each actual statement. The caller decides
+  which of its children to enter, and in what scope. `on_block` handles
+  the wrappers themselves when the caller needs to update their metadata.
+  """
+  @spec map_statements(
+          Macro.t(),
+          env,
+          (Macro.t(), env -> {Macro.t(), env}),
+          (Macro.t() -> Macro.t())
+        ) :: Macro.t()
+        when env: term()
+  def map_statements(node, env, step, on_block \\ &Function.identity/1) do
+    {walked, _env} = map_reduce_statements(node, env, step, on_block)
+    walked
+  end
+
+  defp map_reduce_statements({:__block__, meta, stmts}, env, step, on_block)
+       when is_list(stmts) do
+    {walked, env} = Enum.map_reduce(stmts, env, &map_reduce_statements(&1, &2, step, on_block))
+    {on_block.({:__block__, meta, walked}), env}
+  end
+
+  defp map_reduce_statements(stmt, env, step, _on_block), do: step.(stmt, env)
+
+  @doc "Fold the same direct statements without rewriting the tree."
+  @spec reduce_statements(Macro.t(), acc, (Macro.t(), acc -> acc)) :: acc when acc: term()
+  def reduce_statements({:__block__, _, stmts}, acc, step) when is_list(stmts),
+    do: Enum.reduce(stmts, acc, &reduce_statements(&1, &2, step))
+
+  def reduce_statements(stmt, acc, step), do: step.(stmt, acc)
 
   @doc """
   Fold into the alias env both the alias a *source* statement introduces (an explicit

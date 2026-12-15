@@ -175,14 +175,10 @@ defmodule Mutare.Transform.Uses do
   # as `RealUsing.__using__`). So the lexical alias env is folded left-to-right here too (source
   # aliases *and* the implicit alias a `defmodule`/`defprotocol` introduces). (A module body is
   # reached via `walk_module_body/4`, which folds + stamps; this clause never sees one.)
-  defp walk_generic({:__block__, meta, stmts}, module, env, handlers) do
-    {walked, _env} =
-      Enum.map_reduce(stmts, env, fn stmt, env ->
-        {walk_generic(stmt, module, env, handlers),
-         ModuleScope.register_lexical(stmt, module, env)}
-      end)
-
-    {:__block__, meta, walked}
+  defp walk_generic({:__block__, _, stmts} = block, module, env, handlers) when is_list(stmts) do
+    ModuleScope.map_statements(block, env, fn stmt, env ->
+      {walk_generic(stmt, module, env, handlers), ModuleScope.register_lexical(stmt, module, env)}
+    end)
   end
 
   defp walk_generic({form, meta, args}, module, env, handlers) when is_list(args),
@@ -217,17 +213,12 @@ defmodule Mutare.Transform.Uses do
   # statements are module-level, so the alias env is folded left-to-right (a `use` resolves
   # against the aliases declared above it) and each `use` is stamped (`walk_stmt/4`); everything
   # else is descended via `walk_generic/4` (to reach nested `defmodule`s).
-  defp walk_module_body({:__block__, meta, stmts}, module, env, handlers) do
-    {walked, _env} =
-      Enum.map_reduce(stmts, env, fn stmt, env ->
-        node = walk_stmt(stmt, module, env, handlers)
-        {node, advance_env(stmt, node, module, env)}
-      end)
-
-    {:__block__, meta, walked}
+  defp walk_module_body(body, module, env, handlers) do
+    ModuleScope.map_statements(body, env, fn stmt, env ->
+      node = walk_stmt(stmt, module, env, handlers)
+      {node, advance_env(stmt, node, module, env)}
+    end)
   end
-
-  defp walk_module_body(stmt, module, env, handlers), do: walk_stmt(stmt, module, env, handlers)
 
   defp walk_stmt({:use, _meta, _args} = node, module, env, handlers),
     do: stamp(node, module, env, handlers)

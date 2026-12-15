@@ -22,8 +22,8 @@ defmodule Mutare.Transform.Behaviours do
   # ## Why a dedicated walk (not folded into `Uses` or `Resolve`)
   #
   # `Uses` already tracks modules + an alias env, but it runs only under `:expand_uses`;
-  # direct `@behaviour` must be gathered regardless. `Resolve` always runs but deliberately
-  # doesn't track module scopes. So this is its own small walk: descend module scopes,
+  # direct `@behaviour` must be gathered regardless. A declaration anywhere in the module
+  # applies to all its clauses. So this is its own small walk: descend module scopes,
   # fold the alias env left-to-right (so a top-level `alias` reaches a later `defmodule`'s
   # `@behaviour`, exactly as `Uses` folds its `use` targets), and stamp each module.
   #
@@ -92,13 +92,10 @@ defmodule Mutare.Transform.Behaviours do
   # left-to-right — explicit aliases *and* the implicit alias a nested `defmodule`/`defprotocol`
   # introduces (`ModuleScope.register_lexical/3`) — so a `defmodule` after a preceding sibling or
   # `alias` resolves its `@behaviour` through it, and descend each statement to reach nested modules.
-  defp walk({:__block__, meta, stmts}, module, aliases) when is_list(stmts) do
-    {walked, _aliases} =
-      Enum.map_reduce(stmts, aliases, fn stmt, aliases ->
-        {walk(stmt, module, aliases), ModuleScope.register_lexical(stmt, module, aliases)}
-      end)
-
-    {:__block__, meta, walked}
+  defp walk({:__block__, _, stmts} = block, module, aliases) when is_list(stmts) do
+    ModuleScope.map_statements(block, aliases, fn stmt, aliases ->
+      {walk(stmt, module, aliases), ModuleScope.register_lexical(stmt, module, aliases)}
+    end)
   end
 
   # A `quote` block is quoted *data*, not live statements of the enclosing module: a
@@ -128,19 +125,16 @@ defmodule Mutare.Transform.Behaviours do
   # fold register the implicit alias of a preceding sibling `defmodule` so a later `@behaviour`
   # naming it by short name resolves.
   defp module_behaviours(body, module, outer_aliases) do
+    initial = {MapSet.new(), outer_aliases}
+
     {set, _aliases} =
-      body
-      |> body_statements()
-      |> Enum.reduce({MapSet.new(), outer_aliases}, fn stmt, {set, aliases} ->
+      ModuleScope.reduce_statements(body, initial, fn stmt, {set, aliases} ->
         set = set |> add_direct(stmt, aliases, module) |> add_injected(stmt)
         {set, ModuleScope.register_lexical(stmt, module, aliases)}
       end)
 
     set
   end
-
-  defp body_statements({:__block__, _meta, stmts}) when is_list(stmts), do: stmts
-  defp body_statements(single), do: [single]
 
   # A direct `@behaviour Foo` statement: resolve the module through the alias env and the module
   # in force (`@behaviour __MODULE__.Callbacks`) and add it. Anything else leaves the set untouched.

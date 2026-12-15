@@ -248,6 +248,32 @@ defmodule Mutare.ResolveTest do
       assert Macro.to_string(resolved) == "f(x)"
     end
 
+    test "a preserved statement block advances the reader's lexical environment" do
+      registry = Registry.build([{Foo, :bar, 1, :raw}], [])
+      call = Resolve.annotate(Sourceror.parse_string!("Foo.bar(x)"), registry)
+      context = Resolve.context(call, %{})
+      block = Sourceror.parse_string!("((alias Kernel, as: K; :ok); :ok)")
+      later = Sourceror.parse_string!("K.if(x, do: 1)")
+
+      refute Resolve.kernel_form(later, context)
+      assert Resolve.kernel_form(later, Resolve.advance_context(block, context)) == :if
+    end
+
+    test "a replacement's nested statement block sheds the call's routing metadata" do
+      registry = Registry.build([{Foo, :bar, 1, :raw}], [])
+      {_, meta, _} = call = Resolve.annotate(Sourceror.parse_string!("Foo.bar(x)"), registry)
+      directive = Sourceror.parse_string!("alias Kernel, as: K")
+      block = {:__block__, meta, [directive, :ok]}
+      later = Sourceror.parse_string!("K.if(x, do: 1)")
+
+      {:__block__, _, [group, resolved]} =
+        Resolve.reroute({:__block__, [], [block, later]}, call)
+
+      assert Resolve.context(group, %{}) == %{}
+      assert Resolve.effective_routing(group, %{}) == nil
+      assert Resolve.kernel_form(resolved, %{}) == :if
+    end
+
     test "a preserved Kernel pipe reads as the call it expands to" do
       pipe = Sourceror.parse_string!("x |> (f() |> g())")
       assert Macro.to_string(Resolve.preserved_pipe_call(pipe, %{})) == "g(x |> f())"

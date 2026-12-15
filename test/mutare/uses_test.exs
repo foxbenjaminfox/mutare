@@ -271,6 +271,18 @@ defmodule Mutare.UsesTest do
   end
 
   describe "aliased `use` targets" do
+    test "both an alias and a use can reach past the end of a statement block" do
+      source = """
+      defmodule UsesGroupedTarget do
+        (alias Mutare.Test.ControllerUsing, as: Ctrl; :ok)
+        (use Ctrl; :ok)
+        def f(xs), do: reject(xs, & &1)
+      end
+      """
+
+      assert {[:Enum], _} = resolved_calls(source)[:reject]
+    end
+
     test "an aliased target is resolved to the real module before expansion" do
       source = """
       defmodule UsesAliasedTarget do

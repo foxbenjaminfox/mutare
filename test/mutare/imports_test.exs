@@ -54,6 +54,26 @@ defmodule Mutare.ImportsTest do
   end
 
   describe "whole-module import" do
+    test "nested statement blocks carry aliases and imports forward within a scope" do
+      calls =
+        resolved("""
+        defmodule M do
+          def before(xs), do: reverse(xs)
+          ((alias Enum, as: E; :ok); import E)
+          def after_block(xs), do: reject(xs, & &1)
+          def nested(s) do
+            (import String; trim(s))
+          end
+          def sibling(s), do: upcase(s)
+        end
+        """)
+
+      refute Map.has_key?(calls, :reverse)
+      assert calls[:reject] == {[:Enum], :bare}
+      assert {[:String], _} = calls[:trim]
+      refute Map.has_key?(calls, :upcase)
+    end
+
     test "a bare call to an exported function resolves to the module (bare rebuild)" do
       calls =
         resolved("""

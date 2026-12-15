@@ -16531,3 +16531,9 @@ same `:end_of_expression`. That took an index of the file's semicolons, the
 enclosing block's closing token and a site keyed away from the start of its
 patch. Nobody writes these shapes by hand, and removing the parentheses
 costs the author nothing.
+
+Resolution still has to carry directives through the parentheses, whatever
+the planner does with the clauses. An `alias Kernel, as: K` inside them
+makes a later `K.def` a definition the planner must see. `ModuleScope`
+walks a statement sequence in one lexical environment for `Uses`,
+`Behaviours` and `Resolve`, keeping the wrappers and their metadata.
