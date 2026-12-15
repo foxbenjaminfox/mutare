@@ -142,6 +142,25 @@ defmodule Mutare.SourcePatchParensTest do
     end
   end
 
+  test "a literal that spans lines, and a node it ends, are patched over exactly their text" do
+    # Sourceror counts such a literal's end column from where it started: the patch took
+    # what followed it on its last line (`"" x`), or the line break after it. A replacement
+    # that holds one must not have the literal's own lines indented with the rest.
+    for {body, mutators} <- [
+          {~s|"abc\n  de" <> to_string(x)|, [:string, :operand_swap]},
+          {~s|case x do\n      2 -> "x\ny\\"z"\n      _ -> "z"\n    end|, [:string]},
+          {~s|x + String.length "a\n\#{x}b\nc"|, [:string, :arithmetic]},
+          {~s|x + String.length ~s(a\n  b\\))|, [:arithmetic]},
+          {~s|x + String.length """\n      a\#{x}\n      """|, [:string, :arithmetic]},
+          {~s|x + (case x do\n      2 -> "p\n  q"\n      _ -> "r"\n    end \|> String.length())|,
+           [:arithmetic]},
+          {~s|g = fn (a, b) -> "\#{a}\n" <> "\n\#{b}" end\n    g.(x, 1)|, [:string]}
+        ] do
+      source = "defmodule Fixture do\n  def f(x) do\n    #{body}\n  end\nend"
+      assert [_ | _] = assert_patches(source, mutators, f: [2], f: [-3])
+    end
+  end
+
   test "a parenthesized call that is a statement keeps both its parentheses" do
     for {body, mutators} <- [
           {"(abs(x))", [:return_value]},

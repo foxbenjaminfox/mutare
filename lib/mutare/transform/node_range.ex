@@ -1,23 +1,45 @@
 defmodule Mutare.Transform.NodeRange do
   @moduledoc """
   `Sourceror.get_range/1`, corrected where its answer would corrupt a survivor's reported
-  location or diff: surrounding parentheses, a leading parenthesized callee, a bitstring's
-  over-counted end, and an escaped-delimiter under-count.
+  location or diff: surrounding parentheses, a leading parenthesized callee, a last argument
+  that ends its node, a clause's parenthesized arguments, a literal that spans lines, a
+  bitstring's over-counted end, and an escaped-delimiter under-count.
 
   **Surrounding parentheses.** Sourceror extends a parenthesized node's range over the
   parentheses written around it. The text a `Mutare.Site` renders for that node never includes
   them — `(a + b) * c` records `a + b` → `a - b` — so patched over the wider span the report
   would show `a - b * c`, a different program from the mutant that ran, and `&(&1 > 2)` would
   become the unparseable `&&1 >= 2`. The parentheses belong to the context the node sits in, so
-  `get/1` ranges the node without them, however many layers or however spaced.
+  `get/1` ranges the node without them, however many layers or however spaced. A parenthesized
+  call that is a statement, `(abs(x))` on a line of its own, Sourceror ends at the statement's
+  end, past the `)`; `get/1` ends it before its own innermost `)`.
 
   **A leading call on a parenthesized callee.** Sourceror ranges `(fn x -> x end).(1)` and
   `(a).b` from *inside* the callee's parentheses, and with them every node that begins with
   one. A whole-expression replacement over that span leaves the `(` behind —
   `(fn … end).(1) |> f()` → `nil` patched to the unparseable `(nil`. `get/1` starts the range at
-  the earliest start down the node's left spine — and, for the mirror image
-  (`0 == (if x do … end)`, ranged to inside the `)`), ends it at the latest end down the right
-  spine.
+  the earliest start down the node's left spine.
+
+  **A last argument that ends its node.** An operator, and a call with no closing token of its
+  own (`abs (x)`, `max a, (b)`, `def f(x), do: (x)`), end where their last argument ends, that
+  argument's parentheses included. Sourceror stops inside them: `0 == (if x do … end)` is
+  ranged to the `end`, and a replacement leaves the `)` behind. `get/1` takes the node's end
+  from its last argument, down the right spine and through a trailing keyword list to its
+  last value, until it meets a node that has a closing token. That end replaces Sourceror's,
+  so a correction made to the argument reaches every node the argument ends.
+
+  **A clause's parenthesized arguments.** The parser records the parentheses around a `->`
+  clause's arguments (`fn (a, b) -> a end`, `fn () -> 1 end`) under the key it uses for
+  parentheses around a node, and none around a clause. They are part of the clause, which
+  `get/1` begins at their `(`.
+
+  **A literal that spans lines.** For a string, charlist, quoted atom or sigil whose text
+  breaks after its last interpolation, Sourceror adds the last line's length to the column
+  the literal *started* at: `"a⏎b"` written at column 9 is ended at column 11 of a line two
+  characters long, and a patch over that range takes whatever follows the literal, or the
+  line break. The closing delimiter stands on the last line, so `get/1` counts the end from
+  column 1 there. An interpolated heredoc Sourceror ends at column 4, as if its closing fence
+  were never indented; `get/1` ends it past the fence.
 
   **The escaped-delimiter under-count in sigils and interpolated strings.**
   Sourceror computes a sigil's end column from the **stored** content length
@@ -42,18 +64,20 @@ defmodule Mutare.Transform.NodeRange do
   after the last interpolation shortens the range and the patch leaves the
   original closing quote behind (`toast("…\\"\#{x}\\".")` mutated to `""` renders
   as `toast(\""")`). `get/1` applies the same trailing-segment count to those
-  three container shapes. Non-interpolated strings are immune (their raw content
-  keeps the backslash), and heredocs never escape their fence, so only the
-  quote-delimited (non-heredoc), single-line, interpolated forms are corrected.
+  three container shapes, and to a quoted atom with no interpolation. Sourceror
+  counts the escaped quotes of a non-interpolated string itself, and a heredoc
+  never escapes its fence. Where the literal spans lines the count covers the
+  text of its last line.
 
   Only `Mutare.Report` reads the range, so the quirk is invisible at runtime:
   the metamutant is built from the AST, never the range. It corrupts only a
   surviving mutant's rendered location — the human diff, and the `endColumn` the
   machine reporters emit (`Mutare.Report.Json` / `Mutare.Report.Sarif`).
-  See NOTES "Sourceror range".
+  See NOTES "A replacement is rendered without its context" and "Report diff fidelity for
+  interpolated strings that escape the quote".
   """
 
-  @doc "Like `Sourceror.get_range/1`, correcting the sigil/interpolated-string under-count."
+  @doc "Like `Sourceror.get_range/1`, with the corrections the moduledoc lists."
   @spec get(Macro.t()) :: Sourceror.Range.t() | nil
   def get(node) do
     # A call written as a pipe stands where the whole `left |> stage` stood, and so does every
@@ -73,19 +97,45 @@ defmodule Mutare.Transform.NodeRange do
   # it at its `:end_of_expression`, which lies past the `)`. `(abs(x))` on a line of its own
   # was ranged `abs(x))`, so a replacement took the closing parenthesis and left the opening
   # one. The end is therefore held before the node's innermost `)`.
-  defp own_range(node),
-    do: node |> unparenthesized() |> Sourceror.get_range() |> before_own_closing(node)
+  defp own_range(node) do
+    node
+    |> unparenthesized()
+    |> Sourceror.get_range()
+    |> from_argument_parenthesis(node)
+    |> before_own_closing(node)
+  end
 
-  defp before_own_closing(%Sourceror.Range{} = range, {_form, meta, _args}) when is_list(meta) do
+  defp before_own_closing(%Sourceror.Range{} = range, node) do
     closings =
-      for parens <- Keyword.get_values(meta, :parens),
-          closing = parens[:closing],
-          do: [line: closing[:line], column: closing[:column]]
+      for parens <- surrounding_parens(node), closing = parens[:closing], do: position_of(closing)
 
     %{range | end: Enum.min_by([range.end | closings], &position/1)}
   end
 
-  defp before_own_closing(range, _node), do: range
+  defp before_own_closing(nil, _node), do: nil
+
+  # The parentheses written around a node: one `:parens` entry per layer. A `->` is the
+  # exception. The parser records no parentheses around a clause (`(a -> b)` in a typespec
+  # has none), and keeps the ones around its *arguments* under the same key:
+  # `fn (a, b) -> a end`, `fn () -> 1 end`. Read as the clause's own, they would end it at
+  # the arguments' `)`.
+  defp surrounding_parens({:->, _meta, _args}), do: []
+
+  defp surrounding_parens({_form, meta, _args}) when is_list(meta),
+    do: Keyword.get_values(meta, :parens)
+
+  defp surrounding_parens(_node), do: []
+
+  # A clause begins at the `(` of its parenthesized arguments. Sourceror starts it at the
+  # first argument, inside them, or at the `->` where there is none.
+  defp from_argument_parenthesis(%Sourceror.Range{} = range, {:->, meta, _args}) do
+    openings = meta |> Keyword.get_values(:parens) |> Enum.map(&position_of/1)
+    %{range | start: Enum.min_by([range.start | openings], &position/1)}
+  end
+
+  defp from_argument_parenthesis(range, _node), do: range
+
+  defp position_of(meta), do: [line: meta[:line], column: meta[:column]]
 
   # A node begins where its leftmost piece begins, that piece's own parentheses included.
   # Sourceror gets this right for an operator's left operand and wrong for a dot's: it ranges
@@ -109,8 +159,10 @@ defmodule Mutare.Transform.NodeRange do
       end
 
     # Sourceror extends some parenthesized nodes over their parentheses and not others (an
-    # `fn`), so the node's own layers are read from its meta — one `:parens` entry per layer.
-    [own, leading_start(left_child(node)) | Keyword.get_values(meta, :parens)]
+    # `fn`), so the node's own layers are read from its meta.
+    openings = node |> surrounding_parens() |> Enum.map(&position_of/1)
+
+    [own, leading_start(left_child(node)) | openings]
     |> Enum.reject(&is_nil/1)
     |> Enum.min_by(&position/1, fn -> nil end)
   end
@@ -134,53 +186,66 @@ defmodule Mutare.Transform.NodeRange do
 
   # The mirror image, at the other end: a node ends where its rightmost piece ends, that piece's
   # own parentheses included. `0 == (if x do … end)` is ranged to the `end`, inside the `)`, so a
-  # replacement of the comparison left it behind (`if false) do`). The end is the latest end
-  # found down the node's right spine, including its children's parentheses.
+  # replacement of the comparison left it behind (`if false) do`).
+  #
+  # A node with no closing token of its own *is* ended by its last argument, so that
+  # argument's end replaces Sourceror's and is not merely allowed to extend it: Sourceror
+  # derives the node's end from the same argument, and where it ends that argument too far
+  # right (a literal that spans lines, `closing_end/4`) the node inherits the excess.
   defp to_trailing_parenthesis(%Sourceror.Range{} = range, node) do
     case trailing_end(right_child(node)) do
       nil -> range
-      finish -> %{range | end: Enum.max_by([range.end, finish], &position/1)}
+      finish -> %{range | end: finish}
     end
   end
 
   defp to_trailing_parenthesis(nil, _node), do: nil
 
   defp trailing_end({_form, meta, _args} = node) when is_list(meta) do
-    # A string or sigil that spans lines is left out: Sourceror counts its end column from
-    # the start line (`interpolated_range/3`), and that wrong end must not move its parent's.
-    own =
-      case node |> own_range() |> correct(node) do
-        %Sourceror.Range{start: start, end: finish} ->
-          unless meta[:delimiter] && start[:line] != finish[:line], do: finish
-
-        nil ->
-          nil
+    inner =
+      with nil <- trailing_end(right_child(node)),
+           %Sourceror.Range{end: finish} <- node |> own_range() |> correct(node) do
+        finish
       end
 
     # A range's end is exclusive: one column past the `)`.
     closings =
-      for parens <- Keyword.get_values(meta, :parens),
+      for parens <- surrounding_parens(node),
           closing = parens[:closing],
           do: [line: closing[:line], column: closing[:column] + 1]
 
-    [own, trailing_end(right_child(node)) | closings]
+    [inner | closings]
     |> Enum.reject(&is_nil/1)
     |> Enum.max_by(&position/1, fn -> nil end)
   end
 
   defp trailing_end(_node), do: nil
 
-  # Operators and calls with no closing token end with their final
-  # argument, including its parentheses. Follow a trailing keyword
-  # list to its last value, e.g. the do: body in def f(1), do: abs (1).
-  # Parentheses around an enclosing statement block belong to neither.
-  defp right_child({_form, meta, [_ | _] = args}) do
+  # The argument that ends a node: the last one of an operator or of a call with no closing
+  # token, through a trailing keyword list to its last value (the `do:` body of
+  # `def f(1), do: abs (1)`). A node with a closing token ends there, whatever it holds.
+  #
+  # Three nodes are ended by no argument, because the parser made their last one up. A clause
+  # with no body (`a ->`) is given a `nil` at the arrow's own position. An interpolation is
+  # `to_string(x) :: binary`, the `binary` standing where the `#{` does, and ends at its `}`.
+  # The segments of a quoted atom or a sigil are a `<<>>` with no delimiter of its own.
+  defp right_child({:->, meta, [_arguments, {:__block__, body_meta, [nil]}]} = clause) do
+    if position(meta) == position(body_meta), do: nil, else: last_child(clause)
+  end
+
+  defp right_child({:"::", _meta, [{{:., _, [Kernel, :to_string]}, _, _}, {:binary, _, _}]}),
+    do: nil
+
+  defp right_child({:<<>>, _meta, _segments}), do: nil
+  defp right_child(node), do: last_child(node)
+
+  defp last_child({_form, meta, [_ | _] = args}) do
     unless meta[:closing] || meta[:end] || meta[:delimiter] do
       last_argument(List.last(args))
     end
   end
 
-  defp right_child(_node), do: nil
+  defp last_child(_node), do: nil
 
   defp last_argument(args) when is_list(args) do
     case List.last(args) do
@@ -201,11 +266,11 @@ defmodule Mutare.Transform.NodeRange do
   defp unparenthesized(node), do: node
 
   # A sigil: `{:sigil_x, meta, [{:<<>>, _, segments}, modifiers]}`. The head also
-  # admits a plain `call(<<…>>, [..])` of the same shape, so `sigil_range/3`
+  # admits a plain `call(<<…>>, [..])` of the same shape, so `sigil_range/4`
   # re-checks the `sigil_` atom name and returns the range untouched otherwise.
   defp correct(%Sourceror.Range{} = range, {sigil, meta, [{:<<>>, _, segments}, modifiers]})
        when is_atom(sigil) and is_list(modifiers) do
-    sigil_range(range, Atom.to_string(sigil), meta, segments)
+    sigil_range(range, Atom.to_string(sigil), meta, {segments, length(modifiers)})
   end
 
   # An interpolated string: `{:<<>>, meta, segments}` carrying a `delimiter` meta
@@ -217,8 +282,8 @@ defmodule Mutare.Transform.NodeRange do
       {nil, [_ | _] = closing} ->
         %{range | end: [line: closing[:line], column: closing[:column] + 2]}
 
-      {delimiter, _closing} ->
-        interpolated_range(range, delimiter, segments)
+      {_delimiter, _closing} ->
+        interpolated_range(range, meta, segments)
     end
   end
 
@@ -226,7 +291,7 @@ defmodule Mutare.Transform.NodeRange do
   # single argument is the segment list.
   defp correct(%Sourceror.Range{} = range, {{:., _, [List, :to_charlist]}, meta, [segments]})
        when is_list(segments) do
-    interpolated_range(range, meta[:delimiter], segments)
+    interpolated_range(range, meta, segments)
   end
 
   # An interpolated quoted atom: `:"a#{x}b"` parses to an `:erlang.binary_to_atom`
@@ -240,51 +305,102 @@ defmodule Mutare.Transform.NodeRange do
          {{:., _, [:erlang, :binary_to_atom]}, meta, [{:<<>>, _, segments}, _encoding]}
        )
        when is_list(segments) do
-    range = interpolated_range(range, meta[:delimiter], segments)
+    range |> interpolated_range(meta, segments) |> keyword_colon(meta)
+  end
 
+  # A string, charlist or quoted atom with no interpolation. Sourceror ranges a string or
+  # charlist on one line rightly, counting its escaped quotes itself. It does not count a
+  # quoted atom's, nor range any of the three rightly over several lines (`closing_end/4`).
+  defp correct(%Sourceror.Range{} = range, {:__block__, meta, [literal]})
+       when is_binary(literal) or is_atom(literal) or is_list(literal) do
+    with quote when quote in ["\"", "'"] <- meta[:delimiter],
+         text = literal_text(literal),
+         true <- is_atom(literal) or String.contains?(text, "\n") do
+      range |> closing_end(text, quote, 0) |> keyword_colon(meta)
+    else
+      _ -> range
+    end
+  end
+
+  defp correct(range, _node), do: range
+
+  defp literal_text(literal) when is_binary(literal), do: literal
+  defp literal_text(literal) when is_atom(literal), do: Atom.to_string(literal)
+  defp literal_text(literal) when is_list(literal), do: List.to_string(literal)
+
+  # Only a quoted atom is written in keyword form, and its colon follows the closing quote.
+  defp keyword_colon(range, meta) do
     if meta[:format] == :keyword,
       do: %{range | end: Keyword.update!(range.end, :column, &(&1 + 1))},
       else: range
   end
 
-  defp correct(range, _node), do: range
+  # The string-family analogue of `sigil_range/4`: the closing delimiter is the quote itself,
+  # and the tokenizer collapses only its escape (`\"` → `"`). A heredoc never needs an
+  # escaped quote at its tail, and ends at its closing fence, which stands alone on its line
+  # after the heredoc's indentation: Sourceror ends an interpolated one at column 4, as if
+  # it were never indented. A delimiter-less node (a real bitstring) falls through.
+  defp interpolated_range(range, meta, segments) do
+    case meta[:delimiter] do
+      quote when quote in ["\"", "'"] ->
+        closing_end(range, tail(segments), quote, 0)
 
-  # The string-family analogue of `sigil_range/4`: the closing delimiter is the
-  # quote itself, and the tokenizer collapses only its escape (`\"` → `"`), so the
-  # trailing-segment count is exact for the same reason as in a sigil. A heredoc
-  # fence (`"""`/`'''`) never needs an escaped quote at the tail and falls through,
-  # as does a delimiter-less node (a real bitstring). Single-line only: Sourceror's
-  # own end-column arithmetic for a multi-line tail is start-relative and off on its
-  # own, so there is no stable base to correct against.
-  defp interpolated_range(range, delimiter, segments) when delimiter in ["\"", "'"] do
-    if range.start[:line] == range.end[:line] do
-      case collapsed_closing_count(segments, delimiter) do
-        0 -> range
-        n -> %{range | end: Keyword.update!(range.end, :column, &(&1 + n))}
-      end
-    else
-      range
+      fence when fence in [~S/"""/, ~S/'''/] ->
+        column = (meta[:indentation] || 0) + String.length(fence) + 1
+        %{range | end: [line: range.end[:line], column: column]}
+
+      _other ->
+        range
     end
   end
 
-  defp interpolated_range(range, _delimiter, _segments), do: range
-
-  defp sigil_range(range, "sigil_" <> _, meta, segments) do
-    close = close_delimiter(meta[:delimiter])
-
-    # Single-line only: a multiline/heredoc sigil never escapes its delimiter, and
-    # the end-column arithmetic below assumes the close sits on the start line.
-    if close && range.start[:line] == range.end[:line] do
-      case collapsed_closing_count(segments, close) do
-        0 -> range
-        n -> %{range | end: Keyword.update!(range.end, :column, &(&1 + n))}
-      end
-    else
-      range
+  defp sigil_range(range, "sigil_" <> _, meta, {segments, modifiers}) do
+    # A heredoc sigil never escapes its fence, and Sourceror ends it rightly.
+    case close_delimiter(meta[:delimiter]) do
+      nil -> range
+      close -> closing_end(range, tail(segments), close, modifiers)
     end
   end
 
-  defp sigil_range(range, _name, _meta, _segments), do: range
+  defp sigil_range(range, _name, _meta, _contents), do: range
+
+  # The text whose length decides where a literal ends: what stands between its last
+  # interpolation (or, with none, its opening delimiter) and its closing one. An
+  # interpolation records where its `}` stands, so nothing before it is needed.
+  defp tail(segments) do
+    segments
+    |> Enum.reverse()
+    |> Enum.take_while(&is_binary/1)
+    |> Enum.reverse()
+    |> Enum.join()
+  end
+
+  # Where a literal ends, given its `tail/1`, the character that closes it and how many
+  # characters follow that (a sigil's modifiers).
+  #
+  # The tokenizer stores the tail raw, except that it collapses an escaped closing delimiter
+  # (`\"` → `"`, `\/` → `/`, `\}` → `}`), one character for two in the source. In a
+  # *parseable* literal every bare closing character in the tail came from such an escape
+  # (an unescaped one would have ended the literal), so counting them is exact.
+  #
+  # With the tail on one line, Sourceror's end is right but for those escapes: it starts
+  # from the last interpolation's recorded `}`, or from the literal's own start. With a line
+  # break in the tail it is not: Sourceror adds the last line's length to the *start*
+  # column, so `"a⏎b"` written at column 9 was ended at column 11 of a line two characters
+  # long. The closing delimiter stands on that last line, after its text, so the end is
+  # counted from column 1 there and owes nothing to where the literal began.
+  defp closing_end(range, tail, close, suffix) do
+    case String.split(tail, "\n") do
+      [line] ->
+        %{range | end: Keyword.update!(range.end, :column, &(&1 + occurrences(line, close)))}
+
+      lines ->
+        last = List.last(lines)
+        # 1-based, past the closing delimiter, and exclusive.
+        column = String.length(last) + occurrences(last, close) + 2 + suffix
+        %{range | end: [line: range.end[:line], column: column]}
+    end
+  end
 
   # The character that *closes* a sigil, per delimiter. Elixir allows exactly these
   # eight single-char delimiters (the four paired ones plus four symmetric); a
@@ -295,19 +411,6 @@ defmodule Mutare.Transform.NodeRange do
   defp close_delimiter("<"), do: ">"
   defp close_delimiter(d) when d in ["/", "|", "\"", "'"], do: d
   defp close_delimiter(_), do: nil
-
-  # How many closing-delimiter escapes the tokenizer collapsed in the part of the
-  # literal whose length feeds the end column: the binary (literal) segments after
-  # the last interpolation — or all of them when there is none. In a *parseable*
-  # sigil or string every bare closing-delimiter char in that text came from a
-  # `\<close>` (an unescaped one would have ended the literal; Sourceror rejects
-  # unescaped balanced pairs), so counting them is exact.
-  defp collapsed_closing_count(segments, close) do
-    segments
-    |> Enum.reverse()
-    |> Enum.take_while(&is_binary/1)
-    |> Enum.reduce(0, fn part, acc -> acc + occurrences(part, close) end)
-  end
 
   defp occurrences(string, char), do: length(String.split(string, char)) - 1
 end

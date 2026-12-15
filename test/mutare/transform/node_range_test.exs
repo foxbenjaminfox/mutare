@@ -65,11 +65,137 @@ defmodule Mutare.Transform.NodeRangeTest do
       assert NodeRange.get(first_statement("x + f y, a: 1, b: (z)")).end == [line: 1, column: 22]
     end
 
-    test "is not moved by a string that spans lines" do
-      # Sourceror ends the statement at its `:end_of_expression`, and counts the string's own
-      # end column from its first line, far past the `"` that ends it at (2, 3).
+    test "ends where a last argument that spans lines ends" do
+      # Sourceror counts such a string's end column from its first line, far past the `"`
+      # that ends it at (2, 3). Nothing else fixes the end of a call that is no statement.
       clause = first_statement(~s[def f(1), do: "a\nb"])
       assert NodeRange.get(clause).end == [line: 2, column: 3]
+
+      {:__block__, _, [[inner]]} = Sourceror.parse_string!(~s([abs "a\nb"]))
+      assert NodeRange.get(inner).end == [line: 2, column: 3]
+    end
+  end
+
+  describe "a clause with parenthesized arguments" do
+    # The parser keeps the arguments' parentheses under the clause's own `:parens` key.
+    defp clause_range(source) do
+      {:fn, _, [clause]} = Sourceror.parse_string!(source)
+      range = NodeRange.get(clause)
+      {range.start, range.end}
+    end
+
+    test "begins at their `(` and ends where its body ends" do
+      assert clause_range("fn (a, b) -> a + b end") ==
+               {[line: 1, column: 4], [line: 1, column: 19]}
+
+      assert clause_range("fn () -> 1 end") == {[line: 1, column: 4], [line: 1, column: 11]}
+
+      assert clause_range("fn (a, b) when a > b -> 1 end") ==
+               {[line: 1, column: 4], [line: 1, column: 26]}
+    end
+
+    test "is not ended at their `)` by a body that spans lines" do
+      assert clause_range(~s[fn (a, b) -> "x\ny" end]) ==
+               {[line: 1, column: 4], [line: 2, column: 3]}
+    end
+  end
+
+  describe "a node whose last argument the parser made up" do
+    test "a clause with no body ends at its arrow" do
+      # Its body is a `nil` placed at the arrow.
+      assert clause_range("fn a -> end") == {[line: 1, column: 4], [line: 1, column: 8]}
+    end
+
+    test "an interpolation ends at its `}`" do
+      # `to_string(i) :: binary`, the `binary` standing at the `#{` and six columns long.
+      {:f, _, [{:<<>>, _, [_text, interpolation]}]} = Sourceror.parse_string!(~S|f("n-#{i}")|)
+      range = NodeRange.get(interpolation)
+      assert {range.start, range.end} == {[line: 1, column: 6], [line: 1, column: 10]}
+    end
+  end
+
+  describe "a delimited literal" do
+    use PropCheck
+
+    # What may stand inside a literal: text, a line break, an escape of the closing delimiter
+    # (collapsed by the tokenizer), other escapes (kept raw), and interpolations.
+    defp piece(close) do
+      frequency([
+        {4, elements(["a", "bc", " ", "é", ";", ~S(\\), ~S(\n)])},
+        {3, "\n"},
+        {2, "\\" <> close},
+        {2, elements([~S(#{x}), "\#{\n x}", ~S(#{y["z"]})])}
+      ])
+    end
+
+    # `{opening, closing, modifiers}` of every quote- or sigil-delimited literal form.
+    defp delimiters do
+      elements([
+        {~S("), ~S("), ""},
+        {"'", "'", ""},
+        {~S(:"), ~S("), ""},
+        {"~s(", ")", ""},
+        {"~s(", ")", "ab"},
+        {"~S(", ")", ""},
+        {"~r/", "/", "u"},
+        {"~s{", "}", ""},
+        {~S(~c"), ~S("), ""},
+        {"~w[", "]", "a"}
+      ])
+    end
+
+    defp delimited_literal do
+      let {opening, close, modifiers} <- delimiters() do
+        let pieces <- list(piece(close)) do
+          opening <> Enum.join(pieces) <> close <> modifiers
+        end
+      end
+    end
+
+    # A heredoc's lines and its closing fence stand at the heredoc's indentation.
+    defp heredoc do
+      let {opening, indentation, lines} <-
+            {elements([~S("""), ~S('''), ~S(~s"""), ~S(~S""")]), elements(["", "  ", "      "]),
+             list(elements(["a", ~S(a#{x}b), "", ~S(\"), "  b"]))} do
+        fence = String.slice(opening, -3, 3)
+        body = Enum.map_join(lines, &(indentation <> &1 <> "\n"))
+        opening <> "\n" <> body <> indentation <> fence
+      end
+    end
+
+    # The position one past `text`, written from `{line, column}`.
+    defp past(text, {line, column}) do
+      case String.split(text, "\n") do
+        [only] -> [line: line, column: column + String.length(only)]
+        lines -> [line: line + length(lines) - 1, column: String.length(List.last(lines)) + 1]
+      end
+    end
+
+    # Sourceror ranges no empty single-quoted charlist (`''`, or a `'''` heredoc with no
+    # lines), so there is nothing to correct.
+    defp unranged?({:__block__, _meta, [[]]}), do: true
+    defp unranged?(_node), do: false
+
+    property "is ranged over exactly its text, wherever it starts", numtests: 500 do
+      forall {literal, lead} <-
+               {oneof([delimited_literal(), heredoc()]), elements(["", "       "])} do
+        prefix = lead <> "f("
+        {:f, _, [node]} = Sourceror.parse_string!(prefix <> literal <> ")")
+        start = [line: 1, column: String.length(prefix) + 1]
+        range = NodeRange.get(node)
+
+        (unranged?(node) and is_nil(range)) or
+          {range.start, range.end} == {start, past(literal, {1, start[:column]})} or
+          (IO.puts("#{inspect(literal)} after #{inspect(prefix)}: #{inspect(range)}") && false)
+      end
+    end
+
+    test "a quoted keyword key that spans lines keeps its colon" do
+      {:f, _, [[{key, _value}]]} = Sourceror.parse_string!(~s|f("ab\nc\\"d": 1)|)
+      assert NodeRange.get(key).end == [line: 2, column: 7]
+
+      {:f, _, [[{key, _value}]]} = Sourceror.parse_string!(~s|f("a\n\#{x}b": 1)|)
+      assert NodeRange.get(key).end == [line: 2, column: 8]
     end
   end
 

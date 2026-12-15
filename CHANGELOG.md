@@ -137,6 +137,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A mutant of a call written in parentheses as a statement of its own (`(abs(x))`), and
   a dropped clause written that way (`(def f(1), do: 1)`), keep both parentheses in the
   report. The range took the closing one and left the opening one.
+- A mutant of a string, charlist, quoted atom or sigil that spans lines (`"a⏎b"`), or of
+  an expression that ends with one, is reported over exactly its text. Its range ended at
+  a column counted from where the literal started, so the patched source lost whatever
+  followed the literal on its last line, or the line break. An interpolated heredoc's
+  range now reaches its indented closing fence.
 - A mutant whose replacement holds a string or sigil that spans lines is shown with that
   literal's text as the mutant had it. The report indented the literal's own lines along
   with the rest of the replacement.

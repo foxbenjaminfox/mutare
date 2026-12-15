@@ -9747,7 +9747,9 @@ start-relative (`start_pos[:column] + length`) and is wrong on its own — there
 stable base to add columns to; (b) a paren-less call whose *last argument* is such a
 string (`foo "a#{x}\"b"`) still ranges the enclosing call through the uncorrected
 `Sourceror.get_range` recursion — `NodeRange` corrects only the node it is handed, same
-as the sigil fix. Neither shape has surfaced in a real diff yet.
+as the sigil fix. Neither shape has surfaced in a real diff yet. (Both are closed: "A
+replacement is rendered without its context", under "A literal that spans lines ends on
+its last line" and "The last argument's end replaces Sourceror's".)
 
 A pure report-rendering fix; regression tests assert the corrected widths per container
 and that the exact reported shape renders clean, re-parseable diffs
@@ -13074,9 +13076,6 @@ mutant of `def f(x), do: abs (x)` was patched as `do: nil)`, an arithmetic one o
 `x + abs (x)` as `x - abs(x))`. The right spine followed only operators. It now follows the
 last argument of any call without a closing token, through a trailing keyword list to its
 last value, and stops at a node that has one, so a block's own `)` or `end` is never taken.
-A string or sigil that spans lines does not extend its parent: Sourceror counts its end
-column from its first line, and `def f(1), do: "a⏎b"`, which Sourceror ends correctly at
-the statement's `:end_of_expression`, would be moved by it.
 
 **A parenthesized call that is a statement stops before its own `)`.** `NodeRange` drops
 a node's `:parens` meta so that its range stops inside them, but Sourceror ends a call that
@@ -13086,6 +13085,44 @@ now held before the node's innermost `)`. A clause in parentheses of its own,
 `(def f(1), do: 1)`, is such a statement: its drop took the `)` and left the `(`. It leaves
 `()` now, and `FunctionPlan` does not extend that deletion over a following `;`, which
 stands after the `)`.
+
+**A literal that spans lines ends on its last line.** For a string, charlist, quoted atom
+or sigil whose text breaks after its last interpolation, Sourceror adds the last line's
+length to the column the literal *started* at. `"abc⏎de" <> y` in a function body was
+ranged past the `<> y`, and its `""` mutant patched as `""y`; where the string ended its
+line, the patch took the line break and joined the next clause on. The earlier entry
+("Report diff fidelity for interpolated strings that escape the quote") punted on this for
+want of "a stable base to add columns to". None is needed: the closing delimiter stands on
+the last line, so the end is that line's length, plus its collapsed escapes, counted from
+column 1 (`NodeRange.closing_end/4`). Two more came out of the same test: Sourceror ends an
+interpolated heredoc at column 4 whatever its fence's indentation, and does not count the
+escaped quotes of a quoted atom that has no interpolation. `node_range_test` generates
+every delimited form with line breaks, escapes and interpolations and requires the range
+to span exactly the literal's text, which is an oracle that needs no parser.
+
+**The last argument's end replaces Sourceror's.** Correcting the literal did not correct
+the node it ends. The right spine took the *later* of Sourceror's end and the last
+argument's, and Sourceror derives a node's end from that same argument, so every ancestor
+inherited the excess and a later end could not undo it. `def f(x), do: "a⏎b" end`, the
+module's `end` on the string's last line, was first written down as a known limit for
+this reason, and a multi-line string was kept out of the spine. Now the last argument
+ends its node outright. That is safe only if the last argument is source text, and three
+are not: the `nil` body the parser gives `a ->`, the `binary` of an interpolation's
+`to_string(x) :: binary` (six columns from the `#{`, which had been stretching `#{i}` by
+two), and the delimiter-less `<<>>` inside a quoted atom or a sigil (`right_child/1`).
+Old and new ranges were compared for every node of this repository and of its
+dependencies' sources, 841,954 nodes. 1,179 moved: literals that span lines, indented
+interpolated heredocs, short interpolations, bitstrings that end a clause body (whose
+corrected end had never reached the clause), and the nodes those end. Samples of each
+kind are corrections.
+
+**A clause's `:parens` are its arguments'.** The parser records no parentheses around a
+`->` clause (`(a -> b)` in a typespec has none) and keeps those around its arguments,
+`fn (a, b) -> a end`, under the same `:parens` key. `NodeRange` read every `:parens` as
+written around the node, so holding a range before its own `)` ended such a clause at
+`a, b` whenever nothing later moved the end back. No Site ranges such a clause yet: the
+only `->` clauses dropped are `rescue` clauses, whose one argument keeps its own parentheses.
+`surrounding_parens/1` is now the one reading, and a clause begins at its arguments' `(`.
 
 **A replacement's literal lines are not indented.** `Sourceror.patch_string/2` indents
 every line of a multi-line replacement after the first to the line it lands on. A
@@ -13111,12 +13148,9 @@ the clause, how its body ends, its neighbours, the line ending, where the module
 sits. `ClauseLayoutGenerators` states those dimensions and
 `clause_drop_layout_property_test` checks their pairwise cover and a random sample with
 `SourcePatch.assert_patches/4`. Run once over every combination, it found the
-parenthesized-statement defect above and the multi-line string the right spine must not
-follow. It holds only layouts whose clauses lift, and leaves out the two separators the
+parenthesized-statement defect above and the string that spans lines. It holds only layouts whose clauses lift, and leaves out the two separators the
 paragraph above accepts, a `;` that ends a line and one that starts the next: with either
-between every two statements, all 352 layouts tried gave a patch that does not parse. Of
-the 1,408 layouts it does hold, the eight of the multi-line string under "Known limits"
-are the only ones that fail.
+between every two statements, all 352 layouts tried gave a patch that does not parse.
 
 **CRLF in patches.** Sourceror 1.12.4 counts CRLF twice when applying a
 patch. Keep the parser's coordinates and give the patcher just the lines
@@ -13130,11 +13164,6 @@ inside the edit. Every line ending outside it survives byte for byte.
   The property exempts exactly this (the text its range covers has an unclosed parenthesis).
 - `Parenthesize` models a binary operator with spaces around it, as `mix format` writes it:
   `a-0` → `a--1` in unformatted source is not caught.
-- A string that spans lines carries no closing position, and Sourceror counts its end
-  column from its first line. A node that ends with one is ranged rightly only where
-  something else fixes its end: a statement's `:end_of_expression`, or the `)` written
-  around it. `def f(x), do: "a⏎b" end`, the module's `end` on the string's last line, has
-  neither, and is the one layout `ClauseLayoutGenerators` exempts (`known_limit?/1`).
 
 ### A unary operator over a selector `[upstream]` (2026-09-20)
 

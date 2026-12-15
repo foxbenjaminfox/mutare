@@ -57,18 +57,6 @@ defmodule Mutare.Test.ClauseLayoutGenerators do
     end
   end
 
-  @doc """
-  Whether a recipe is the one layout known to be ranged wrongly: the last clause of the
-  module, its body a string that spans lines, with the module's `end` on the string's last
-  line. The clause has no separator, so Sourceror ends it at the string, whose end column it
-  counts from the string's first line (NOTES "A replacement is rendered without its
-  context", Known limits).
-  """
-  def known_limit?(recipe) do
-    recipe.body == :string and recipe.closer == :inline and recipe.wrap == :bare and
-      recipe.neighbours in [:before, :none]
-  end
-
   @doc "The module a recipe describes, with the calls that tell its definitions apart."
   def fixture(recipe) do
     clauses = [clause("1", "10", recipe), clause("x", "x", recipe)]

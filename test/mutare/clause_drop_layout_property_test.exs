@@ -19,9 +19,7 @@ defmodule Mutare.ClauseDropLayoutProperty do
     for {recipe, i} <- Enum.with_index(Gen.pairwise()), rem(i, @shards) == shard, do: recipe
   end
 
-  def check(recipe), do: Gen.known_limit?(recipe) or check_patches(recipe)
-
-  defp check_patches(recipe) do
+  def check(recipe) do
     fixture = Gen.fixture(recipe)
 
     try do
