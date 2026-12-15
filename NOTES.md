@@ -13146,11 +13146,16 @@ line, so whatever else stands on it survives on the added side.
 Where a dropped clause's deletion ends depends on layout alone: the separator, what wraps
 the clause, how its body ends, its neighbours, the line ending, where the module's `end`
 sits. `ClauseLayoutGenerators` states those dimensions and
-`clause_drop_layout_property_test` checks their pairwise cover and a random sample with
-`SourcePatch.assert_patches/4`. Run once over every combination, it found the
-parenthesized-statement defect above and the string that spans lines. It holds only layouts whose clauses lift, and leaves out the two separators the
-paragraph above accepts, a `;` that ends a line and one that starts the next: with either
-between every two statements, all 352 layouts tried gave a patch that does not parse.
+`clause_drop_layout_property_test` checks every combination of them, 1,536 layouts, with
+`SourcePatch.assert_patches/4`. It first ran a pairwise cover and a random sample, but the
+two defects it found, the parenthesized statement above and the string that spans lines,
+were found by a run over the whole product: the second needed four values to line up
+(that body, a bare clause, no statement after it, the module's `end` on its line), eight
+layouts in 1,408, which no pairwise cover promises and 150 random draws miss four times in
+ten. The whole product costs about two minutes. It holds only layouts whose clauses lift,
+and leaves out the two separators the paragraph above accepts, a `;` that ends a line and
+one that starts the next: with either between every two statements, all 352 layouts tried
+gave a patch that does not parse.
 
 **CRLF in patches.** Sourceror 1.12.4 counts CRLF twice when applying a
 patch. Keep the parser's coordinates and give the patcher just the lines

@@ -64,10 +64,8 @@ defmodule TransformSnapshot do
     end
   end
 
-  # The pairwise cover, not the cross-product: the layout dimensions multiply to tens of
-  # thousands of programs.
   defp layout_fixtures do
-    for {recipe, i} <- Enum.with_index(ClauseLayoutGenerators.pairwise()) do
+    for {recipe, i} <- Enum.with_index(ClauseLayoutGenerators.all()) do
       fixture("layout-#{i}", Map.put(ClauseLayoutGenerators.fixture(recipe), :opts, []))
     end
   end

@@ -14,14 +14,16 @@ defmodule Mutare.Test.ClauseLayoutGenerators do
   Only layouts whose clauses are lifted appear: a clause inside a parenthesized group of
   statements, or written as a pipe into `def`, gets no clause-drop mutant. Two separators are
   left out because their patch is known not to parse: a `;` that ends a line, which a
-  separator after the last statement would also be, and one that starts the next (NOTES "A replacement is rendered without its context", under "A clause
-  drop takes the `;` that follows it"). A fix for either adds its value to `separator` here,
-  as any new way to write a clause is added as a value of its dimension, so that the
-  pairwise cover crosses it with all the others.
-  """
-  use PropCheck
+  separator after the last statement would also be, and one that starts the next (NOTES "A
+  replacement is rendered without its context", under "A clause drop takes the `;` that
+  follows it"). A fix for either adds its value to `separator` here, as any new way to write
+  a clause is added as a value of its dimension.
 
-  alias Mutare.Test.Pairwise
+  `all/0` is the full product of the dimensions, and every one of its layouts is checked. A
+  range may be wrong only where several values line up, as it was where four did for the
+  string that spans lines: a pairwise cover does not promise such a layout, and a random
+  sample finds it only sometimes.
+  """
 
   def dimensions,
     do: [
@@ -35,6 +37,7 @@ defmodule Mutare.Test.ClauseLayoutGenerators do
         :block,
         :inline_block,
         :string,
+        :raw_string,
         :heredoc,
         :sigil,
         :fn,
@@ -45,16 +48,11 @@ defmodule Mutare.Test.ClauseLayoutGenerators do
       closer: [:newline, :inline]
     ]
 
-  @doc "Recipes that together contain every pair of values from two different dimensions."
-  def pairwise, do: Pairwise.recipes(dimensions())
-
-  @doc "The cross-dimension value pairs one recipe contains."
-  def pairs(recipe), do: Pairwise.pairs(recipe, dimensions())
-
-  def recipe do
-    let values <- Enum.map(dimensions(), fn {_dimension, values} -> elements(values) end) do
-      dimensions() |> Keyword.keys() |> Enum.zip(values) |> Map.new()
-    end
+  @doc "Every layout: one recipe for each combination of the dimensions' values."
+  def all do
+    Enum.reduce(dimensions(), [%{}], fn {dimension, values}, recipes ->
+      for recipe <- recipes, value <- values, do: Map.put(recipe, dimension, value)
+    end)
   end
 
   @doc "The module a recipe describes, with the calls that tell its definitions apart."
@@ -95,8 +93,9 @@ defmodule Mutare.Test.ClauseLayoutGenerators do
 
   # How the body ends is what a clause's range gets wrong: a parenthesis the parser does not
   # record (`:unary`), one that closes an argument of a call with no closing token of its own
-  # (`:call`), a string whose last line reads as a comment or whose lines start with a
-  # semicolon, a closing delimiter that is escaped inside the sigil.
+  # (`:call`), a string that spans lines (with an interpolation and without), one whose last
+  # line reads as a comment or whose lines start with a semicolon, a closing delimiter that is
+  # escaped inside the sigil.
   defp body(:literal, value), do: {:keyword, value}
   defp body(:parens, value), do: {:keyword, "(#{value})"}
   defp body(:unary, value), do: {:keyword, "(-#{value})"}
@@ -104,6 +103,7 @@ defmodule Mutare.Test.ClauseLayoutGenerators do
   defp body(:block, value), do: {:block, "\n    #{value}\n  "}
   defp body(:inline_block, value), do: {:block, " #{value} "}
   defp body(:string, value), do: {:keyword, ~s("\#{#{value}}\n#end")}
+  defp body(:raw_string, value), do: {:keyword, ~s("\#{#{value}}" <> "\n  \\"z")}
   defp body(:heredoc, value), do: {:keyword, ~s("""\n  ; \#{#{value}}\n  """)}
   defp body(:sigil, value), do: {:keyword, ~s[~s(\#{#{value}}\\))]}
   defp body(:fn, value), do: {:keyword, "(fn -> #{value} end).()"}

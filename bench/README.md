@@ -307,9 +307,9 @@ bench/transform_diff.sh v0.3.1 /tmp/work  # keep old/, new/ and transform.diff f
 ```
 
 The corpus is every source under `lib/` and `examples/*/lib/` with the default mutators, plus
-the full cross-product of both source-patch fixture vocabularies (`SourcePatchGenerators`,
-`CleanSourcePatchGenerators`) under their own mutators and routes, and the pairwise cover of
-the clause layouts (`ClauseLayoutGenerators`). The working tree writes
+the full cross-product of the three fixture vocabularies (`SourcePatchGenerators`,
+`CleanSourcePatchGenerators`, `ClauseLayoutGenerators`) under their own mutators and routes.
+The working tree writes
 the corpus once and both revisions read that file, so a base revision that predates the
 generators is still compared on the same programs. The base is a `git archive` export that
 borrows this checkout's `deps` and a copy of its `_build`; no worktree, branch or stash is

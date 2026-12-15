@@ -1,8 +1,8 @@
 defmodule Mutare.Test.Pairwise do
   @moduledoc """
   Recipes over a keyword of dimensions that together contain every pair of values from two
-  different dimensions: the shared cover behind the generated fixture vocabularies, each of
-  which keeps its full cross-product for a random property and runs this cover as examples.
+  different dimensions: the cover a fixture vocabulary runs as examples when its full
+  cross-product is too large to run whole, and is left to a random property.
   """
 
   @type dimensions :: [{atom(), [term()]}]
