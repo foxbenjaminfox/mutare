@@ -236,7 +236,6 @@ defmodule Mutare.Report.EventsTest do
     assert [_one, ""] = String.split(line, "\n")
   end
 
-  # The source before 1-based `line:column`, and the rest from there.
   # An event's `original` and `replacement`, spliced between the source on either side of its
   # range, give the source and the report's patch of it.
   defp assert_events_patch(sites, source) do
@@ -253,6 +252,7 @@ defmodule Mutare.Report.EventsTest do
     end
   end
 
+  # The source before 1-based `line:column`, and the rest from there.
   defp split_at(source, line, column) do
     lines = String.split(source, "\n")
     {head, [current | rest]} = Enum.split(lines, line - 1)
