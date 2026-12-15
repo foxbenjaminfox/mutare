@@ -10,12 +10,15 @@ defmodule Mutare.Schema.Source do
   defmodule Rendered do
     @moduledoc false
     @enforce_keys [:start_id, :metamutant, :dispatch_var]
-    defstruct @enforce_keys
+    # Local ids the full render withheld for an ignore or compile failure.
+    # They retire earlier observations even beyond a selection or stream cap.
+    defstruct @enforce_keys ++ [inactive_ids: []]
 
     @type t :: %__MODULE__{
             start_id: pos_integer(),
             metamutant: String.t(),
-            dispatch_var: atom()
+            dispatch_var: atom(),
+            inactive_ids: [pos_integer()]
           }
   end
 

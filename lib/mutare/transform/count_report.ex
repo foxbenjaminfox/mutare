@@ -7,9 +7,9 @@ defmodule Mutare.Transform.CountReport do
   # scan's only parse": a new scan-time diagnostic adds a field here):
   #
   #   * `mutants` — the number of ids the render would claim (`next_id - start_id`, drift-proof
-  #     by construction — same claim path, no `Mutare.Site` built).
-  #   * `selected_ids` — under a `:selection` filter, the *local* ids whose site would land
-  #     on a selected line or position (in claim order), else `nil`.
+  #     by construction — same claim path, no site text rendered).
+  #   * `selected_ids` — local ids in claim order after line and rerun filters, else `nil`.
+  #   * `progress` — the kept run's edit keys and any local ids omitted by `--rerun`.
   #   * `matches` — the configured entries this source reached (`Mutare.Transform.ConfigMatches`),
   #     for the ineffective-configuration diagnostic.
   #   * `directives` — the file's `Mutare.Ignore.Directives` container (the directives, the
@@ -26,11 +26,12 @@ defmodule Mutare.Transform.CountReport do
   @type t :: %__MODULE__{
           mutants: non_neg_integer(),
           selected_ids: [pos_integer()] | nil,
+          progress: Mutare.Rerun.Fragments.selection() | nil,
           matches: ConfigMatches.t(),
           directives: Directives.t(),
           degraded_uses: [Uses.degraded_use()]
         }
 
   @enforce_keys [:mutants, :selected_ids, :matches, :directives, :degraded_uses]
-  defstruct [:mutants, :selected_ids, :matches, :directives, :degraded_uses]
+  defstruct @enforce_keys ++ [progress: nil]
 end

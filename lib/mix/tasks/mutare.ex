@@ -160,13 +160,67 @@ defmodule Mix.Tasks.Mutare do
     * **Files** — matched by no `--exclude` glob (several each remove more; a directory stands for everything beneath it) and, in an umbrella, in a chosen app. A `--line` in an excluded file selects nothing.
     * **Lines** — under `--since`, on a line changed since the ref.
     * **Families** — produced by a `--mutators` family.
-    * **Count** — `--max-mutants N` applies last: it keeps the first N mutants that passed the filters, ordered by file path, then as each file numbers its mutants. That numbering puts an expression's operands before the expression itself, so it does not run strictly top to bottom: in a call spanning several lines, its arguments' mutants come before the call's own. Ignored and poisoned mutants take places within the N.
+    * **Progress** — under `--rerun`, still to test after removing earlier kills and current ignores (see below).
+    * **Count** — `--max-mutants N` applies last: it keeps the first N mutants that passed the filters, ordered by file path, then as each file numbers its mutants. That numbering puts an expression's operands before the expression itself, so it does not run strictly top to bottom: in a call spanning several lines, its arguments' mutants come before the call's own. Poisoned mutants take places within the N, as do ignored mutants unless `--rerun` has removed them.
 
-  The selection flags replace the configured selection together: given either, `--only` and `--line` stand in for both `paths:` and `lines:` from `.mutare.exs`, so `--line` alone tests those lines and not the configured `paths:` besides. With neither flag, `paths:` and `lines:` stand, and `paths:` defaults to `["lib"]` only when `lines:` names no line. A run must select something: `paths: []` is refused unless `lines:` names a line. Of the filters, `--exclude` replaces `exclude:` (the file's excludes no longer apply), `--mutators` replaces `mutators:`, and `--max-mutants` replaces `max_mutants:`, so each can widen a run as well as narrow it; `--since` has no counterpart in the file, which may not set the `within_lines:` it computes. `--dry-run` lists what a combination selects without running anything. The human report's score line names the scoping flags given — `--since`, `--only`, `--exclude`, `--line`, and `--max-mutants` — and, as the flags they stand for, a `max_mutants:` that `.mutare.exs` set and a `lines:` it set (with the `paths:` beside it, as `--only`), since its score covers those mutants alone: `— scoped by --since master --only lib/billing`.
+  The selection flags replace the configured selection together: given either, `--only` and `--line` stand in for both `paths:` and `lines:` from `.mutare.exs`, so `--line` alone tests those lines and not the configured `paths:` besides. With neither flag, `paths:` and `lines:` stand, and `paths:` defaults to `["lib"]` only when `lines:` names no line. A run must select something: `paths: []` is refused unless `lines:` names a line. Of the filters, `--exclude` replaces `exclude:` (the file's excludes no longer apply), `--mutators` replaces `mutators:`, and `--max-mutants` replaces `max_mutants:`, so each can widen a run as well as narrow it; `--since` has no counterpart in the file, which may not set the `within_lines:` it computes. `--dry-run` lists what a combination selects without running anything. The human report's score line names the scoping flags given — `--since`, `--rerun`, `--only`, `--exclude`, `--line`, and `--max-mutants` — and, as the flags they stand for, a `max_mutants:` that `.mutare.exs` set and a `lines:` it set (with the `paths:` beside it, as `--only`), since its score covers those mutants alone: `— scoped by --since master --only lib/billing`.
 
   Paths are resolved relative to the **target project**, not the directory `mix` was invoked from: targeting another checkout is `mix mutare ./phoenix --only lib/phoenix/naming.ex` — not `--only phoenix/lib/...`. In an umbrella, the project is the whole umbrella, even when the target is `apps/billing`, and the apps chosen (see "Umbrella projects") come first: `--only` paths (and `paths:`) are read inside each chosen app, so `--only lib/billing` means `apps/<app>/lib/billing` in each. `--exclude` and `--line` take paths from the umbrella root, as does `--since`'s diff. Those are the paths the report prints, so a survivor's location can be pasted into `--line` as it stands. An `--only` or `--line` path given as an absolute path or through a `..` segment is refused: paths are read inside the project, spelled as the report prints them.
 
   A path that matches nothing aborts with `no mutation sites found`. Under `--since`, a scope that exists but whose changed lines hold no mutation site is not an error: the run reports `nothing to test`, writes empty reports, and exits 0.
+
+  ## Working through survivors
+
+      mix mutare --only lib/billing/invoice.ex --max-survivors 5
+      # Add tests, simplify a function, or ignore an equivalent mutant.
+      mix mutare --only lib/billing/invoice.ex --max-survivors 5 --rerun
+
+  Repeat the second command to work through the module. `--rerun` filters the
+  **current** selection. Give it the paths or lines you want each time. It skips
+  individual mutants killed earlier and applies the current ignore directives,
+  even a range starting outside the function. It revisits survivors, uncovered
+  and untested mutants, and any that failed to compile or run. It also retries
+  kills left in doubt by an unfinished timeout confirmation, a partition
+  check, or a test selection that failed without a mutant during a stage check.
+  Use `--dry-run --rerun` to preview the selection. An empty selection reports `nothing to rerun`.
+
+  The comparison uses the source before macro expansion. Moving an unchanged
+  function within its module and file, reformatting it or adding comments can
+  preserve progress. Editing a clause reopens its whole group of consecutive
+  clauses. For a module-level block such as `mydef ... do ... end` or a `for`
+  that defines functions, the whole statement counts as one unit. If the same
+  unit occurs twice, both are tested again.
+
+  Each completed run in a kept sandbox records progress, including a run stopped
+  by `--max-survivors` or `--time-budget`. An early stop preserves earlier kills
+  for mutants it didn't reach, except those the scan found ignored or the compiler
+  rejected. Removing an ignore after such a run reopens the mutant.
+  Even when `--since` selects no mutants, Mutare applies ignores in files it
+  scanned. Keep the same sandbox. `--mutators` and a mutator's own options can
+  change between runs: progress follows each mutation, whichever family
+  produced it. Changing `call_routes:`, `argument_marks:`, `skip_lifting:`,
+  `expand_uses:` or `extensions:` starts a new history even if no mutant was
+  killed or survived.
+  `--no-keep-sandbox` disables recording and cannot be combined with `--rerun`.
+  A dry run, `--check` or an interrupted run leaves progress alone. Mutare
+  commits progress after writing the final reports and before checking CI
+  gates. A SIGTERM during those writes interrupts the run. Once Mutare starts
+  committing progress, a SIGTERM waits for the finish event and exits with
+  status 143 without changing the recorded outcome.
+
+  A preview reads progress only from a directory Mutare owns. A rerun checks
+  the progress again after locking the sandbox. If another run changed it
+  during the scan, Mutare stops before replacing reports. Repeat the command
+  to select from the latest progress.
+
+  **An earlier kill can go stale.** A test, a callee, a module attribute or a
+  macro may have changed while the mutation stayed the same. So may a clause of
+  the same function that stands outside its group: after another definition,
+  inside parentheses or generated by a macro. Mutare selects tests afresh and counts only
+  this run's results in reports and scores. A rerun that skipped earlier kills
+  applies no CI gate, since its score leaves those kills out, and says so when a
+  gate is configured. Finish without `--rerun` or caps to check the whole scope
+  again and apply the gates.
 
   ## Continuous integration
 
@@ -487,6 +541,7 @@ defmodule Mix.Tasks.Mutare do
   alias Mutare.CLI.{Diagnostics, EventLog, Info, Outcome, PartialReport}
   alias Mutare.Options.Registry
   alias Mutare.Report.Live
+  alias Mutare.Rerun
   alias Mutare.Run.Context
 
   # The strict `OptionParser` switch list, composed from three sources so each flag's parse shape
@@ -500,6 +555,7 @@ defmodule Mix.Tasks.Mutare do
               [
                 app: [:string, :keep],
                 workspace: :boolean,
+                rerun: :boolean,
                 # inspect-and-exit flags (print information, run nothing)
                 version: :boolean,
                 list_mutators: :boolean,
@@ -567,7 +623,13 @@ defmodule Mix.Tasks.Mutare do
   #     is not.
   #   * `Mutare.Schema.AliasedPathError` — a `--line` file the scan also reads under another
   #     spelling (letter case, on a case-insensitive filesystem); the message names both.
-  @clean_aborts [Mutare.Ignore.SpecError, Mutare.InvariantError, Mutare.Schema.AliasedPathError]
+  #   * `Mutare.Rerun.StaleError` — another run changed the progress used for selection.
+  @clean_aborts [
+    Mutare.Ignore.SpecError,
+    Mutare.InvariantError,
+    Mutare.Schema.AliasedPathError,
+    Rerun.StaleError
+  ]
   @event_log_aborts [Mix.Error | @clean_aborts]
 
   # Everything past the no-config flags resolves the project + options first; the
@@ -580,26 +642,44 @@ defmodule Mix.Tasks.Mutare do
 
     # `project` is run *context*, not configuration — it rides on the `Run.Context` alongside the
     # validated options (and, later, the live-progress hooks), not inside the `Options` struct.
-    context = Context.new(options, project: project)
     root = project.copy_root
+    context = Context.new(options, project: project)
 
     try do
       cond do
         flags[:show_config] -> Info.print_effective_config(project, options)
         flags[:list_macros] -> Info.print_macro_registry(options)
         flags[:list_ignores] -> Info.print_ignores(project, scan(context, root))
-        flags[:dry_run] -> Info.print_dry_run(project, scan(context, root))
-        flags[:check] -> run_check(project, context, root, flags[:since])
-        true -> run_mutation_testing(project, context, root, flags)
+        true -> run_selection(project, context, root, flags)
       end
     rescue
       error in @clean_aborts -> Mix.raise(Exception.message(error))
     end
   end
 
+  defp run_selection(project, context, root, flags) do
+    if flags[:rerun] && !context.options.keep_sandbox,
+      do: Mix.raise("--rerun needs a kept sandbox")
+
+    mode = if flags[:rerun], do: :rerun, else: :none
+
+    cond do
+      flags[:dry_run] ->
+        Info.print_dry_run(project, scan(context, root, mode))
+
+      flags[:check] ->
+        run_check(project, prepare_scan(context, root, mode), root, scope_reason(flags))
+
+      true ->
+        run_mutation_testing(project, context, root, flags)
+    end
+  end
+
+  defp scope_reason(flags), do: if(flags[:rerun], do: :rerun, else: flags[:since])
+
   defp run_mutation_testing(%Project{} = project, %Context{} = context, root, flags) do
     options = context.options
-    since = flags[:since]
+    since = scope_reason(flags)
     scope = Outcome.scope(flags, options)
 
     # Defer the per-mutant diff render (the build's dominant cost) when the active reporters need
@@ -624,7 +704,7 @@ defmodule Mix.Tasks.Mutare do
 
     sigterm = trap_sigterm(fn -> PartialReport.interrupt(partial) end)
 
-    runner = fn schema, root, run_context, live ->
+    runner = fn schema, root, run_context, live, on_success ->
       # `scanned` before `begin/3`: a SIGTERM's `finish` counts the mutants once the scan has.
       if events, do: EventLog.scanned(events, schema)
 
@@ -635,34 +715,59 @@ defmodule Mix.Tasks.Mutare do
           &interrupted(&1, schema, live, options, scope, events)
         )
 
-      result = Runner.run_with_schema(schema, root, observe(run_context, partial, events, schema))
-      # The final reports go to the checkpoints' paths: no checkpoint may land after them. A
-      # SIGTERM while they are written leaves them be, but still ends the event log.
-      :ok =
-        PartialReport.close(partial, fn _results ->
-          if events, do: EventLog.interrupted(events)
-        end)
+      Runner.run_with_schema(
+        schema,
+        root,
+        observe(run_context, partial, events, schema),
+        on_success
+      )
+    end
 
-      result
+    # Stop checkpoints before the final reports overwrite them. A signal
+    # during those writes can still end the run without committing progress.
+    close = fn ->
+      PartialReport.close(partial, fn _results ->
+        if events, do: EventLog.interrupted(events)
+      end)
     end
 
     try do
+      mode = if flags[:rerun], do: :rerun, else: :record
+      context = prepare_scan(context, root, mode)
+      progress = context.progress
+
       run_compiled(project, context, root, since, runner, %{
         ok: fn run ->
+          close.()
           Outcome.warn_poison_recovery(run)
+          if flags[:rerun], do: IO.puts(:stderr, Rerun.summary(progress, run))
 
           Outcome.report(run, options, scope, fn ->
-            if events, do: EventLog.finished(events, run, options)
+            PartialReport.complete(partial, fn ->
+              Rerun.record(progress, run)
+              if events, do: EventLog.finished(events, run, options)
+            end)
           end)
         end,
         unchanged: fn schema ->
           if events, do: EventLog.scanned(events, schema)
+          close.()
 
-          Outcome.report_unchanged(schema, since, options, scope, fn ->
-            if events, do: EventLog.unchanged(events)
+          publish_empty(context, root, schema, fn record ->
+            if flags[:rerun], do: IO.puts(:stderr, Rerun.summary(progress, schema))
+
+            Outcome.report_unchanged(schema, since, options, scope, fn ->
+              PartialReport.complete(partial, fn ->
+                record.()
+                if events, do: EventLog.unchanged(events)
+              end)
+            end)
           end)
         end,
-        error: fn reason, message -> if events, do: EventLog.failed(events, reason, message) end
+        error: fn reason, message ->
+          close.()
+          if events, do: EventLog.failed(events, reason, message)
+        end
       })
     rescue
       # An abort the task renders as a clean failure (`@clean_aborts`, or a `Mix.Error` such as
@@ -730,21 +835,37 @@ defmodule Mix.Tasks.Mutare do
   defp run_check(%Project{} = project, %Context{} = context, root, since) do
     context = %{context | defer_site_code: true}
 
-    runner = fn schema, root, run_context, _live ->
-      Runner.check_with_schema(schema, root, run_context)
+    runner = fn schema, root, run_context, _live, on_success ->
+      with {:ok, check} <- Runner.check_with_schema(schema, root, run_context) do
+        {:ok, on_success.(check)}
+      end
     end
 
     run_compiled(project, context, root, since, runner, %{
       ok: &Info.print_check(&1, project),
-      unchanged: fn _schema -> Mix.shell().info(Outcome.unchanged_note(since)) end,
+      unchanged: fn schema ->
+        publish_empty(context, root, schema, fn _record ->
+          Mix.shell().info(Outcome.unchanged_note(since))
+        end)
+      end,
       error: fn _reason, _message -> :ok end
     })
   end
 
+  # Empty --check --rerun also relies on the progress read before the scan.
+  # It verifies the selection but never calls the save callback.
+  defp publish_empty(context, root, schema, publish) do
+    case Rerun.with_empty_record(context.progress, root, context.options, schema, publish) do
+      :ok -> :ok
+      {:error, message} -> Mix.raise(message)
+    end
+  end
+
   # The shape both compile-backed runs share: scan with live progress, hand the schema to
   # `runner`, tear the live status block down before anything else prints (so the final
-  # report / error lands on a clean terminal — the block lives on stderr), then `on.ok` the
-  # result, or tell `on.error` the error's reason and message and raise with the message. The
+  # report / error lands on a clean terminal — the block lives on stderr). Let the runner
+  # call `on_success` while it holds the sandbox lock. On failure tell `on.error` the
+  # error's reason and message and raise with the message. The
   # `after` is the backstop for an unexpected raise inside the runner; `Live.finish/1` is
   # idempotent. A scan-time abort (a variant-label `Mutare.Ignore.SpecError`, or a
   # `--strict-ignores` failure) is already torn down inside `start_live_scan/3` before it
@@ -754,7 +875,8 @@ defmodule Mix.Tasks.Mutare do
   # a branch that touched only tests, docs or comments changes no code to mutate — so it
   # goes to `on.unchanged` instead of the runner, whose zero-sites abort is for a scope the
   # user named and got wrong. A configured path that exists nowhere is that mistake even
-  # under `--since`, so it still reaches the abort.
+  # under `--since`, so it still reaches the abort. `--rerun` treats an exhausted
+  # selection the same way as an empty diff.
   defp run_compiled(project, context, root, since, runner, on) do
     {live, schema, run_context} = start_live_scan(project, context, root)
 
@@ -763,14 +885,18 @@ defmodule Mix.Tasks.Mutare do
         finish_live(live)
         on.unchanged.(schema)
       else
-        result = runner.(schema, root, run_context, live)
-        finish_live(live)
+        on_success = fn value ->
+          finish_live(live)
+          on.ok.(value)
+        end
 
-        case result do
+        case runner.(schema, root, run_context, live, on_success) do
           {:ok, value} ->
-            on.ok.(value)
+            value
 
           {:error, reason, detail} ->
+            finish_live(live)
+
             message =
               Outcome.format_error(
                 reason,
@@ -805,11 +931,6 @@ defmodule Mix.Tasks.Mutare do
   # own the `try/after` around the runner call and the `Live.finish` teardown.
   defp start_live_scan(%Project{} = project, %Context{} = context, root) do
     options = context.options
-
-    # Surface first-party `use MyAppWeb, :controller` bundles: `Mutare.Transform.Uses` expands
-    # `use` in-process, which needs the host app's modules loadable. Deps are already on the
-    # code path; the host app is compiled here, best-effort, before the scan transforms it.
-    ensure_host_compiled(options, root)
 
     # `--quiet` (`:quiet`) suppresses the live progress reporter entirely: no `Live`
     # process, none of its four hooks wired, so nothing is written to stderr as the
@@ -872,12 +993,18 @@ defmodule Mix.Tasks.Mutare do
     {live, schema, wire_live_hooks(context, live)}
   end
 
-  # The shared scan for the scan-backed info commands (`--dry-run`, `--list-ignores`):
-  # discover + transform every in-scope source, compiling and running nothing. Takes the
-  # `Run.Context` so the umbrella scope (`context.project`) reaches `Schema.build/2`.
-  defp scan(%Context{} = context, root) do
+  # Compile before fingerprinting. A project-local mutator can arrive as
+  # a resolved spec without its module having been loaded. Both the scan
+  # and its progress must see the code this compilation puts on the path.
+  defp prepare_scan(context, root, mode) do
     ensure_host_compiled(context.options, root)
-    Schema.build(root, context)
+    progress = if mode != :none, do: Rerun.open(root, context.options, mode == :rerun)
+    %{context | progress: progress}
+  end
+
+  # The info commands scan without preparing a sandbox.
+  defp scan(context, root, mode \\ :none) do
+    Schema.build(root, prepare_scan(context, root, mode))
   end
 
   # Whether the run may defer per-mutant diff rendering — the build's dominant cost (rendering a

@@ -90,14 +90,32 @@ shows whether those tests would notice if the new code were wrong.
     mix mutare --only lib/billing/invoice.ex --max-survivors 5
 
 `--max-survivors N` stops once N mutants have survived, in source order, which gives
-you a batch to fix without paying for a full run. After fixing, recheck those lines:
+you a batch to fix without paying for a full run. After adding tests, editing the
+module or adding ignores, repeat the same scope with `--rerun`:
+
+    mix mutare --only lib/billing/invoice.ex --max-survivors 5 --rerun
+
+The kept sandbox remembers earlier kills in unchanged functions. A rerun skips
+those and current ignores, so it revisits survivors and reaches untested mutants.
+It retries kills left in doubt by stage checks, partition checks or unfinished
+timeout confirmations.
+An interrupted run leaves progress alone. A completed run counts even if a CI
+gate fails. `--mutators` can change between runs. Changing routes, marks or
+extensions in `.mutare.exs` starts a new history.
+
+Add `--dry-run` to preview the selection. If Mutare says progress changed
+during the scan, repeat the command after the other run finishes. A rerun's
+score covers only that selection, so one that skipped earlier kills applies no
+CI gate. Finish without `--rerun` or the cap to check the whole module against
+today's tests.
+
+To check just a few locations instead:
 
     mix mutare --line lib/billing/invoice.ex:42 --line lib/billing/invoice.ex:57
 
 `--line FILE:LINE` selects a whole line. The exact `file:line:column` the report prints
 selects only the mutants at that position, though nested expressions that start at the
-same character share it. The flag can be repeated, and it recompiles only the named files. Finish with an unrestricted run over
-the module to see where it stands.
+same character share it. The flag can be repeated, and it recompiles only the named files.
 
 `--line` and `--only` add up, so you can recheck one module's survivors and start on the
 next module in a single run, with one compile and one baseline:

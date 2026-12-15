@@ -156,6 +156,19 @@ mix mutare --max-heap-mb 4096          # per-process heap cap: a mutant that
 mix mutare --report json:mutare.json   # write a machine-readable report
 ```
 
+To work through a module a few survivors at a time, keep the scope and add `--rerun`
+after writing tests, changing a function or adding an ignore directive.
+
+```
+mix mutare --only lib/billing/invoice.ex --max-survivors 5
+mix mutare --only lib/billing/invoice.ex --max-survivors 5 --rerun
+```
+
+The kept sandbox remembers individual kills in unchanged functions. Repeat the
+second command to revisit survivors and reach new mutants. An earlier kill can go
+stale when a test or a dependency changes. Finish with `mix mutare --only lib/billing/invoice.ex`
+to measure the whole module again.
+
 Most projects can start without configuration. Add `.mutare.exs` when you want to scope the run, tune CI gates, configure routing for a project macro, or add an application-specific mutator:
 
 ```elixir

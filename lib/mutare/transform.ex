@@ -188,6 +188,8 @@ defmodule Mutare.Transform do
   alias Mutare.Coverage.Recorder
   alias Mutare.Site
 
+  alias Mutare.Rerun.Fragments
+
   alias Mutare.Transform.{
     Aliases,
     Analyze,
@@ -390,15 +392,20 @@ defmodule Mutare.Transform do
   # pass that parsed and annotated it, so no diagnostic re-parses a source.
   @spec count_report(String.t(), keyword()) :: CountReport.t()
   def count_report(source, opts \\ []) when is_binary(source) do
-    # The `:count` sink runs the same analyze → plan → emit pipeline but builds and retains no
-    # `Mutare.Site` per claim — only advancing the id and tallying — so the per-mutant `Sourceror`
-    # render in `Mutare.Site` is skipped. The tally is the mutant count (drift-proof: same claim
-    # path as a render; see `Mutare.Transform.ClaimState`).
+    # The `:count` sink runs the same analyze → plan → emit pipeline without retaining
+    # sites or rendering diffs. Its tally follows the same claims as a render.
     {_transformed, ctx} = plan_and_emit(source, Keyword.put(opts, :sink, :count))
+
+    ids = if ctx.claim.selection, do: Enum.reverse(ctx.claim.selected_ids)
+    first = ctx.claim.next_id - ctx.claim.count
+
+    {ids, progress} =
+      Fragments.select(ctx.claim.fragments, ids, first..(ctx.claim.next_id - 1)//1)
 
     %CountReport{
       mutants: ClaimState.total(ctx.claim),
-      selected_ids: if(ctx.claim.selection, do: Enum.reverse(ctx.claim.selected_ids), else: nil),
+      selected_ids: ids,
+      progress: progress,
       matches: ctx.matches,
       directives: ctx.config.ignore_directives,
       degraded_uses: ctx.degraded_uses
@@ -457,8 +464,7 @@ defmodule Mutare.Transform do
   # carries `next_id` and the accumulated, still-reversed sites). `transform_string/2` renders it;
   # `count_string/2` reads only the claim tally. Rendering is the dominant per-file cost (see
   # NOTES "Scan is transform-bound"), so splitting it out is what makes the count phase cheap;
-  # the `:count` sink (carried on `ctx.claim`) makes it cheaper still by skipping per-mutant
-  # `Mutare.Site` construction.
+  # the `:count` sink (carried on `ctx.claim`) also skips rendering per-mutant site diffs.
   defp plan_and_emit(source, opts) do
     parsed = Sourceror.parse_string!(source)
     inputs = Inputs.new(opts)
@@ -535,7 +541,7 @@ defmodule Mutare.Transform do
   # The per-source transform context: the config, a primed top-level (empty-behaviours) mutator
   # scope (`put_module_behaviours/3` refreshes the cache at each `defmodule` boundary), and the claim
   # accumulator. The `:render` sink (default) builds + retains a `Mutare.Site` per claim; `:count`
-  # only tallies (the schema's render-free count pass). `next_id` seeds the id span;
+  # tallies and collects selection facts without rendering. `next_id` seeds the id span;
   # `group`/`sites`/`count` start at their struct defaults.
   defp build_ctx(config, %Inputs{} = inputs) do
     %Ctx{
@@ -544,6 +550,7 @@ defmodule Mutare.Transform do
       claim: %ClaimState{
         sink: inputs.sink,
         selection: inputs.selection,
+        fragments: Fragments.new(inputs.progress),
         next_id: config.id_origin
       }
     }
@@ -781,10 +788,10 @@ defmodule Mutare.Transform do
   defp emit_module_plan(%ModulePlan{items: items}, ctx) do
     Enum.flat_map_reduce(items, ctx, fn
       {:lift, plan}, ctx ->
-        emit_function_plan(plan, ctx)
+        emit_function_plan(plan, fragment(ctx, plan.clauses))
 
       {:in_place, clauses}, ctx ->
-        emit_clauses(clauses, ctx, :in_place)
+        emit_clauses(clauses, fragment(ctx, clauses), :in_place)
 
       {:statement, statement}, ctx ->
         {node, ctx} = transform_statement(statement, ctx)
@@ -992,7 +999,7 @@ defmodule Mutare.Transform do
        when form in [:defmodule, :defimpl] do
     if Calls.kernel_module?(node),
       do: transform_node(node, ctx),
-      else: transform_other_statement(node, ctx)
+      else: transform_other_statement(node, fragment(ctx, node))
   end
 
   defp transform_statement({:__block__, meta, statements}, ctx) do
@@ -1002,7 +1009,15 @@ defmodule Mutare.Transform do
     {{:__block__, meta, statements}, ctx}
   end
 
-  defp transform_statement(node, ctx), do: transform_other_statement(node, ctx)
+  defp transform_statement(node, ctx), do: transform_other_statement(node, fragment(ctx, node))
+
+  defp fragment(%{claim: %{fragments: nil}} = ctx, _source), do: ctx
+
+  defp fragment(ctx, source) do
+    Ctx.update_claim(ctx, fn claim ->
+      %{claim | fragments: Fragments.start(claim.fragments, ctx.scope.module, source)}
+    end)
+  end
 
   defp transform_other_statement(node, ctx) do
     # Scaffold is the default. Only an *unknown* macro call carrying a `do` block
@@ -1158,6 +1173,8 @@ defmodule Mutare.Transform do
   # Apply the in-place selector transform to one subtree: annotate mutating body
   # nodes with their candidates, then emit selectors as ids are assigned.
   defp in_place(node, ctx) do
+    ctx = fragment(ctx, node)
+
     node
     |> Analyze.annotate(ctx.scope.analysis_env)
     |> emit(ctx)

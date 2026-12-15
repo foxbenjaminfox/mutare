@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `mix mutare --rerun` continues work in the kept sandbox. It skips individual mutants
+  killed earlier in unchanged functions or module statements, applies today's ignore
+  directives and tests the rest, including mutants a previous run never reached.
+  The score covers only the new run, so a rerun that skipped earlier kills applies no
+  CI gate.
 - `Mutare.Run` has `:uncertain_kills`: the report ids of kills that a stage check, a
   partition check or an unconfirmed timeout left in doubt. The results are unchanged.
 - `test_paths:` in `.mutare.exs` names a single app's test directories, matching
@@ -128,6 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows the rest of the line.
 - `--only` with a glob (`--only 'lib/*.ex'`) no longer aborts when `--since` leaves
   nothing to test. The pattern was looked up as a file name, so it read as missing.
+- A `--sandbox` path that names a symlink is refused when it ends in `/` or `/.` too.
+  The trailing component made the lookup follow the link.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the

@@ -1,7 +1,8 @@
 defmodule Mutare.CLI.Outcome do
   @moduledoc false
   # The run-outcome presentation of `mix mutare`, extracted from `Mix.Tasks.Mutare`: `report/4`
-  # emits every configured reporter and applies the post-report CI gates (or notes an early stop);
+  # emits every configured reporter and applies the post-report CI gates (or notes why an early
+  # stop or a rerun is not gated);
   # `checkpoint/3` and `report_interrupted/5` write the partial reports of a run still in
   # progress (`Mutare.CLI.PartialReport`);
   # `warn_poison_recovery/1` prints the durable `:call_routes` fix after a poison-recovered run; and
@@ -10,7 +11,7 @@ defmodule Mutare.CLI.Outcome do
   # it; `scope/2` names the flags a scoped run's score is over. All output is the task's
   # (stdout report, stderr notes) — this only builds it.
 
-  alias Mutare.{CLI, Options, Run, Schema, Score}
+  alias Mutare.{CLI, Options, Rerun, Run, Schema, Score}
   alias Mutare.Poison.Hint
   alias Mutare.Sandbox.Command.Output
   alias Mutare.Sandbox.DependencyDiagnostic
@@ -47,6 +48,7 @@ defmodule Mutare.CLI.Outcome do
 
     [
       Enum.map(List.wrap(flags[:since]), &"--since #{&1}"),
+      if(flags[:rerun], do: ["--rerun"], else: []),
       repeated(selection, :only),
       repeated(flags, :exclude),
       repeated(selection, :line),
@@ -106,7 +108,7 @@ defmodule Mutare.CLI.Outcome do
     finish_run(run, options)
   end
 
-  # A `--since` run whose changed lines hold no mutation site. The reporters still
+  # An empty `--since` or `--rerun` selection. The reporters still
   # write — empty — so a CI step that uploads a report file finds one, and the gates
   # still apply: over no results they pass (`Mutare.Score` scores an empty denominator
   # at 100), as they would for a run whose every mutant went uncovered.
@@ -122,6 +124,8 @@ defmodule Mutare.CLI.Outcome do
     written.()
     gate([], options)
   end
+
+  def unchanged_note(:rerun), do: "nothing to rerun"
 
   def unchanged_note(since),
     do: "no mutation sites on lines changed since #{since}; nothing to test"
@@ -211,12 +215,29 @@ defmodule Mutare.CLI.Outcome do
   # (`--max-survivors`), the result set is only a partial prefix of the mutants,
   # so a gate would be misleading — instead note what happened (on stderr, so a
   # machine report on stdout stays clean, like `warn_ineffective_ignores/1`) and
-  # skip it.
-  defp finish_run(%Run{stopped_early: false} = run, %Options{} = options),
-    do: gate(run.results, options, run.broken_partitions)
-
+  # skip it. A rerun that left out earlier kills is partial the other way: its
+  # score counts the survivors and none of those kills, so the gates are held
+  # back from it too. One that left none out tested the whole selection, and is gated.
   defp finish_run(%Run{stopped_early: true} = run, %Options{} = options) do
     IO.puts(:stderr, early_stop_note(run, options))
+  end
+
+  defp finish_run(%Run{stopped_early: false} = run, %Options{} = options) do
+    case Rerun.carried(run.schema) do
+      0 ->
+        gate(run.results, options, run.broken_partitions)
+
+      carried ->
+        if ci_gates_configured?(options), do: IO.puts(:stderr, rerun_gate_note(carried))
+        :ok
+    end
+  end
+
+  # The reports and the `--rerun` summary already say the score is a rerun's. This says
+  # what a configured gate did, and how to have it applied.
+  defp rerun_gate_note(carried) do
+    "The mutation score above leaves out #{carried} mutant#{CLI.plural(carried)} killed in " <>
+      "earlier runs, so CI gates were not applied. Run without --rerun to apply them."
   end
 
   # The partial-run note for an early stop: why it stopped, how much of the candidate

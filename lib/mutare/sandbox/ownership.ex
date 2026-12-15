@@ -58,7 +58,7 @@ defmodule Mutare.Sandbox.Ownership do
   # seen as a symlink, never followed to a directory we would then wipe. Keeping the refuse/raise
   # branches here is the point: the "never touch a non-directory" safety rule lives in one place.
   defp ensure_ownable_directory!(sandbox, on_existing_dir) do
-    case File.lstat(sandbox) do
+    case root_stat(sandbox) do
       {:error, :enoent} ->
         File.mkdir_p!(sandbox)
 
@@ -75,7 +75,7 @@ defmodule Mutare.Sandbox.Ownership do
 
   # What to do with an existing *directory* at the sandbox path, by ownership and mode.
   defp handle_existing_dir!(sandbox, keep?, pinned?) do
-    owned = owned?(sandbox)
+    owned = marked?(sandbox)
 
     cond do
       # Keep mode reuses an owned dir *in place* — `sync` re-materialises it,
@@ -104,9 +104,27 @@ defmodule Mutare.Sandbox.Ownership do
     end
   end
 
-  # Ours iff the marker is a regular file whose contents start with our
-  # signature — verified, so a coincidental dotfile can't grant ownership.
-  defp owned?(sandbox) do
+  @doc "Check an existing sandbox without creating, adopting or locking it."
+  @spec owned?(Path.t()) :: boolean()
+  def owned?(sandbox) do
+    match?({:ok, %File.Stat{type: :directory}}, root_stat(sandbox)) and marked?(sandbox)
+  end
+
+  # A trailing slash or /. asks the OS to follow even a final symlink
+  # before lstat sees it. Strip those components, preserving .. because
+  # its meaning depends on which parent directories are symlinks.
+  defp root_stat(sandbox) do
+    sandbox
+    |> Path.absname()
+    |> Path.split()
+    |> Enum.reject(&(&1 == "."))
+    |> Path.join()
+    |> File.lstat()
+  end
+
+  # Call only after lstat has established that the root is a directory.
+  # The marker itself must be a regular file bearing our signature.
+  defp marked?(sandbox) do
     path = marker_path(sandbox)
 
     match?({:ok, %File.Stat{type: :regular}}, File.lstat(path)) and
@@ -157,7 +175,7 @@ defmodule Mutare.Sandbox.Ownership do
   # without dropping a lock file into arbitrary user data.
   def ensure_lockable!(sandbox) do
     ensure_ownable_directory!(sandbox, fn ->
-      unless owned?(sandbox) or effectively_empty?(sandbox) do
+      unless marked?(sandbox) or effectively_empty?(sandbox) do
         refuse!(sandbox, "is a non-empty directory without Mutare's ownership marker")
       end
     end)

@@ -45,7 +45,7 @@ defmodule Mutare.Schema do
     1. **Count** (`count_files/5`) — `Mutare.Transform.count_report/2` per file,
        in parallel. It runs the same analyze → plan → emit pipeline but skips the
        dominant final render, returning each file's mutant count and, for a line
-       selection, the matching local ids (without rendering site diffs) — plus the
+       selection or `--rerun`, the matching local ids (without rendering site diffs) — plus the
        *facts* the end-of-build diagnostics read (matched configuration entries, the
        comment-directive container, degraded `use`s), collected here because this
        is the pass that parses every file, including those with no sites. Later
@@ -380,15 +380,13 @@ defmodule Mutare.Schema do
          skip_ids \\ MapSet.new(),
          skip_regions \\ MapSet.new()
        ) do
-    options = context.options
-
     # Phase 1 — count (parallel, heap-isolated per worker): read each file and count its
     # mutants without rendering, firing `:on_scan` per file with the running mutant tally
     # as results stream back in input order (the live-progress contract
     # `Mutare.Report.Live` reads — mutants are discovered here, where they're counted; the
     # render-bound phase 2 shows the spinner). A tool bug raised here (e.g. a custom
     # mutator) is re-raised faithfully.
-    counted = count_files(files, root, options, selection, Context.hook(context, :on_scan))
+    counted = count_files(files, root, context, selection, Context.hook(context, :on_scan))
 
     render_snapshot(Snapshot.new(counted, context, selection), skip_ids, skip_regions)
   end
@@ -413,6 +411,7 @@ defmodule Mutare.Schema do
     |> detect_ineffective_config(counted, options)
     |> record_degraded_uses(counted)
     |> restrict_selection(selection)
+    |> exclude_previous()
     |> limit(options.max_mutants)
     |> verify_selection!(jobs)
   end
@@ -541,16 +540,18 @@ defmodule Mutare.Schema do
   # holds every file selected whole and the options every line `--since` changed, so each
   # worker gets its own file's part of the selection (`Selection.by_file/2`), and the transform
   # options are resolved once, here.
-  defp count_files(files, root, options, selection, on_scan) do
+  defp count_files(files, root, context, selection, on_scan) do
     total = length(files)
     rels = Enum.map(files, &relative(&1, root))
-    transform_opts = transform_opts(options)
+    transform_opts = transform_opts(context.options)
+    progress = Enum.map(rels, &Mutare.Rerun.for_file(context.progress, &1))
 
     {counted, _progress} =
-      [files, rels, Selection.by_file(selection, rels)]
+      [files, rels, Selection.by_file(selection, rels), progress]
       |> Enum.zip()
-      |> async_stream(fn {file, rel, file_selection} ->
-        count_one(file, rel, count_opts(transform_opts, rel, file_selection))
+      |> async_stream(fn {file, rel, file_selection, history} ->
+        opts = count_opts(transform_opts, rel, file_selection, history)
+        count_one(file, rel, opts)
       end)
       |> Enum.map_reduce({0, 0}, fn result, {done, found} ->
         counted = reraise_if_raised(result)
@@ -597,9 +598,9 @@ defmodule Mutare.Schema do
   # two passes count identically; `:start_id`/`:skip_ids` are omitted because the count is
   # independent of both (a skipped id still advances the counter). `selection` is the file's
   # part of the run's (`Mutare.Selection.by_file/2`), `nil` when every mutant there is selected.
-  defp count_opts(transform_opts, rel, selection) do
+  defp count_opts(transform_opts, rel, selection, history) do
     # mutare:ignore[operand_swap] equivalent — disjoint keyword keys read by key, so order is irrelevant
-    transform_opts ++ [file: rel, selection: selection]
+    transform_opts ++ [file: rel, selection: selection, progress: history]
   end
 
   # The mutant count a file contributes to the running `:on_scan` tally (0 for a skipped
@@ -639,8 +640,9 @@ defmodule Mutare.Schema do
   end
 
   # Counts reserve the full file range. Selection consumes the cap in exactly the
-  # same order as restrict_selection/2 then limit/2, including ignored and poisoned
-  # sites; recovery must not replace a selected poisoned site with an unselected one.
+  # same order as restrict_selection/2, exclude_previous/1 then limit/2.
+  # Ignored sites count unless --rerun excludes them. Poisoned sites count because
+  # recovery must not replace a selected poisoned site with an unselected one.
   defp select_ids(nil, _count, _start_id, nil), do: {nil, nil}
 
   defp select_ids(local_ids, count, start_id, remaining) do
@@ -815,9 +817,19 @@ defmodule Mutare.Schema do
         schema ->
           {%{file | rendered: nil}, %{schema | sources: Map.put(schema.sources, rel, source)}}
 
-        %Source{rel: rel, source: source, outcome: {:ok, _report}} = file, schema ->
+        %Source{rel: rel, source: source, outcome: {:ok, report}} = file, schema ->
           {%Rendered{} = output, sites} = Map.fetch!(rendered, rel)
-          file = %{file | rendered: output}
+
+          # Only here are *all* sites still together with their ignore and
+          # recovery decisions. A later selection or stop can hide either.
+          inactive =
+            if report.progress do
+              for site <- sites, site.ignored or site.poisoned, do: Mutare.RuntimeId.local(site)
+            else
+              []
+            end
+
+          file = %{file | rendered: %{output | inactive_ids: inactive}}
 
           schema = %{
             schema
@@ -1106,6 +1118,29 @@ defmodule Mutare.Schema do
       schema
       | sites: Enum.filter(sites, &Selection.selects?(selection, &1.file, &1.line, &1.column))
     }
+
+  # Keep the same slice through recovery. Count facts use local ids, so a
+  # change to the preceding file's count cannot move the omission.
+  defp exclude_previous(%__MODULE__{snapshot: %{files: files}, sites: sites} = schema) do
+    excluded =
+      for %Source{rel: file, outcome: {:ok, %{progress: %{omitted: ids}}}} <- files,
+          MapSet.size(ids) > 0,
+          into: %{},
+          do: {file, ids}
+
+    if map_size(excluded) == 0 do
+      schema
+    else
+      %{
+        schema
+        | sites:
+            Enum.reject(sites, fn site ->
+              ids = excluded[site.file]
+              ids && MapSet.member?(ids, Mutare.RuntimeId.local(site))
+            end)
+      }
+    end
+  end
 
   # The root-relative paths each `:exclude` glob matches.
   defp excluded_paths(root, exclude), do: Enum.flat_map(exclude, &glob(root, [&1]))

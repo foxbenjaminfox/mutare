@@ -37,6 +37,21 @@ defmodule Mutare.Runner.HydrateTest do
     path
   end
 
+  test "the worker handle is independent of the count and progress records", %{root: root} do
+    context = Run.Context.new(mutators: @probe, defer_site_code: true)
+    progress = Mutare.Rerun.open(root, context.options, false)
+    schema = Schema.build(root, %{context | progress: progress})
+    assert [%{outcome: {:ok, %{progress: %{keys: %{1 => _}}}}}] = schema.snapshot.files
+
+    cache = Hydrate.maybe_new(schema, context)
+    assert is_pid(cache)
+    [site] = schema.sites
+    result = %Result{site: site, status: :survived}
+    hydrated = Hydrate.result(cache, result)
+    assert hydrated.site.mutated_code =~ "x - 1"
+    assert Hydrate.result(cache, result) == hydrated
+  end
+
   test "hydrates a displayed result's deferred diff to the eager render",
        %{root: root, schema: schema, hydrate: hydrate} do
     assert [%{original_code: nil, mutated_code: nil} = site] = schema.sites

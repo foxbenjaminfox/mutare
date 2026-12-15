@@ -14,13 +14,18 @@ defmodule Mutare.Transform.Candidate.Report do
   # an adapter's attribution once and falls back to the offered edit if it cannot place it, and
   # a written pipe stage is reported as written but classified as the complete call the mutator
   # saw. Deletions never ask a replacement classifier.
+  #
+  # An attribution is the one edit core takes on a mutator's word: nothing checks that the
+  # clause it names changes as the returned node does. `delivered` keeps that node beside
+  # such an edit, for a reader that has to tell two mutants apart and not only describe one
+  # (`Mutare.Rerun.Fragments`). Every other edit is the delivery, and leaves it `nil`.
   alias Mutare.AST
   alias Mutare.Mutator.Mutation
   alias Mutare.Mutator.Mutation.Attribution
   alias Mutare.Transform.{Diagnostics, NodeRange, WrittenPipe}
 
   @enforce_keys [:edit, :range, :position, :classification]
-  defstruct @enforce_keys ++ [note: nil, variant: nil]
+  defstruct @enforce_keys ++ [note: nil, variant: nil, delivered: nil]
 
   @type edit :: {:replace, Macro.t(), Macro.t()} | {:delete, Macro.t()}
   @type t :: %__MODULE__{
@@ -29,7 +34,8 @@ defmodule Mutare.Transform.Candidate.Report do
           position: keyword(),
           classification: {:replace, Macro.t(), Macro.t()} | :delete,
           note: String.t() | nil,
-          variant: Mutation.variant()
+          variant: Mutation.variant(),
+          delivered: Macro.t() | nil
         }
 
   @typedoc "The producer's `:note` and production-time `:variant` tag, both optional."
@@ -76,12 +82,22 @@ defmodule Mutare.Transform.Candidate.Report do
           at.position || (stage? && WrittenPipe.stage_position(original)) || checked.start
 
         classified = if stage?, do: {original, mutated}, else: {at.original, at.mutated}
-        replace(at.original, at.mutated, checked, position, classified, labels)
+
+        at.original
+        |> replace(at.mutated, checked, position, classified, labels)
+        |> standing_for(mutated, stage?)
 
       {%Attribution{operation: :delete} = at, checked} ->
-        delete(at.original, checked, at.position || checked.start, labels)
+        at.original
+        |> delete(checked, at.position || checked.start, labels)
+        |> standing_for(mutated, stage?)
     end
   end
+
+  # Core derives a written stage's attribution from the node itself, so that edit is the
+  # delivery too.
+  defp standing_for(report, _mutated, true), do: report
+  defp standing_for(report, mutated, false), do: %{report | delivered: mutated}
 
   @doc "The source nodes the edit names: the original and its replacement, or the deleted node."
   @spec nodes(t()) :: [Macro.t()]

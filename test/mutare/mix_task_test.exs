@@ -813,8 +813,9 @@ defmodule Mix.Tasks.MutareTest do
   end
 
   # A bare project with its sources committed, so `--since HEAD` sees a clean tree.
-  defp committed_project(source) do
-    root = bare_project(source)
+  defp committed_project(source), do: source |> bare_project() |> commit_project()
+
+  defp commit_project(root) do
     git!(root, ["init", "-q"])
     git!(root, ["add", "."])
 
@@ -870,6 +871,351 @@ defmodule Mix.Tasks.MutareTest do
     after
       0 -> acc |> Enum.reverse() |> Enum.join("\n")
     end
+  end
+
+  test "--rerun requires a kept sandbox" do
+    assert_raise Mix.Error, ~r/kept sandbox/, fn ->
+      Mix.Tasks.Mutare.run(["--rerun", "--no-keep-sandbox"])
+    end
+  end
+
+  @progress_source "defmodule Calc do\n  def inc(x), do: x + 1\nend\n"
+
+  test "--rerun writes an empty report when a glob matches only ignored files" do
+    root = bare_project("# mutare:ignore-file\n" <> @progress_source)
+    report = Path.join(root, "report.json")
+    args = [root, "--rerun", "--only", "lib/*.ex", "--report", "json:" <> report]
+
+    ExUnit.CaptureIO.capture_io(:stderr, fn -> Mix.Tasks.Mutare.run(args) end)
+    assert drain_shell_info() =~ "nothing to rerun"
+    assert report |> File.read!() |> JSON.decode!() |> all_report_mutants() == []
+  end
+
+  defp progress_project do
+    Project.build(:progress, %{
+      "lib/calc.ex" => @progress_source,
+      "test/calc_test.exs" => """
+      defmodule CalcTest do
+        use ExUnit.Case
+        test "increments", do: assert(Calc.inc(0) == 1)
+      end
+      """
+    })
+  end
+
+  @tag :runner
+  @tag timeout: 180_000
+  test "progress fingerprints the host extension compiled for this scan" do
+    %{project: project, sandbox: sandbox} = progress_project()
+
+    # Keep Mutare and its dependencies on ERL_LIBS when Mix compiles the
+    # fixture, without building a second copy of Mutare in the fixture.
+    File.write!(Path.join(project, "mix.exs"), """
+    defmodule Progress.MixProject do
+      use Mix.Project
+      def project, do: [app: :progress, version: "0.1.0", prune_code_paths: false]
+    end
+    """)
+
+    File.write!(Path.join(project, ".mutare.exs"), """
+    Code.prepend_path(Mix.Project.compile_path())
+    [extensions: [LocalExtension], mutators: [:arithmetic], paths: ["lib/calc.ex"]]
+    """)
+
+    write_extension = fn version ->
+      File.write!(Path.join(project, "lib/local_extension.ex"), """
+      defmodule LocalExtension do
+        def call_routes, do: []
+        def version, do: #{version}
+      end
+      """)
+    end
+
+    # Supply the task on the code path without building a second Mutare.
+    mix = fn args ->
+      {out, status} =
+        System.cmd("mix", args,
+          cd: project,
+          env: [{"ERL_LIBS", Path.join(Mix.Project.build_path(), "lib")}, {"MIX_ENV", "test"}],
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, out
+      out
+    end
+
+    run = fn flags -> mix.(["mutare", "--quiet", "--sandbox", sandbox] ++ flags) end
+
+    # An extension has to be loadable when `.mutare.exs` is read, so build the first one.
+    # After that each invocation starts with just the previous build on disk.
+    write_extension.(1)
+    mix.(["compile"])
+    assert run.([]) =~ "1 killed"
+    assert run.(["--rerun"]) =~ "nothing to rerun"
+    write_extension.(22)
+    assert run.(["--rerun"]) =~ "1 killed"
+    assert run.(["--rerun"]) =~ "nothing to rerun"
+    write_extension.(333)
+    assert run.(["--dry-run", "--rerun"]) =~ "1 mutant across 1 file"
+  end
+
+  test "a busy sandbox refuses an empty run before it publishes reports" do
+    %{base: base, project: project, sandbox: sandbox} = progress_project()
+    commit_project(project)
+    File.write!(Path.join(project, "lib/calc.ex"), "# mutare:ignore-file\n" <> @progress_source)
+
+    report = Path.join(base, "report.json")
+    events = Path.join(base, "events.jsonl")
+    File.write!(report, "previous report")
+
+    Mutare.Sandbox.Ownership.claim!(sandbox, true, true)
+    opts = Mutare.Options.new(sandbox: sandbox, mutators: [:arithmetic])
+    progress = Mutare.Rerun.open(project, opts, false)
+    history = "_build/.mutare_progress.json"
+    original = JSON.encode!(%{generation: progress.generation, files: %{}})
+    Mutare.Sandbox.Mirror.put_file_if_changed(sandbox, history, original)
+
+    args = [
+      project,
+      "--sandbox",
+      sandbox,
+      "--mutators",
+      "arithmetic",
+      "--quiet",
+      "--report",
+      "json:" <> report,
+      "--events",
+      events
+    ]
+
+    lock = Mutare.Sandbox.acquire_lock(project, opts)
+
+    try do
+      for flags <- [["--rerun"], ["--since", "HEAD"]] do
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert_raise Mix.Error, ~r/already in use/, fn ->
+            Mix.Tasks.Mutare.run(args ++ flags)
+          end
+        end)
+
+        refute drain_shell_info() =~ ~r/nothing to|mutation score|wrote json report/
+        assert File.read!(report) == "previous report"
+        assert File.read!(Path.join(sandbox, history)) == original
+
+        assert [
+                 %{"event" => "start"},
+                 %{"event" => "scanned", "mutants" => 0},
+                 %{"event" => "finish", "stopped" => "error", "message" => message}
+               ] = event_lines(events)
+
+        assert message =~ "already in use"
+      end
+    after
+      Mutare.Sandbox.release_lock(lock)
+    end
+  end
+
+  @tag :runner
+  @tag timeout: 180_000
+  test "an empty --since scan retires a kill newly covered by an ignore" do
+    %{project: project, sandbox: sandbox} = progress_project()
+    commit_project(project)
+    args = [project, "--sandbox", sandbox, "--mutators", "arithmetic", "--quiet"]
+
+    run = fn flags ->
+      ExUnit.CaptureIO.capture_io(:stderr, fn -> Mix.Tasks.Mutare.run(args ++ flags) end)
+      drain_shell_info()
+    end
+
+    assert run.(["--since", "HEAD"]) =~ "nothing to test"
+    refute File.exists?(sandbox)
+    assert run.([]) =~ "1 killed"
+    assert run.(["--rerun"]) =~ "nothing to rerun"
+
+    file = Path.join(project, "lib/calc.ex")
+    File.write!(file, "# mutare:ignore-file\n" <> @progress_source)
+    assert run.(["--since", "HEAD"]) =~ "nothing to test"
+
+    File.write!(file, @progress_source)
+    assert run.(["--dry-run", "--rerun"]) =~ "1 mutant across 1 file"
+  end
+
+  if match?({:win32, _}, :os.type()) do
+    @tag skip: "requires POSIX file size limits and SIGXFSZ"
+  end
+
+  @tag :runner
+  @tag timeout: 180_000
+  test "a failed progress write warns and still finishes the run and reports" do
+    %{base: base, project: project, sandbox: sandbox} = progress_project()
+    report = Path.join(base, "report.json")
+    events = Path.join(base, "events.jsonl")
+
+    # The scan keeps observations for other files. Make only that write
+    # exceed the child process's limit, leaving plenty of room for Mix.
+    Mutare.Sandbox.Ownership.claim!(sandbox, true, true)
+    opts = Mutare.Options.new(sandbox: sandbox, mutators: [:arithmetic])
+    progress = Mutare.Rerun.open(project, opts, false)
+    other = %{String.duplicate("x", 2_000_000) => "killed"}
+    original = JSON.encode!(%{generation: progress.generation, files: %{"lib/other.ex" => other}})
+    history = "_build/.mutare_progress.json"
+    Mutare.Sandbox.Mirror.put_file_if_changed(sandbox, history, original)
+
+    # Ignore the signal so the raw write returns :efbig to the VM.
+    run = ~S|trap '' XFSZ && ulimit -f 1024 && exec mix mutare "$@"|
+
+    target = [project, "--sandbox", sandbox, "--mutators", "arithmetic"]
+    outputs = ["--report", "json:" <> report, "--events", events]
+
+    {output, status} =
+      System.cmd("sh", ["-c", run, "sh"] ++ target ++ outputs,
+        env: [{"MIX_ENV", "test"}],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+    assert output =~ "could not save progress for --rerun"
+    assert output =~ history
+    assert File.read!(Path.join(sandbox, history)) == original
+
+    assert [%{"status" => "Killed"}] =
+             report |> File.read!() |> JSON.decode!() |> all_report_mutants()
+
+    assert List.last(event_lines(events))["event"] == "finish"
+  end
+
+  @tag :runner
+  @tag timeout: 180_000
+  test "a failed stage check disqualifies an earlier kill by the same file on rerun" do
+    # Running just calc_test.exs fails in setup_all. Only add/2 also
+    # runs in an unattributed process, so it gets the stage check.
+    %{base: base, project: project, sandbox: sandbox} =
+      Project.build(:progress_stage, %{
+        "lib/calc.ex" => """
+        defmodule Calc do
+          def sub(a, b), do: a - b
+          def add(a, b), do: a + b
+        end
+        """,
+        "test/calc_test.exs" => """
+        defmodule CalcTest do
+          use ExUnit.Case
+          setup_all do
+            {:ok, shared: Shared.value()}
+          end
+          test "covers both without detecting either mutation" do
+            _ = Calc.sub(2, 1)
+            _ = Calc.add(1, 2)
+            {pid, ref} = spawn_monitor(fn -> Calc.add(3, 4) end)
+            assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+          end
+        end
+        """,
+        "test/shared_test.exs" => "defmodule Shared do\n  def value, do: 1\nend\n",
+        "test/one_test.exs" =>
+          "defmodule OneTest do\n use ExUnit.Case\n test \"one\", do: assert(true)\nend",
+        "test/two_test.exs" =>
+          "defmodule TwoTest do\n use ExUnit.Case\n test \"two\", do: assert(true)\nend",
+        "test/three_test.exs" =>
+          "defmodule ThreeTest do\n use ExUnit.Case\n test \"three\", do: assert(true)\nend"
+      })
+
+    report = Path.join(base, "report.json")
+
+    args = [
+      project,
+      "--sandbox",
+      sandbox,
+      "--mutators",
+      "arithmetic",
+      "--quiet",
+      "--workers",
+      "1",
+      "--report",
+      "json:" <> report
+    ]
+
+    run = fn flags ->
+      ExUnit.CaptureIO.capture_io(:stderr, fn -> Mix.Tasks.Mutare.run(args ++ flags) end)
+      report |> File.read!() |> JSON.decode!() |> all_report_mutants() |> Enum.map(& &1["status"])
+    end
+
+    assert run.(["--per-file"]) == ["Killed", "Survived"]
+    assert run.(["--full", "--rerun"]) == ["Survived", "Survived"]
+  end
+
+  @tag :runner
+  @tag timeout: 180_000
+  test "--rerun continues after editing tests, ignoring a survivor and simplifying a function" do
+    code = """
+    defmodule Loop do
+      def a(x), do: x + 1
+      def b(x), do: x + 2
+      def c(x), do: x + 3
+      def d(x), do: x + 4
+    end
+    """
+
+    tests = """
+    defmodule LoopTest do
+      use ExUnit.Case
+      test "calls" do
+        assert Loop.a(0) == 1
+        assert is_integer(Loop.b(1))
+        assert is_integer(Loop.c(1))
+        assert is_integer(Loop.d(1))
+      end
+    end
+    """
+
+    %{base: base, project: project, sandbox: sandbox} =
+      Project.build(:rerun_loop, %{"lib/loop.ex" => code, "test/loop_test.exs" => tests})
+
+    out = Path.join(base, "report.json")
+    args = [project, "--sandbox", sandbox, "--mutators", "arithmetic", "--report", "json:" <> out]
+
+    run = fn flags ->
+      messages =
+        ExUnit.CaptureIO.capture_io(:stderr, fn -> Mix.Tasks.Mutare.run(args ++ flags) end)
+
+      {messages, shell_info() |> Enum.join("\n")}
+    end
+
+    statuses = fn ->
+      out |> File.read!() |> JSON.decode!() |> all_report_mutants() |> Enum.map(& &1["status"])
+    end
+
+    run.(["--max-survivors", "2"])
+    assert statuses.() == ["Killed", "Survived", "Survived", "Pending"]
+
+    File.write!(
+      Path.join(project, "test/loop_test.exs"),
+      String.replace(tests, "is_integer(Loop.b(1))", "Loop.b(1) == 3")
+    )
+
+    edited =
+      code
+      |> String.replace("x + 3", "x + 3 # mutare:ignore[arithmetic]")
+      |> String.replace("x + 4", "x")
+
+    File.write!(Path.join(project, "lib/loop.ex"), edited)
+    {_, preview} = run.(["--dry-run", "--rerun"])
+    assert preview =~ "1 mutant across 1 file"
+    assert statuses.() == ["Killed", "Survived", "Survived", "Pending"]
+
+    {stderr, stdout} = run.(["--rerun"])
+    assert stderr =~ "1 previously killed"
+    assert stderr =~ "1 now killed"
+    assert stdout =~ "--rerun"
+    assert statuses.() == ["Killed"]
+
+    {_, stdout} = run.(["--rerun"])
+    assert stdout =~ "nothing to rerun"
+    assert statuses.() == []
+
+    # The same selector without --rerun checks all current candidates.
+    run.([])
+    assert statuses.() == ["Killed", "Killed", "Ignored"]
   end
 
   describe "--check (compile-only preflight)" do

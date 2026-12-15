@@ -94,7 +94,7 @@ defmodule Mutare.Transform.Candidate.Delivery do
   The `{line, column}` `site/4` would record, without building the `Mutare.Site`.
 
   `Mutare.Transform.ClaimState` uses it during the **count** pass to test a candidate against a
-  `--line`/`--since` selection. The count sink builds no `Site`: building one would call the
+  `--line`/`--since` selection. Building a site just for this would call the
   producing mutator's `c:Mutare.Mutator.variant/2` callback a second time just to check a
   location.
   """

@@ -50,11 +50,14 @@ defmodule Mutare.Run.Context do
           on_start: hook(),
           on_scan: hook(),
           defer_site_code: boolean(),
-          summarize_sites: boolean()
+          summarize_sites: boolean(),
+          progress: Mutare.Rerun.t() | nil
         }
 
-  # The wiring fields — everything on the struct except `:options` (the hooks, `:project`, and the
-  # run-mode `:defer_site_code` and `:summarize_sites` flags). `defstruct` and `@context_keys` both
+  # The Mix task attaches `:progress` directly. It belongs to a kept sandbox and
+  # is deliberately unavailable as a keyword option.
+  # The remaining wiring fields are the hooks, `:project`, and the
+  # run-mode `:defer_site_code` and `:summarize_sites` flags. `defstruct` and `@context_keys` both
   # derive from this list, so a newly-added wiring field can't leave `@context_keys` stale: it is split out of the
   # keyword input automatically rather than silently mis-routed into `Options.new/1` (where it would
   # fail as an unknown option).
@@ -84,7 +87,7 @@ defmodule Mutare.Run.Context do
     summarize_sites: false
   ]
 
-  defstruct [options: %Options{}] ++ @wiring_fields
+  defstruct [options: %Options{}, progress: nil] ++ @wiring_fields
 
   # The wiring keys, split out of a keyword list before the rest goes to `Options.new/1`. Anything
   # not here is a configuration key (or an unknown key `Options` rejects).

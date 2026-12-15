@@ -273,6 +273,22 @@ defmodule Mutare.Sandbox do
 
   def kept_path(_root, %Options{keep_sandbox: false}), do: nil
 
+  # Read-only counterpart to acquire_lock/2. A preview must not create
+  # a directory or consume state from a sandbox a real run would refuse.
+  @doc false
+  @spec owned_kept_path(Path.t(), Options.t()) :: Path.t() | nil
+  def owned_kept_path(root, options) do
+    with sandbox when is_binary(sandbox) <- kept_path(root, options),
+         true <- Ownership.owned?(sandbox),
+         :ok <- Paths.validate!(root, sandbox) do
+      sandbox
+    else
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
   @doc """
   Record that a kept `sandbox`'s dependency builds answer to its `mix.lock`, once its
   `mix compile` has succeeded — the only point at which Mix has checked them against it.

@@ -15,12 +15,13 @@ defmodule Mutare.Transform.Inputs do
   alias Mutare.Transform.Resolve.ArgumentMarks
 
   @enforce_keys [:config, :sink, :selection, :expand_uses, :extensions, :call_routes, :marks]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [progress: nil]
 
   @type t :: %__MODULE__{
           config: Config.t(),
           sink: ClaimState.sink(),
           selection: Mutare.Selection.t() | nil,
+          progress: Mutare.Rerun.Fragments.history() | nil,
           expand_uses: boolean(),
           extensions: [Extension.Spec.t()],
           call_routes: Registry.registry(),
@@ -75,6 +76,7 @@ defmodule Mutare.Transform.Inputs do
         config: config,
         sink: Keyword.get(opts, :sink, :render),
         selection: Keyword.get(opts, :selection),
+        progress: if(opts[:sink] == :count, do: opts[:progress]),
         expand_uses: Keyword.get(opts, :expand_uses, true),
         extensions: extensions,
         call_routes: routes,

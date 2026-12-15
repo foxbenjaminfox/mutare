@@ -124,6 +124,13 @@ defmodule Mutare.IgnoreEmissionTest do
       assert live != []
       assert next_id == full_next
       assert Transform.count_string(source, opts) == length(sites)
+
+      # A rerun must decide the same ignores before the cap as the regular
+      # render does here, including attributed positions and variant labels.
+      rerun = Transform.count_report(source, [progress: %{}] ++ opts)
+      assert rerun.selected_ids == Enum.map(live, & &1.id)
+      assert rerun.progress.omitted == MapSet.new(ignored, & &1.id)
+
       assert Enum.map(sites, &%{&1 | ignored: false, ignore_reason: nil}) == full_sites
       assert Transform.render_sites(source, opts) == sites
       assert emitted_ids(meta, var) == MapSet.new(live, & &1.id)

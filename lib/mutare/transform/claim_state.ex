@@ -33,21 +33,17 @@ defmodule Mutare.Transform.ClaimState do
   #     their diagnostic sites stay unpoisoned and carry no rendered diff text.
   #     The `{site_fn, position_fn}` pair a caller passes covers both needs: `site_fn` builds the
   #     recorded `Site`, `position_fn` answers *where* it would be recorded without building one.
-  #   * `:count` — advance the id and bump `count` only. No `Site` is built (so the per-mutant
-  #     `Sourceror` render in `Mutare.Site` is skipped) and none is retained, but the live
-  #     artifact is still emitted, so the metamutant tree stays well-formed and the *set* of
-  #     downstream claims is identical to a render. The count is therefore drift-proof by
-  #     construction — it comes from the same claim path, just without the site cost (see
-  #     `Mutare.Schema`'s two-phase build and NOTES "Scan is transform-bound"). With a line
-  #     filter, `position_fn` alone decides which local ids match, so this sink still builds no
-  #     `Site` — and never invokes a producing mutator's `variant/2` for a position it is only
-  #     locating.
+  #   * `:count` — count and emit every artifact. Retain no sites or diff text.
+  #     `position_fn` alone decides which local ids meet a line filter. A kept
+  #     run's `fragments` indexes the source edits. Only `--rerun` with directives
+  #     needs a temporary site for the full ignore decision, including variants.
   #
   # `claim/6` is the one place the two sinks diverge; everything upstream is sink-agnostic.
   # For a namespaced schema render, next_id, Sites, skips, and selection remain
   # in report space; only artifact_fn receives id - id_origin + 1. Every delivery
   # path therefore emits local integers without changing its placement mechanics.
 
+  alias Mutare.Rerun.Fragments
   alias Mutare.Site
   alias Mutare.Transform.Config
 
@@ -61,6 +57,7 @@ defmodule Mutare.Transform.ClaimState do
           count: non_neg_integer(),
           emitted: non_neg_integer(),
           selection: Mutare.Selection.t() | nil,
+          fragments: Fragments.t() | nil,
           selected_ids: [pos_integer()]
         }
 
@@ -74,6 +71,7 @@ defmodule Mutare.Transform.ClaimState do
             # bytes instead. Distinct from `count`, which tallies every *reserved* id.
             emitted: 0,
             selection: nil,
+            fragments: nil,
             selected_ids: []
 
   @doc """
@@ -81,10 +79,8 @@ defmodule Mutare.Transform.ClaimState do
 
   Both sinks advance `next_id` for every candidate:
 
-    * `:count` — bump the tally; build no `Site`, retain none, ignore `skip_ids` (a skipped id
-      still advances the counter, so the count is independent of poison recovery),
-      `emit_ids`, and ignore directives. Emit every artifact without matching ignores or
-      invoking variant callbacks.
+    * `:count` — bump the tally and emit every artifact regardless of `skip_ids`,
+      `emit_ids` and directives. A rerun collects ignore decisions for selection.
     * `:render` — build a `Site` via `site_fn` and accumulate it; a `skip_ids` id records a
       poisoned site but emits no artifact. An id outside `emit_ids` also emits no
       artifact, but its site remains unpoisoned for directive diagnostics. Match ignores on
@@ -108,11 +104,12 @@ defmodule Mutare.Transform.ClaimState do
         config,
         _block_macro,
         item,
-        {_site_fn, position_fn},
+        {site_fn, position_fn},
         artifact_fn
       ) do
     id = claim.next_id
     claim = collect_selected_id(claim, config, id, item, position_fn)
+    claim = record_edit(claim, config, id, item, site_fn)
 
     {[artifact_fn.(local_id(config, id), item)],
      %{claim | next_id: id + 1, count: claim.count + 1, emitted: claim.emitted + 1}}
@@ -145,6 +142,26 @@ defmodule Mutare.Transform.ClaimState do
     if delivered?(config, site),
       do: {[artifact_fn.(local_id(config, id), item)], %{claim | emitted: claim.emitted + 1}},
       else: {[], claim}
+  end
+
+  defp record_edit(%{fragments: nil} = claim, _, _, _, _), do: claim
+
+  defp record_edit(claim, config, id, item, site_fn) do
+    fragments = Fragments.claim(claim.fragments, id, item.report)
+
+    fragments =
+      if is_map(fragments.previous) and
+           not Mutare.Ignore.Directives.empty?(config.ignore_directives) do
+        site = site_fn.(id, item, config.file, {false, false})
+
+        if apply_ignore(site, config.ignore_directives).ignored,
+          do: %{fragments | ignored: MapSet.put(fragments.ignored, id)},
+          else: fragments
+      else
+        fragments
+      end
+
+    %{claim | fragments: fragments}
   end
 
   @doc """
@@ -187,7 +204,7 @@ defmodule Mutare.Transform.ClaimState do
 
   # Selection reads the location the render pass will record — including a custom
   # mutator's attribution override — through `position_fn` (`Mutare.Transform.Candidate.Delivery`'s
-  # `position/1`), never by building a `Site`: the count sink builds none by design, and a `Site`
+  # `position/1`), without building a `Site`. Building one here
   # would run the producing mutator's `variant/2` callback for a mere location test. Only local ids
   # are retained. An unrestricted count keeps the tally-only path and reads no location at all.
   defp collect_selected_id(%{selection: nil} = claim, _config, _id, _item, _position_fn),

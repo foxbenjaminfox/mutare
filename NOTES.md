@@ -16564,3 +16564,148 @@ and the unit-return pass use the same reading. The spliced clause is still
 emitted in place with ordinary function-body analysis: it has a return
 position. Only the one-argument call splices. A variable named
 `unquote_splicing` has an atom context and counts as one ordinary argument.
+
+### Reruns match edits within a source fragment (2026-12-12)
+
+After `--max-survivors 5`, the next move might be a test, an ignore or a change to
+the implementation. A line number can move in all three cases. Even when it stays
+put, a line can have a survivor beside a kill. `--rerun` filters the new scan by
+the individual edits we can still locate.
+
+Take a consecutive run of same-signature clauses as the planner grouped it,
+or another module statement as a whole. Recurse into nested modules. A
+clause with a spliced head gets a fragment of its own because no fixed
+signature identifies its siblings.
+
+A fragment holds what the planner could group, which is not always the whole
+function. Clauses of it written after another definition, inside
+parentheses, through a qualified `Kernel.def` or inside another statement
+are other fragments, and an edit there leaves this one's kills in place.
+Where the planner can see such a clause it also declines to lift the
+function, so only body mutants are at stake. The `mix mutare` docs name
+these beside the other ways a kill goes stale.
+
+A `mydef` block belongs to the call including its arguments. A `for` generating
+definitions belongs to the entire `for`. Neither asks what function a macro
+might eventually define. Within a file and enclosing module,
+compare the written tree. Restore pipes and remove Mutare's annotations, source
+locations and comments. Keep syntax even when the parser records it as metadata.
+For example, `Macro.to_string(quote(do: x.value))` changes if you add `()`.
+Apply the same rule to both sides of the edit. Number the fragment's nodes in
+preorder and translate the original side of each report edit into those local
+positions. A reconstructed `pattern when guard` still has its children's positions.
+Include the replacement or deletion too. Duplicate fragments, duplicate edits
+and edits without a source occurrence always run. Changing one clause reopens its
+whole group. The match says nothing about changes to a callee, imports, tests or
+macro expansion. An earlier kill helps decide where to spend time. It cannot
+supply a result to a report, a gate or the coverage probe.
+
+Count positions in the written tree even when two nodes share a resolved
+ID. `WrittenPipe.direct/2` gives a rewritten call the pipe's ID. Restoring the
+pipe leaves that ID on both the pipe and its stage. If a route keeps the pipe
+intact instead, the IDs differ. Counting distinct IDs would shift the positions
+of everything after the pipe and could move a kill between identical literals.
+
+`Rerun.Fragments` collects these keys on the count pass. The current directives
+apply separately. A rerun in a file with directives needs the same attribution and
+variants as emission, so it builds temporary sites without diff text. This puts
+ignores and earlier kills before `--max-mutants`. The snapshot holds the decisions
+through poison recovery. Filtering emission can cost a recompile when a rerun
+shrinks the metamutant.
+
+The Mix task uses one private progress file in the kept sandbox. Completed runs
+merge observations under its lock, including early stops. Rebuild each scanned
+file's history from its current, uniquely identifiable edits. The render sees
+ignores and poison before the stream starts, even for a mutant a cap will hide.
+It records those local IDs separately so neither can inherit a kill. An unreached
+edit otherwise keeps its previous observation. An inconclusive result retires it.
+A rerun skips an edit only on a matching kill. The progress format version
+lets us discard incompatible observations between releases.
+
+The key has to name the mutant, not only the edit the report shows. The two
+differ in one place: a mutator's `:attribution` describes a whole-node
+rewrite as one inner clause, and core checks only that the clause lies
+inside the node. Two configurations of a mutator can then report the same
+edit and deliver different nodes. `Candidate.Report.new/5` keeps the
+returned node as `delivered` beside such an edit, and the key hashes it.
+Every other edit is built by the walk that also builds what runs.
+
+So the mutators stay out of the generation. `--mutators arithmetic` selects
+from the history a full run left, and changing one mutator's options reopens
+the edits that changed. An earlier draft fingerprinted every resolved spec
+and every mutator module, which made each narrowing start over. The
+generation keeps the configuration a key cannot show: routes, marks,
+`skip_lifting`, `use` expansion and the extensions, with each extension
+module's digest. They change how the transform reads the code around an
+edit, and they seldom change between iterations. An extension may be a
+project-local module, so take the digests after host compilation. Otherwise
+a lookup can fingerprint the previous build while the scan runs the new one.
+A mutator's own routes come and go with it. That is accepted: a route
+changes how an edit is delivered, and the delivery has to behave as the
+source patch either way.
+
+Stage checks, timeout confirmations and partition checks leave the IDs of
+doubtful kills on the run. Both the saved observations and the count of newly
+killed survivors exclude them. When a selection fails even on the control
+partition, compare the file paths and union of test names Mix ran. The per-file
+groups are still needed to check the census, but swapping the names between
+files produces the same invocation.
+
+A first stage that fails without a mutant also calls into question a kill
+from an ordinary run of the same tests under the same cap on the same
+partition. Check the invocation that decided each kill after the stream and
+timeout confirmations finish. This covers evidence that came in after the
+kill and leaves a kill by a different, broader stage alone. If concurrent
+checks disagree, keep the failure.
+
+Keep the edit index in the snapshot. Each stream task copies its context, even
+when the time budget has expired. Copying a key per candidate into every task
+made draining the stream quadratic. The deferred diff cache now owns the sources
+and ID origins and answers a hit with just the requested pair of strings.
+
+A completed run can retire progress without producing a verdict. Compare the
+whole stored record, including its generation. Changing a route and changing
+it back must start over even if the run between found only uncovered mutants. Empty
+`--since` scans also retire edits, for example when the only changed line is an
+ignore directive. These scans bypass sandbox preparation. Look for an existing
+record before acquiring the lock, then read it again under lock. Writing the
+first progress file without preparation would leave a nonempty directory
+without an ownership marker.
+
+A rerun needs history before the scan so it can omit kills before applying
+the cap. Check the root directory and ownership marker without creating or
+adopting anything, then let `Mirror` check the path inside the sandbox.
+Once the run holds the lock, compare the matching observations with the
+ones that informed the scan. Refuse a stale selection before compilation
+or empty reports. A record that disappeared can invalidate an empty scan
+too. Reading again at save time protects a merge, but cannot give a
+skipped mutant its turn back. Ordinary runs only need the merge.
+
+Returning from the mutant stream still leaves the final reports to write.
+A SIGTERM during those writes ends the log with `sigterm` and must leave
+progress alone. Close the checkpoints before writing the reports. Once all
+reports are written, ask `PartialReport` to decide between completion and
+interruption. If completion wins, the caller saves progress and ends the log
+before a later signal can halt the VM. This keeps the run in the process that
+already holds the sandbox lock and avoids sending the schema and results to
+another process. Empty selections use the same decision. When there is a
+record to reconcile, acquire its lock before announcing the empty selection
+or replacing any report. A busy sandbox then ends the event log with an
+error and leaves earlier reports intact. CI gates judge a completed run
+afterward.
+
+A rerun's results leave out the kills it skipped, so its score counts every
+survivor and none of those kills. Hold every CI gate back from such a run, as
+an early stop does, and say so when one is configured. The count gates would
+read nearly the same with the kills present, but a stale kill can hide an
+uncovered mutant, and one rule is easier to state. A rerun that skipped nothing
+tested the whole selection and is gated. Refusing `--rerun` beside a gate would
+have made it unusable where `.mutare.exs` sets one.
+
+Raw writes and closes in `Sandbox.Mirror` raise `File.Error` on failure.
+Replacing an existing file can also raise `File.RenameError`. Both save paths
+warn and continue to the finish event. A failed replacement leaves the previous
+record in place.
+
+No attempt is made to track arbitrary code called by a custom mutator. Losing
+the file costs work, as does interrupting a run before it completes.

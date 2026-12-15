@@ -327,14 +327,19 @@ defmodule Mutare.Sandbox.Mirror do
   """
   @spec read_contained(Path.t(), Path.t()) :: {:ok, binary()} | :error
   def read_contained(sandbox, rel) do
-    {parents, [_name]} = rel |> Path.split() |> Enum.split(-1)
-
-    if real_dirs?(sandbox, parents),
+    if real_parents?(sandbox, rel),
       do: read_regular(Path.join(sandbox, rel)),
       else: :error
   end
 
-  defp real_dirs?(sandbox, parents) do
+  @doc "Whether `read_contained/2` would find a regular file, without reading its contents."
+  @spec contains_regular_file?(Path.t(), Path.t()) :: boolean()
+  def contains_regular_file?(sandbox, rel),
+    do: real_parents?(sandbox, rel) and regular_file?(Path.join(sandbox, rel))
+
+  defp real_parents?(sandbox, rel) do
+    {parents, [_name]} = rel |> Path.split() |> Enum.split(-1)
+
     parents
     |> Enum.scan(sandbox, &Path.join(&2, &1))
     |> Enum.all?(&match?({:ok, %File.Stat{type: :directory}}, File.lstat(&1)))
@@ -375,7 +380,10 @@ defmodule Mutare.Sandbox.Mirror do
 
   @new_file_modes [:write, :raw, :binary, :exclusive]
 
-  defp write_file!(path, :new, write), do: File.open!(path, @new_file_modes, write)
+  defp write_file!(path, :new, write) do
+    file = File.open!(path, @new_file_modes)
+    write_and_close!(file, path, write)
+  end
 
   # Keep the old mode for callers without a mode pass (e.g. poison recovery). Rename only
   # after closing the sibling file, so a failed write leaves the previous copy intact.
@@ -385,12 +393,7 @@ defmodule Mutare.Sandbox.Mirror do
     file = File.open!(temporary, @new_file_modes)
 
     try do
-      result =
-        try do
-          write.(file)
-        after
-          :ok = File.close(file)
-        end
+      result = write_and_close!(file, path, write)
 
       mirror_mode_if_changed(temporary, Bitwise.band(mode, @permission_bits))
       File.rename!(temporary, path)
@@ -400,9 +403,23 @@ defmodule Mutare.Sandbox.Mirror do
     end
   end
 
-  defp write_bytes!(file, bytes) do
-    :ok = :file.write(file, bytes)
+  # Raw writes can report failure on close. Keep the destination in the
+  # exception even when writing a temporary sibling for atomic replacement.
+  defp write_and_close!(file, path, write) do
+    try do
+      write.({file, path})
+    after
+      check_io!(File.close(file), "close", path)
+    end
   end
+
+  defp write_bytes!({file, path}, bytes),
+    do: check_io!(:file.write(file, bytes), "write to", path)
+
+  defp check_io!(:ok, _, _), do: :ok
+
+  defp check_io!({:error, reason}, action, path),
+    do: raise(File.Error, reason: reason, action: action, path: path)
 
   @doc """
   Materialise `rel` and every parent component as ordinary directories inside the
@@ -682,8 +699,10 @@ defmodule Mutare.Sandbox.Mirror do
 
   # A marker is read only when it is a regular file: a link is not followed, as nowhere in the
   # mirror, and a FIFO would block the scan.
+  defp regular_file?(path), do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
+
   defp read_regular(path) do
-    with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
+    with true <- regular_file?(path),
          {:ok, content} <- File.read(path) do
       {:ok, content}
     else

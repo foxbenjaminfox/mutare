@@ -142,6 +142,10 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   `Mutare.Selection` the count pass and the site filter share (NOTES "Selections add up; filters
   narrow"); and `:skip_ids`
   (poison recovery; the id counter advances even for skipped ids, so ids stay stable across rebuilds).
+- **`Mutare.Rerun` / `Mutare.Rerun.Fragments`** — the Mix task's kept-sandbox progress.
+  The count pass groups planned clauses and matches edits before the cap. The CLI commits
+  observations under the sandbox lock after writing the reports, coordinated with
+  `CLI.PartialReport`. NOTES "Reruns match edits within a source fragment".
 - **`Mutare.Manifest` / `Mutare.Metamutant`** — the lazily-built map from a metamutant line range
   back to the local mutant id(s) living there, so **Poison** can attribute a compile error and
   translate to report ids. Keyed by id;

@@ -188,10 +188,22 @@ defmodule Mutare.Runner do
   @spec run_with_schema(Schema.t(), Path.t(), Context.t() | Options.t() | keyword()) ::
           {:ok, run()} | error()
   def run_with_schema(%Schema{} = schema, input_root \\ ".", opts \\ []) do
+    run_with_schema(schema, input_root, opts, &Function.identity/1)
+  end
+
+  # The Mix task finishes reporting and commits progress while the run
+  # still owns the sandbox. No worker or reporter needs to own the lock.
+  @doc false
+  @spec run_with_schema(Schema.t(), Path.t(), Context.t() | Options.t() | keyword(), (run() -> a)) ::
+          {:ok, a} | error()
+        when a: term()
+  def run_with_schema(%Schema{} = schema, input_root, opts, on_success) do
     context = Context.ensure_project(Context.new(opts), input_root)
 
     with_compiled_sandbox(schema, context, fn schema, sandbox, recovery ->
-      run_mutants(schema, sandbox, context, recovery)
+      with {:ok, run} <- run_mutants(schema, sandbox, context, recovery) do
+        {:ok, on_success.(run)}
+      end
     end)
   end
 
@@ -234,6 +246,7 @@ defmodule Mutare.Runner do
       lock = Sandbox.acquire_lock(root, context)
 
       try do
+        Mutare.Rerun.ensure_current!(context.progress, Sandbox.kept_path(root, options))
         on_phase.(:compiling)
         compile_started = System.monotonic_time(:millisecond)
 

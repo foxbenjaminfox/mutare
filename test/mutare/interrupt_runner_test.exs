@@ -106,6 +106,98 @@ defmodule Mutare.InterruptRunnerTest do
              List.last(lines)
   end
 
+  test "only completed reports advance progress, including when a gate fails" do
+    source = """
+    defmodule Calc do
+      def add(a, b), do: a + b
+      def sub(a, b), do: a - b
+    end
+    """
+
+    %{base: base, project: project, sandbox: sandbox} =
+      Project.build(:final_reports, %{
+        "lib/calc.ex" => source,
+        "test/calc_test.exs" => """
+        defmodule CalcTest do
+          use ExUnit.Case
+          test "calc" do
+            assert Calc.add(1, 2) == 3
+            assert is_integer(Calc.sub(1, 2))
+          end
+        end
+        """
+      })
+
+    events = Path.join(base, "events.jsonl")
+    history = Path.join(sandbox, "_build/.mutare_progress.json")
+
+    args = [
+      project,
+      "--sandbox",
+      sandbox,
+      "--mutators",
+      "arithmetic",
+      "--quiet",
+      "--events",
+      events
+    ]
+
+    opts = [env: [{"MIX_ENV", "test"}], stderr_to_stdout: true]
+
+    # Mix only announces the final write, never a checkpoint. Stop there,
+    # before the next reporter, without racing the task on a file poll.
+    script = ~S"""
+    defmodule InterruptShell do
+      defdelegate error(text), to: Mix.Shell.IO
+      def info("wrote json report" <> _) do
+        [_, "--sandbox", sandbox | _] = System.argv()
+        true = File.dir?(Path.join(sandbox, Mutare.Sandbox.Lock.name()))
+
+        {_, 0} = System.cmd("kill", ["-TERM", System.pid()])
+        Process.sleep(10_000)
+        raise "SIGTERM failed to halt the run"
+      end
+      def info(text), do: Mix.Shell.IO.info(text)
+    end
+
+    Mix.shell(InterruptShell)
+    Mix.Tasks.Mutare.run(System.argv())
+    """
+
+    interrupt = fn flags ->
+      reports = ["--report", "json:#{base}/report.json", "--report", "sarif:#{base}/report.sarif"]
+      run = ["run", "--no-compile", "-e", script, "--"] ++ args ++ reports ++ flags
+      {output, status} = System.cmd("mix", run, opts)
+      assert status == 143, output
+      refute File.exists?(Path.join(base, "report.sarif"))
+
+      finish =
+        events |> File.read!() |> String.split("\n", trim: true) |> List.last() |> JSON.decode!()
+
+      assert %{"event" => "finish", "stopped" => "sigterm"} = finish
+      finish["evaluated"]
+    end
+
+    assert interrupt.([]) == 2
+    refute File.exists?(history)
+
+    # The CI gate judges a completed run. Its kill should count next time.
+    {output, status} = System.cmd("mix", ["mutare" | args] ++ ["--min-score", "100"], opts)
+    assert status != 0
+    assert output =~ "CI gate failed"
+    previous = File.read!(history)
+
+    # A completed empty rerun would retire both observations.
+    file = Path.join(project, "lib/calc.ex")
+    File.write!(file, "# mutare:ignore-file\n" <> source)
+    assert interrupt.(["--rerun"]) == 0
+    assert File.read!(history) == previous
+
+    File.write!(file, source)
+    {preview, 0} = System.cmd("mix", ["mutare" | args] ++ ["--dry-run", "--rerun"], opts)
+    assert preview =~ "1 mutant across 1 file"
+  end
+
   # Collect the run's output until the checkpoint at `path` exists.
   defp await_file(port, path, output) do
     if File.exists?(path) do
