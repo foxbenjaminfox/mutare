@@ -47,16 +47,31 @@ defmodule Mutare.Report.EventsTest do
                site.mutated_code
            end)
 
-    for site <- sites do
-      event = decode(Events.mutant(%Result{site: site, status: :survived}, @source, 1))
-      %{"start" => start, "end" => stop} = event["range"]
-      {before, _rest} = split_at(@source, start["line"], start["column"])
-      {_upto, after_range} = split_at(@source, stop["line"], stop["column"])
+    assert_events_patch(sites, @source)
+  end
 
-      assert before <> event["original"] <> after_range == @source, describe(site)
+  test "a CRLF line ending does not move a mutant's original or its replacement" do
+    crlf = String.replace(@source, "\n", "\r\n")
 
-      assert before <> event["replacement"] <> after_range == Mutare.Report.patch(site, @source),
-             describe(site)
+    mixed =
+      @source
+      |> String.split("\n")
+      |> Enum.with_index()
+      |> Enum.map_join("\n", fn {line, i} ->
+        if rem(i, 2) == 0 and line != "", do: line <> "\r", else: line
+      end)
+
+    for source <- [crlf, mixed] do
+      sites = Transform.transform_string_with_sites(source, file: "lib/shop.ex").sites
+      assert Enum.map(sites, & &1.range) == Enum.map(sites(), & &1.range)
+      assert_events_patch(sites, source)
+
+      # The patch is the LF source's patch, and only the line endings differ.
+      for {site, lf_site} <- Enum.zip(sites, sites()) do
+        assert String.replace(Mutare.Report.patch(site, source), "\r\n", "\n") ==
+                 Mutare.Report.patch(lf_site, @source),
+               describe(site)
+      end
     end
   end
 
@@ -222,6 +237,22 @@ defmodule Mutare.Report.EventsTest do
   end
 
   # The source before 1-based `line:column`, and the rest from there.
+  # An event's `original` and `replacement`, spliced between the source on either side of its
+  # range, give the source and the report's patch of it.
+  defp assert_events_patch(sites, source) do
+    for site <- sites do
+      event = decode(Events.mutant(%Result{site: site, status: :survived}, source, 1))
+      %{"start" => start, "end" => stop} = event["range"]
+      {before, _rest} = split_at(source, start["line"], start["column"])
+      {_upto, after_range} = split_at(source, stop["line"], stop["column"])
+
+      assert before <> event["original"] <> after_range == source, describe(site)
+
+      assert before <> event["replacement"] <> after_range == Mutare.Report.patch(site, source),
+             describe(site)
+    end
+  end
+
   defp split_at(source, line, column) do
     lines = String.split(source, "\n")
     {head, [current | rest]} = Enum.split(lines, line - 1)

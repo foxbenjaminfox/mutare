@@ -69,6 +69,17 @@ defmodule Mutare.ReportTest do
                "+    (user_record.enabled and account_settings.active and notification_preferences.email_allowed) or user_record.age > 18"
   end
 
+  test "patch/2 and diff/2 change the site's own line in a CRLF source" do
+    source = "defmodule Shop do\r\n  def total(a, b) do\r\n    a + b\r\n  end\r\nend\r\n"
+
+    [site | _] =
+      Mutare.Transform.transform_string_with_sites(source, mutators: [:arithmetic]).sites
+
+    assert site.mutated_code == "a - b"
+    assert Report.patch(site, source) == String.replace(source, "a + b", "a - b")
+    assert Report.diff(site, source) == "-    a + b\r\n+    a - b\r"
+  end
+
   test "header/1 reads file:line:column and mutator metadata" do
     assert Report.header(site(:>)) == "lib/billing.ex:3:5  [relational, in-place]  SURVIVED"
   end
