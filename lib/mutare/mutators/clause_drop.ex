@@ -5,12 +5,11 @@ defmodule Mutare.Mutators.ClauseDrop do
       def f(0), do: :zero      →      def f(n), do: n + 1
       def f(n), do: n + 1
 
-  Each body-bearing clause of a `def`/`defp` group is offered in turn. This tests whether the suite depends on that clause's behaviour rather than the behaviour of a later matching clause.
+  This tests whether the suite depends on a clause's behaviour or would accept the behaviour of a later matching clause.
 
-  Two conditions narrow it:
+  A `def` or `defp` group needs at least two clauses with bodies so that one implementation remains after a drop.
 
-    * At least two body-bearing clauses must remain in play — a single-clause function has nothing to fall through to.
-    * A **bodiless head** (`def f(a, b)` with no `do`, declaring default arguments or carrying docs) is never dropped. It is not a clause, so dropping it is a no-op, and dropping the implementation while the header remains leaves a `defp` with no body — "implementation not provided", a compile error that would poison the build.
+  A bodiless header and any clause declaring default arguments stay in place. Deleting the defaults would also remove the shorter arities. Put defaults on a separate header to allow each implementation to be dropped in turn.
 
   `rescue` clause removal is a separate concern and belongs to the `rescue_type` family.
 

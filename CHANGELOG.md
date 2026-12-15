@@ -116,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `def` whose head splices its arguments (`def f(unquote_splicing(args))`) written
   directly in a module body is no longer read as `f/1`. It could be lifted with the
   `f/1` clauses beside it, behind a dispatcher of the wrong arity.
+- A clause that declares default arguments beside other clauses of its function is no
+  longer offered as a clause drop. Deleting it in the source would also delete the
+  shorter arities, which the running mutant kept.
 - A mutant is no longer reported killed by a test the suite's configuration excludes.
   Under the default per-test selection, running a covering test by name also ran any test
   of the same name that a tag excluded (`ExUnit.start(exclude: [:integration])`), in the

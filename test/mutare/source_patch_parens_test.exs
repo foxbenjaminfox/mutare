@@ -6,6 +6,18 @@ defmodule Mutare.SourcePatchParensTest do
 
   import Mutare.Test.SourcePatch
 
+  test "a clause declaring a default can remain after a drop but cannot itself be dropped" do
+    source = ~S"""
+    defmodule Fixture do
+      def f(0, x \\ 1), do: x
+      def f(_, x), do: x + 10
+    end
+    """
+
+    assert [%{line: 3}] =
+             assert_patches(source, [:clause_drop], f: [0], f: [1], f: [0, 5], f: [1, 5])
+  end
+
   test "a parenthesized operand keeps its parentheses" do
     source = """
     defmodule Fixture do

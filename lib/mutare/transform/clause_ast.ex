@@ -51,6 +51,17 @@ defmodule Mutare.Transform.ClauseAST do
   defp call_args({_name, _meta, args}) when is_list(args), do: args
   defp call_args(_call), do: []
 
+  @doc "The default expressions declared by this clause, by zero-based argument position, or `nil`."
+  @spec defaults(Macro.t()) :: %{non_neg_integer() => Macro.t()} | nil
+  def defaults(clause) do
+    defaults =
+      for {{:\\, _meta, [_pattern, default]}, index} <- Enum.with_index(head_args(clause)),
+          into: %{},
+          do: {index, default}
+
+    if map_size(defaults) > 0, do: defaults
+  end
+
   @doc "Replace a clause's head pattern args with `new_args`, restoring any `when` guard."
   @spec put_head_args(Macro.t(), [Macro.t()]) :: Macro.t()
   def put_head_args({vis, meta, [head | rest]}, new_args),
@@ -64,7 +75,7 @@ defmodule Mutare.Transform.ClauseAST do
   def put_call_args({name, meta, _args}, new_args), do: {name, meta, new_args}
 
   @doc """
-  Whether a clause carries a body (`[head, body | _]`) — i.e. it is a real, droppable/liftable
+  Whether a clause carries a body (`[head, body | _]`) — i.e. it is a real
   clause rather than a bodiless header.
   """
   @spec body_bearing?(Macro.t()) :: boolean()

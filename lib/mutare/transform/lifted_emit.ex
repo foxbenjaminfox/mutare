@@ -99,7 +99,7 @@ defmodule Mutare.Transform.LiftedEmit do
     # takes the full arity with `\\` stripped (`clause_parts/1`). The default *expressions* are
     # taken from the already-emitted clauses, so their in-place selectors ride along and the
     # dispatcher keeps mutating its defaults.
-    defaults = clause_defaults(orig_clauses)
+    defaults = Enum.find_value(orig_clauses, %{}, &ClauseAST.defaults/1)
 
     [build_dispatcher(group, records, defaults, active_range)] ++
       build_base_clauses(group, plan, orig_clauses, claimed) ++
@@ -264,28 +264,6 @@ defmodule Mutare.Transform.LiftedEmit do
   end
 
   defp clean_name(group), do: CleanRegion.relocated_name(group.base)
-
-  # The default-argument expressions of a lifted group, keyed by 0-based head position. They live
-  # on exactly one source clause — a bodiless header in a multi-clause group, or the lone clause
-  # of a single-clause group — so the first clause carrying any `\\` supplies them all. The
-  # expressions come straight from the *emitted* clauses, so their in-place default-value
-  # selectors are intact and the dispatcher that hosts them keeps mutating the defaults at call
-  # time.
-  defp clause_defaults(clauses) do
-    Enum.find_value(clauses, %{}, fn clause ->
-      defaults =
-        clause
-        |> ClauseAST.head_args()
-        |> Enum.with_index()
-        |> Enum.flat_map(fn
-          {{:\\, _meta, [_pattern, default]}, pos} -> [{pos, default}]
-          _arg -> []
-        end)
-        |> Map.new()
-
-      if map_size(defaults) > 0, do: defaults, else: nil
-    end)
-  end
 
   @doc """
   Private base name for a lifted group. `prefix` is the file's collision-free generated-name

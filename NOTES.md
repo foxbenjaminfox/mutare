@@ -4653,12 +4653,12 @@ mutant in the base is reachable) without ever breaking a default expression — 
 defaults only reference module-level things (attributes, imports), all still in
 scope on the dispatcher. The default *expression* is still a runtime position: it
 keeps its in-place selector (lifted off the already-emitted clause in `orig_clauses`
-by `Transform.clause_defaults/1`), so a `def f(x \\ 1 + 2)` still gets its `1 + 2`
+by `ClauseAST.defaults/1`), so a `def f(x \\ 1 + 2)` still gets its `1 + 2`
 arithmetic mutant — now living on the dispatcher head, firing only on the defaulted
 call path.
 
 Sharp edges handled:
-- **Multi-clause + header.** With multiple clauses Elixir requires the defaults on a
+- **Multi-clause + header.** With multiple clauses Elixir recommends putting defaults on a
   separate **bodiless header** (`def f(a, b \\ 1)` then `def f(a, b) when …`). The
   header supplies the dispatcher's defaults but is **not** a base clause — it has no
   body. `bodiless_header?/1` skips it in base emission (it formerly became a bodiless
@@ -4666,6 +4666,10 @@ Sharp edges handled:
   A header can only hold variables + defaults (Elixir rejects a literal pattern in a
   function head), so it never carries a head-literal / guard / structure candidate —
   discovery naturally finds nothing on it, and `build_drops` already skipped it.
+- **Inline defaults on one of several clauses.** Elixir accepts this with a
+  warning. Dropping that clause in source would remove the shorter arities
+  that lifting preserves on the dispatcher. Count it as an implementation
+  when considering its siblings for deletion, but never offer its own drop.
 - **Head literals under a default.** `tag_pattern_targets/3` descends a
   `{:\\, _, [pattern, default]}` node's *pattern* (so `def f(0, b \\ 1)`'s `0` lifts)
   but keeps the default raw — it is the runtime value, mutated in place, not a

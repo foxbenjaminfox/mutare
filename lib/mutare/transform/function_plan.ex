@@ -491,23 +491,21 @@ defmodule Mutare.Transform.FunctionPlan do
   # (`Spec.find/2`) rather than invoked, and narrowing `:mutators` switches it off like any
   # other family.
   #
-  # Only *body-bearing* clauses are droppable, and at least two must remain in play:
-  # a **bodiless head** (`def f(a, b)` with no `do` — a header declaration, e.g. for
-  # default args or docs) is not a clause to drop. Dropping it is a no-op, and
-  # dropping the implementation while a header remains leaves a `defp …(args)` with
-  # no body → "implementation not provided" (a poison). The `clause_index` stays the
-  # position in the *full* clause list (what `drop_clause/2` deletes by), so the
-  # header is simply never offered as a drop and never left as the lone clause.
+  # Count implementations before deciding which can be dropped. A bodiless
+  # header cannot stand alone. A clause with inline defaults can, but deleting
+  # it would remove arities that the dispatcher still provides. The
+  # `clause_index` stays the position in the *full* clause list (what
+  # `drop_clause/2` deletes by).
   defp build_drops(clauses, mutators) do
-    droppable =
+    implementations =
       for {clause, index} <- Enum.with_index(clauses),
           ClauseAST.body_bearing?(clause),
           do: {clause, index}
 
-    if Spec.find(mutators, Mutare.Mutators.ClauseDrop) && length(droppable) >= 2 do
-      Enum.map(droppable, fn {clause, index} ->
+    if Spec.find(mutators, Mutare.Mutators.ClauseDrop) && length(implementations) >= 2 do
+      for {clause, index} <- implementations, is_nil(ClauseAST.defaults(clause)) do
         %Candidate.Drop{clause_index: index, report: Report.delete(clause, NodeRange.get(clause))}
-      end)
+      end
     else
       []
     end
