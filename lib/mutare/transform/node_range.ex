@@ -117,7 +117,7 @@ defmodule Mutare.Transform.NodeRange do
   # The mirror image, at the other end: a node ends where its rightmost piece ends, that piece's
   # own parentheses included. `0 == (if x do … end)` is ranged to the `end`, inside the `)`, so a
   # replacement of the comparison left it behind (`if false) do`). The end is the latest end
-  # found down the node's right spine — an operator's last operand.
+  # found down the node's right spine, including its children's parentheses.
   defp to_trailing_parenthesis(%Sourceror.Range{} = range, node) do
     case trailing_end(right_child(node)) do
       nil -> range
@@ -128,10 +128,15 @@ defmodule Mutare.Transform.NodeRange do
   defp to_trailing_parenthesis(nil, _node), do: nil
 
   defp trailing_end({_form, meta, _args} = node) when is_list(meta) do
+    # A string or sigil that spans lines is left out: Sourceror counts its end column from
+    # the start line (`interpolated_range/3`), and that wrong end must not move its parent's.
     own =
-      case Sourceror.get_range(node) do
-        %Sourceror.Range{end: finish} -> finish
-        nil -> nil
+      case node |> unparenthesized() |> Sourceror.get_range() |> correct(node) do
+        %Sourceror.Range{start: start, end: finish} ->
+          unless meta[:delimiter] && start[:line] != finish[:line], do: finish
+
+        nil ->
+          nil
       end
 
     # A range's end is exclusive: one column past the `)`.
@@ -147,13 +152,26 @@ defmodule Mutare.Transform.NodeRange do
 
   defp trailing_end(_node), do: nil
 
-  defp right_child({operator, _meta, [operand]}) when is_atom(operator),
-    do: if(Macro.operator?(operator, 1), do: operand)
-
-  defp right_child({operator, _meta, [_left, right]}) when is_atom(operator) and operator != :.,
-    do: if(Macro.operator?(operator, 2), do: right)
+  # Operators and calls with no closing token end with their final
+  # argument, including its parentheses. Follow a trailing keyword
+  # list to its last value, e.g. the do: body in def f(1), do: abs (1).
+  # Parentheses around an enclosing statement block belong to neither.
+  defp right_child({_form, meta, [_ | _] = args}) do
+    unless meta[:closing] || meta[:end] || meta[:delimiter] do
+      last_argument(List.last(args))
+    end
+  end
 
   defp right_child(_node), do: nil
+
+  defp last_argument(args) when is_list(args) do
+    case List.last(args) do
+      {_key, value} -> value
+      _ -> nil
+    end
+  end
+
+  defp last_argument(node), do: node
 
   # The node without the parentheses written *around* it. `Sourceror.get_range/1` extends a
   # parenthesized node's range over its parentheses, but the text a Site renders for the node

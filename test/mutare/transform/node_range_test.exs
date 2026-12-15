@@ -49,6 +49,30 @@ defmodule Mutare.Transform.NodeRangeTest do
     NodeRange.get(node).end[:column]
   end
 
+  describe "a call with no closing token" do
+    defp first_statement(source) do
+      {:__block__, _, [first | _]} = Sourceror.parse_string!(source <> "\nnext")
+      first
+    end
+
+    test "ends where its last argument's parentheses end" do
+      # `abs (y)` is `abs((y))`: the `)` is the argument's, and the call has none of its own.
+      assert NodeRange.get(first_statement("x + abs (y)")).end == [line: 1, column: 12]
+      assert NodeRange.get(first_statement("x + max y, (z)")).end == [line: 1, column: 15]
+    end
+
+    test "ends where the last value of its trailing keywords ends" do
+      assert NodeRange.get(first_statement("x + f y, a: 1, b: (z)")).end == [line: 1, column: 22]
+    end
+
+    test "is not moved by a string that spans lines" do
+      # Sourceror ends the statement at its `:end_of_expression`, and counts the string's own
+      # end column from its first line, far past the `"` that ends it at (2, 3).
+      clause = first_statement(~s[def f(1), do: "a\nb"])
+      assert NodeRange.get(clause).end == [line: 2, column: 3]
+    end
+  end
+
   describe "sigil closing-delimiter under-count" do
     test "a regex with one escaped delimiter spans its full written width" do
       # `~r/a\/b/u` is 9 chars (1..9), so the corrected end is column 10 — one wider

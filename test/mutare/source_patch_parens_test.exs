@@ -127,6 +127,21 @@ defmodule Mutare.SourcePatchParensTest do
              )
   end
 
+  test "a call with no closing token ends where its last argument ends" do
+    # `abs (x)` and `Keyword.get [a: x], :a, (0)` have no `)` of their own: the node ends at
+    # its last argument's. A range that stops inside it leaves that `)` behind (`nil)`).
+    for {body, mutators} <- [
+          {"abs (x)", [:return_value]},
+          {"Keyword.get [a: x], :a, (0)", [:return_value]},
+          {"x + abs (x)", [:arithmetic]},
+          {"hd [abs (x)]", [:return_value, :call_removal]},
+          {"Keyword.get([a: x], :a) |> Kernel.+(1) |> max (0)", [:return_value, :arithmetic]}
+        ] do
+      source = "defmodule Fixture do\n  def f(x), do: #{body}\n  def g, do: 1\nend"
+      assert [_ | _] = assert_patches(source, mutators, f: [2], f: [-3], g: [])
+    end
+  end
+
   test "a bitstring that ends a clause body stops at its `>>`" do
     # Sourceror ranges a `<<…>>` carrying `end_of_expression` meta one column too far — over
     # the line break, so the patch joined the next clause onto this one.

@@ -131,6 +131,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dropping a clause that shares its line with a following statement
   (`def f(1), do: 1; def f(x), do: x`) removes the `;` after it, and the report's diff
   shows the rest of the line.
+- A mutant of a call written with a space before its parenthesized last argument
+  (`abs (x)`, `max a, (b)`) is reported over the whole call. Its range stopped inside the
+  argument's parentheses, so the patched source kept a stray `)`.
 - `--only` with a glob (`--only 'lib/*.ex'`) no longer aborts when `--since` leaves
   nothing to test. The pattern was looked up as a file name, so it read as missing.
 - A `--sandbox` path that names a symlink is refused when it ends in `/` or `/.` too.

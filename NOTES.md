@@ -13068,6 +13068,16 @@ parentheses, so they survive the patch.
   expression of a clause body) one column too far, over the line break, so the patch joined
   the next clause onto it. `NodeRange` ends it at its `:closing` + 2.
 
+**A call with no closing token ends at its last argument.** `abs (x)` is `abs((x))`:
+the call has no `)` of its own, and its range ended inside its argument's. A return-value
+mutant of `def f(x), do: abs (x)` was patched as `do: nil)`, an arithmetic one of
+`x + abs (x)` as `x - abs(x))`. The right spine followed only operators. It now follows the
+last argument of any call without a closing token, through a trailing keyword list to its
+last value, and stops at a node that has one, so a block's own `)` or `end` is never taken.
+A string or sigil that spans lines does not extend its parent: Sourceror counts its end
+column from its first line, and `def f(1), do: "a⏎b"`, which Sourceror ends correctly at
+the statement's `:end_of_expression`, would be moved by it.
+
 **A clause drop takes the `;` that follows it.** With another statement
 after the clause on its line (`def f(1), do: 1; def f(x), do: x`), deleting
 the clause alone would leave its `;` beside the previous statement's. The
