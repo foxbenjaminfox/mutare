@@ -15,9 +15,11 @@ defmodule Mutare.Coverage.DumpTest do
     H.unlabeled_table(),
     H.test_table(),
     H.wholefile_table(),
-    H.runs_table(),
     H.suites_table()
   ]
+
+  @census H.runtime(:fixture).selected_table
+  @this_file Path.relative_to_cwd(__ENV__.file)
 
   setup %{tmp_dir: dir} do
     # These fixture suites are unpartitioned even under `mix test --partitions`.
@@ -54,38 +56,73 @@ defmodule Mutare.Coverage.DumpTest do
     assert coverage.test_names == %{}
   end
 
-  test "the dump names every test file the suite ran, with the app whose suite loaded it", %{
-    path: path
-  } do
-    # The suite ending is the one running from the root, so its app directory is ".".
-    assert :ok = H.dump(:ignored_suite_result)
-    assert {:ok, coverage} = Coverage.read_dump(path, %{})
-    assert coverage.test_files[Path.relative_to_cwd(__ENV__.file)] == ["."]
-  end
-
-  test "a hit from a suite that included :skip keeps its file whole", %{
-    test: name,
-    path: path
-  } do
-    # The suite that claimed the module included `:skip`; names would replace that include.
-    for include_skip? <- [false, true] do
-      :ets.delete_all_objects(H.runs_table())
-      :ets.delete_all_objects(H.test_table())
-      :ets.insert(H.runs_table(), {SkipSuiteTest, "apps/web", include_skip?})
-      :ets.insert(H.test_table(), {{SkipSuiteTest, name, 7}})
-      assert :ok = H.dump(:ignored_suite_result)
-      assert {:ok, coverage} = Coverage.read_dump(path)
-      assert MapSet.member?(coverage.wholefile, 7) == include_skip?
+  describe "with a census of the test files Mix loaded" do
+    setup do
+      # What the helper's tracer fills as Mix requires each test file.
+      :ets.new(@census, [:named_table, :public, :set])
+      :ok
     end
-  end
 
-  test "a test module stays with the first suite to end after it loaded", %{path: path} do
-    # An umbrella's earlier app claimed it; Mix requires a file once per VM, so no later
-    # suite ran it, though its module is still loaded when that suite ends.
-    :ets.insert(H.runs_table(), {__MODULE__, "apps/web", false})
-    assert :ok = H.dump(:ignored_suite_result)
-    assert {:ok, coverage} = Coverage.read_dump(path, %{})
-    assert coverage.test_files[Path.relative_to_cwd(__ENV__.file)] == ["apps/web"]
+    test "the dump names each test file with the app whose suite loaded it", %{path: path} do
+      :ets.insert(@census, {@this_file, "apps/web"})
+      assert :ok = H.dump(:ignored_suite_result)
+      assert {:ok, coverage} = Coverage.read_dump(path, %{})
+      assert coverage.loaded_files == %{@this_file => "apps/web"}
+    end
+
+    test "the tracer notes a file Mix's worker starts, with the working directory" do
+      mix = self()
+      :persistent_term.put(H.runtime(:fixture).mix_pid_key, mix)
+      on_exit(fn -> :persistent_term.erase(H.runtime(:fixture).mix_pid_key) end)
+      file = Path.expand("some_test.exs", File.cwd!())
+
+      # The parallel compiler's worker, as it notes itself before requiring its file.
+      worker = fn given, started ->
+        Task.await(
+          Task.async(fn ->
+            Process.put(:elixir_compiler_info, {mix, self()})
+            Process.put(:elixir_compiler_file, given)
+            H.trace(:start, %{file: started})
+          end)
+        )
+      end
+
+      # A script the worker's file loads starts under another name.
+      assert :ok = worker.(file, Path.expand("loaded_by_it.exs", File.cwd!()))
+      assert :ets.tab2list(@census) == []
+
+      assert :ok = worker.(file, file)
+      assert :ets.tab2list(@census) == [{"some_test.exs", "."}]
+    end
+
+    test "a hit from a suite that included :skip keeps its file whole", %{
+      test: name,
+      path: path
+    } do
+      # Names would replace the include of the suite that loaded the file. Another app's
+      # include says nothing of this file's suite, unless no suite is known to have loaded it.
+      suite = &%{dirs: [], inherited_filters?: false, reason: nil, include_skip?: &1}
+      :ets.insert(H.attr_table(), {{__MODULE__, 7}})
+      :ets.insert(H.test_table(), {{__MODULE__, name, 7}})
+
+      for {loaded_by, web_skips?, other_skips?, whole?} <- [
+            {"apps/web", false, false, false},
+            {"apps/web", true, false, true},
+            {"apps/web", false, true, false},
+            {nil, false, false, false},
+            {nil, false, true, true}
+          ] do
+        :ets.delete_all_objects(@census)
+        if loaded_by, do: :ets.insert(@census, {@this_file, loaded_by})
+        :ets.insert(H.suites_table(), {"apps/web", suite.(web_skips?)})
+        :ets.insert(H.suites_table(), {"apps/other", suite.(other_skips?)})
+        assert :ok = H.dump(:ignored_suite_result)
+        assert {:ok, coverage} = Coverage.read_dump(path)
+
+        assert {loaded_by, web_skips?, other_skips?, MapSet.member?(coverage.wholefile, 7)} ==
+                 {loaded_by, web_skips?, other_skips?, whole?}
+      end
+    end
   end
 
   test "the dump records the test directories each suite used, as Mix computes them", %{
@@ -93,7 +130,13 @@ defmodule Mutare.Coverage.DumpTest do
   } do
     # Mutare's mix.exs sets no test_paths:, so Mix runs test/; the helper's own call notes an
     # app with no test file, whose suite never ends to note it.
-    empty = %{dirs: ["apps/empty/test"], inherited_filters?: false, reason: :respelled}
+    empty = %{
+      dirs: ["apps/empty/test"],
+      inherited_filters?: false,
+      reason: :respelled,
+      include_skip?: false
+    }
+
     :ets.insert(H.suites_table(), {"apps/empty", empty})
     assert :ok = H.dump(:ignored_suite_result)
     assert {:ok, coverage} = Coverage.read_dump(path, %{})
@@ -279,7 +322,7 @@ defmodule Mutare.Coverage.DumpTest do
   test "a case script without a Mix worker witness stays out of the census", %{path: path} do
     assert :ok = H.dump(:ignored_suite_result)
     assert {:ok, coverage} = Coverage.read_dump(path)
-    refute MapSet.member?(coverage.loaded_files, Path.relative_to_cwd(__ENV__.file))
+    assert coverage.loaded_files == %{}
   end
 
   test "recreated tables invalidate cached groups before the next dump", %{path: path} do

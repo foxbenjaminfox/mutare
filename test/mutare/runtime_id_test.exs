@@ -208,14 +208,13 @@ defmodule Mutare.RuntimeIdTest do
       by_test: %{"lib/b.ex" => %{1 => ["test b"]}},
       wholefile: %{"lib/b.ex" => [1]},
       test_names: %{"test/b_test.exs" => %{"lib/b.ex" => %{1 => [{"Elixir.BTest", "test b"}]}}},
-      loaded_files: ["test/a_test.exs", "test/b_test.exs"],
+      loaded_files: %{"test/a_test.exs" => ".", "test/b_test.exs" => "."},
       test_modules: %{"test/b_test.exs" => ["Elixir.BTest"]}
     }
 
     # Add the file and directory metadata to every dump written below.
     files = %{
       unrecorded: [],
-      test_files: %{"test/b_test.exs" => ["."]},
       suites: %{"." => ["test"]},
       unnarrowable: %{}
     }
@@ -230,9 +229,8 @@ defmodule Mutare.RuntimeIdTest do
              by_test: %{17 => MapSet.new(["test b"])},
              wholefile: MapSet.new([17]),
              test_names: %{"test/b_test.exs" => %{17 => MapSet.new([{"Elixir.BTest", "test b"}])}},
-             loaded_files: MapSet.new(["test/a_test.exs", "test/b_test.exs"]),
+             loaded_files: %{"test/a_test.exs" => ".", "test/b_test.exs" => "."},
              test_modules: %{"test/b_test.exs" => MapSet.new(["Elixir.BTest"])},
-             test_files: %{"test/b_test.exs" => ["."]},
              suites: %{"." => ["test"]},
              unnarrowable: %{}
            }
@@ -248,7 +246,7 @@ defmodule Mutare.RuntimeIdTest do
       payload
       |> Map.new(fn {field, _} -> {field, %{}} end)
       |> Map.merge(Map.take(payload, [:test_modules]))
-      |> Map.put(:loaded_files, [])
+      |> Map.put(:loaded_files, %{})
 
     for field <- Map.keys(payload) -- [:loaded_files, :test_modules] do
       field_only = Map.merge(empty, Map.take(payload, [field]))

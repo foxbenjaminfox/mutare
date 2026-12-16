@@ -46,7 +46,6 @@ defmodule Mutare.Coverage.HelperTemplate do
     unlabeled_table: :mutare_cov_unlabeled,
     test_table: :mutare_cov_test,
     wholefile_table: :mutare_cov_wholefile,
-    runs_table: :mutare_cov_runs,
     suites_table: :mutare_cov_suites,
     seen_key: :mutare_cov_seen,
     label_key: :mutare_cov_label,
@@ -78,7 +77,6 @@ defmodule Mutare.Coverage.HelperTemplate do
   @unlabeled_table @runtime.unlabeled_table
   @test_table @runtime.test_table
   @wholefile_table @runtime.wholefile_table
-  @runs_table @runtime.runs_table
   @suites_table @runtime.suites_table
   @seen_key @runtime.seen_key
   @label_key @runtime.label_key
@@ -106,7 +104,6 @@ defmodule Mutare.Coverage.HelperTemplate do
   def unlabeled_table, do: @unlabeled_table
   def test_table, do: @test_table
   def wholefile_table, do: @wholefile_table
-  def runs_table, do: @runs_table
   def suites_table, do: @suites_table
   def unrecorded_key, do: @unrecorded_key
   def dump_file, do: @dump_file
@@ -425,10 +422,7 @@ defmodule Mutare.Coverage.HelperTemplate do
     # so each write is the full union and the last app to finish wins. The path is absolute (set by
     # the probe) so a per-app cwd doesn't scatter N partial dumps. An error must overwrite any
     # earlier dump too: leaving that file in place would let the reader trust stale coverage.
-    # Mix reapplies the command line's filters *after* requiring the helpers.
-    includes = List.wrap(Application.get_env(:ex_unit, :include))
     note_suite()
-    attribute_test_modules(includes)
     File.write!(dump_path(), :erlang.term_to_binary(dump_payload()))
   end
 
@@ -444,16 +438,17 @@ defmodule Mutare.Coverage.HelperTemplate do
          {:ok, wholefile} <- table_entries(@wholefile_table),
          {:ok, attributed} <- table_entries(@attr_table),
          {:ok, tests} <- table_entries(@test_table),
-         {:ok, runs} <- table_entries(@runs_table),
          {:ok, suites} <- table_entries(@suites_table) do
       aggregate = group(for {id} <- aggregate, do: id)
       unlabeled = for {id} <- unlabeled, do: id
-      wholefile = group(wholefile_ids(wholefile, tests, runs))
+      loaded_files = loaded_files()
 
       # Every hit of a test also enters the module table, so these are all the modules the
       # dump places in a file: each is asked for its source once.
       sources =
         Map.new(for({{mod, _id}} <- attributed, uniq: true, do: mod), &{&1, source_file(&1)})
+
+      wholefile = group(wholefile_ids(wholefile, tests, sources, loaded_files, suites))
 
       # A module with no file to run makes each id it covered as uncertain as an unlabeled
       # hit: left out, the other files that cover the id would decide it alone.
@@ -482,11 +477,6 @@ defmodule Mutare.Coverage.HelperTemplate do
       {modules, required} = :persistent_term.get(@unrecorded_key, {[], []})
       unrecorded = Enum.uniq(test_files(modules) ++ test_helpers(required)) |> Enum.sort()
 
-      # Every test file the suite has run so far, each with the directory of the app whose
-      # suite loaded it, as `attribute_test_modules/1` claimed it. The runner checks these
-      # against the test directories it routes and narrows by.
-      test_files = test_files(Enum.filter(:erlang.loaded(), &test_module?/1), runs)
-
       %{
         aggregate: aggregate,
         by_file: Map.new(by_file, fn {file, ids} -> {file, group(ids)} end),
@@ -494,12 +484,11 @@ defmodule Mutare.Coverage.HelperTemplate do
         by_test: by_test,
         wholefile: wholefile,
         test_names: test_names,
-        loaded_files: loaded_files(),
+        loaded_files: loaded_files,
         test_modules: test_modules(sources),
         excluded: :persistent_term.get(@excluded_key, @none_excluded).files,
         miscounted: :persistent_term.get(@excluded_key, @none_excluded).miscounted,
         unrecorded: unrecorded,
-        test_files: test_files,
         suites: Map.new(suites, fn {app, suite} -> {app, suite.dirs} end),
         unnarrowable:
           for({app, suite} <- suites, suite.reason, into: %{}, do: {app, suite.reason})
@@ -518,7 +507,8 @@ defmodule Mutare.Coverage.HelperTemplate do
     end)
   end
 
-  # The test files the run loaded: the source of every ExUnit case module in a script that
+  # The test files the run loaded, each with the root-relative directory (`"."` for the
+  # root) of the app whose suite loaded it: the source of every ExUnit case module in a script that
   # `mix test` itself selected and required (`trace/2`), after the test helpers. A case module
   # compiled with the app (one in a support `.ex`, say) has a `.beam` on its code path and is
   # not a test file `mix test` runs. Whether or not anything it covered was instrumented, so
@@ -529,12 +519,13 @@ defmodule Mutare.Coverage.HelperTemplate do
   defp loaded_files do
     case :ets.whereis(@selected_table) do
       :undefined ->
-        []
+        %{}
 
       table ->
         for file <- scripts() -- :persistent_term.get(@helper_files_key, []),
-            :ets.member(table, file),
-            do: file
+            {^file, app} <- :ets.lookup(table, file),
+            into: %{},
+            do: {file, app}
     end
   end
 
@@ -560,13 +551,17 @@ defmodule Mutare.Coverage.HelperTemplate do
   # none of them is noted, which is the point of asking for the positive. The two keys are
   # the compiler's own; were they to move, nothing would be noted (NOTES "The probe's
   # census of test files").
+  #
+  # The file is noted with the working directory, which an umbrella sets to the app whose
+  # suite Mix is loading: no later reading can tell the apps apart, since Mix requires a
+  # file once per VM and a file two apps' test paths hold loads under the first of them only.
   def trace(:start, %{file: file}) do
     pid = self()
     mix = :persistent_term.get(@mix_pid_key, nil)
 
     if Process.get(:elixir_compiler_info) == {mix, pid} and
          Process.get(:elixir_compiler_file) == file do
-      :ets.insert(@selected_table, {relative(file)})
+      :ets.insert_new(@selected_table, {relative(file), relative(File.cwd!())})
     end
 
     :ok
@@ -625,15 +620,18 @@ defmodule Mutare.Coverage.HelperTemplate do
   # included, and the names Mix is given replace the helper's includes. So a test of a
   # suite that explicitly included `:skip` runs only with its file whole. (A name that
   # would run a test the suite *excludes* is the selection's to catch, from `excluded`.)
-  defp wholefile_ids(wholefile, tests, runs) do
+  # Which suite ran a test is its file's entry in the census; a test of a script outside
+  # the census has no suite to ask, so it is kept whole once any suite included `:skip`.
+  defp wholefile_ids(wholefile, tests, sources, loaded_files, suites) do
     ids = for {id} <- wholefile, do: id
-    keep_files = for {mod, _dir, true} <- runs, into: MapSet.new(), do: mod
+    skip_apps = for {app, %{include_skip?: true}} <- suites, do: app
 
-    if MapSet.size(keep_files) == 0 do
+    if skip_apps == [] do
       ids
     else
       for {{mod, _name, id}} <- tests,
-          MapSet.member?(keep_files, mod),
+          app = Map.get(loaded_files, sources[mod], :unknown),
+          app == :unknown or app in skip_apps,
           into: MapSet.new(ids),
           do: id
     end
@@ -651,24 +649,6 @@ defmodule Mutare.Coverage.HelperTemplate do
     for file <- required, Path.basename(file) == "test_helper.exs" do
       Path.relative_to(file, root)
     end
-  end
-
-  # `%{file => app dirs}`: each loaded test module's file, with the root-relative directory
-  # (`"."` for the root) of the suite that loaded it.
-  defp test_files(modules, runs) do
-    ran_in = Map.new(runs, fn {mod, dir, _include_skip?} -> {mod, dir} end)
-
-    Enum.reduce(modules, %{}, fn module, acc ->
-      case source_file(module) do
-        nil ->
-          acc
-
-        file ->
-          dirs = ran_in |> Map.get(module) |> List.wrap()
-          Map.update(acc, file, dirs, &(&1 ++ dirs))
-      end
-    end)
-    |> Map.new(fn {file, dirs} -> {file, dirs |> Enum.uniq() |> Enum.sort()} end)
   end
 
   defp test_module?(module), do: function_exported?(module, :__ex_unit__, 0)
@@ -1191,28 +1171,24 @@ defmodule Mutare.Coverage.HelperTemplate do
   defp test_dirs(config),
     do: config[:test_paths] || if(File.dir?("test"), do: ["test"], else: [])
 
-  # ---- Which app's suite ran each test module, and with which test paths ----------------------
+  # ---- What each app's suite ran with ---------------------------------------------------------
   #
   # An umbrella runs each app's suite in one VM, from the app's directory, and Mix's project stack
-  # holds the app's config while it does. Which app ran a test module is recorded nowhere else: a
-  # `test_paths:` read without the config Mix gives an umbrella child can name the wrong app, and
-  # Mix requires a file once per VM, so a file two apps' `test_paths:` share runs under the first of
-  # them only.
-  #
-  # `dump/1` runs as each suite ends (ExUnit keeps the first wrapped helper's `after_suite`
-  # callback across an umbrella's apps), so the test modules loaded by then that
-  # no earlier call claimed are the ones this suite loaded, and the working directory names its
-  # app.
+  # holds the app's config while it does. A `test_paths:` read without the config Mix gives an
+  # umbrella child can name the wrong directories, so the suite's own are noted as it runs.
+  # (Which app's suite loaded each test file is the census's to say: `trace/2`.)
 
   @doc false
   # Records the test directories the running suite uses, as Mix computes them (`Mix.Tasks.Test`:
   # a truthy `test_paths:`, or `test` when that directory exists), keyed by the suite's app
-  # directory, and why a narrowed run could not reproduce the suite, if it could not.
+  # directory, why a narrowed run could not reproduce the suite, if it could not, and whether
+  # the suite includes `:skip` (`wholefile_ids/5`).
   # Called by every helper Mutare wrapped, as it is evaluated, and by `dump/1` as each suite ends:
   # an app with no test file runs no suite but still requires its helpers, and an app whose
-  # helper another app already required evaluates none. Never raises, for the same reason as
-  # `attribute_test_modules/1`; a missing table leaves the app unrecorded, which the runner
-  # reads as unconfirmed.
+  # helper another app already required evaluates none. The suite's end has the last word
+  # on its includes: Mix reapplies the command line's filters *after* requiring the helpers.
+  # Never raises: `dump/1` must still write. A missing table leaves the app unrecorded, which
+  # the runner reads as unconfirmed.
   def note_suite do
     # A module held in a variable: the target's app does not depend on `:mix`, which a literal
     # remote call would warn about.
@@ -1239,10 +1215,13 @@ defmodule Mutare.Coverage.HelperTemplate do
           true -> nil
         end
 
+      includes = List.wrap(Application.get_env(:ex_unit, :include))
+
       suite = %{
         dirs: Enum.map(dirs, relative),
         inherited_filters?: inherited_filters?,
-        reason: reason
+        reason: reason,
+        include_skip?: Enum.any?(includes, &(&1 == :skip or match?({:skip, _}, &1)))
       }
 
       :ets.insert(@suites_table, {app, suite})
@@ -1277,21 +1256,5 @@ defmodule Mutare.Coverage.HelperTemplate do
 
     !!config[:test_load_filters] and
       Enum.any?(dirs, &(&1 |> Path.expand() |> Path.relative_to(cwd) != &1))
-  end
-
-  # Claims every loaded test module no earlier call claimed for the running suite's app
-  # directory, with whether that suite included `:skip` (`wholefile_ids/3`). Never raises:
-  # `dump/1` must still write, and a missing table is reported there.
-  defp attribute_test_modules(includes) do
-    dir = Path.relative_to(File.cwd!(), root())
-    include_skip? = Enum.any?(includes, &(&1 == :skip or match?({:skip, _}, &1)))
-
-    for module <- :erlang.loaded(), test_module?(module), not :ets.member(@runs_table, module) do
-      :ets.insert_new(@runs_table, {module, dir, include_skip?})
-    end
-
-    :ok
-  rescue
-    ArgumentError -> :ok
   end
 end

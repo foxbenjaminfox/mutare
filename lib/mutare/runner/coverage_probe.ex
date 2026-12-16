@@ -183,14 +183,14 @@ defmodule Mutare.Runner.CoverageProbe do
 
   @typedoc """
   What the probe saw of the suite, or `:unknown` when it degraded to run-all and left no
-  dump to read it from: `files`, each test file it ran with the directories of the apps
-  that ran it, `suites`, each app's directory with the test directories its suite
+  dump to read it from: `files`, each test file it loaded with the directory of the app
+  whose suite loaded it, `suites`, each app's directory with the test directories its suite
   used, and `unnarrowable`, the apps whose suite a narrowed run could not reproduce, each
   with why (see `Mutare.Coverage`).
   """
   @type tests_ran ::
           %{
-            files: %{Path.t() => [Path.t()]},
+            files: %{Path.t() => Path.t()},
             suites: %{Path.t() => [Path.t()]},
             unnarrowable: %{Path.t() => Coverage.unnarrowable()}
           }
@@ -248,7 +248,7 @@ defmodule Mutare.Runner.CoverageProbe do
   def unknown_exclusions(nil), do: @all_known
 
   def unknown_exclusions(%Coverage{loaded_files: files, excluded: excluded}) do
-    unknown = for file <- files, not match?(%{^file => %MapSet{}}, excluded), do: file
+    unknown = for {file, _app} <- files, not match?(%{^file => %MapSet{}}, excluded), do: file
 
     miscounts =
       for file <- unknown,
@@ -300,7 +300,7 @@ defmodule Mutare.Runner.CoverageProbe do
 
   def tests_ran(%Coverage{} = coverage),
     do: %{
-      files: coverage.test_files,
+      files: coverage.loaded_files,
       suites: coverage.suites,
       unnarrowable: coverage.unnarrowable
     }
@@ -310,14 +310,15 @@ defmodule Mutare.Runner.CoverageProbe do
   narrowed to its mutant's app and that app's dependents (`Mutare.TestSelection.narrow_to_app/3`,
   `scopes` from `Mutare.Project.app_test_scopes/5`), and each staged selection kept staged only
   where its first stage is small next to the run it stands before: its files at most a quarter
-  of the test files (`loaded_files`, the probe's census) the broad stage would run. A whole-suite
+  of the test files (`loaded_files`, the probe's census, each with its app) the broad stage would run. A whole-suite
   kill stops at its first failure, so what it costs over a first-stage kill is loading, and
   running ahead of the killer, the files the first stage leaves out; a survivor pays for the
   first stage on top of the whole suite. Run-all passes through: it is narrowed per mutant as
   it runs. Pure.
   """
-  @spec scoped(selection(), Schema.t(), %{optional(atom()) => [Path.t()]}, MapSet.t(Path.t())) ::
-          selection()
+  @spec scoped(selection(), Schema.t(), %{optional(atom()) => [Path.t()]}, %{
+          Path.t() => Path.t()
+        }) :: selection()
   def scoped({:run_all, _degrade} = selection, _schema, _scopes, _loaded_files), do: selection
 
   def scoped({:selective, outcomes}, %Schema{sites: sites}, scopes, loaded_files) do
@@ -332,7 +333,7 @@ defmodule Mutare.Runner.CoverageProbe do
     # walks the census: once per distinct stage, not per mutant.
     broad_sizes =
       for({_id, {:staged, _first, broad}} <- narrowed, uniq: true, do: broad)
-      |> Map.new(&{&1, MapSet.size(broad_files(&1, loaded_files))})
+      |> Map.new(&{&1, broad_size(&1, loaded_files)})
 
     {:selective,
      Map.new(narrowed, fn {id, outcome} -> {id, worth_staging(outcome, broad_sizes)} end)}
@@ -346,10 +347,10 @@ defmodule Mutare.Runner.CoverageProbe do
 
   defp worth_staging(outcome, _broad_sizes), do: outcome
 
-  defp broad_files(:suite, loaded_files), do: loaded_files
+  defp broad_size(:suite, loaded_files), do: map_size(loaded_files)
 
-  defp broad_files({:app, dirs}, loaded_files) do
-    MapSet.filter(loaded_files, fn file ->
+  defp broad_size({:app, dirs}, loaded_files) do
+    Enum.count(loaded_files, fn {file, _app} ->
       Enum.any?(dirs, &String.starts_with?(file, String.trim_trailing(&1, "/") <> "/"))
     end)
   end

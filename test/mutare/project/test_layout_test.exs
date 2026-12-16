@@ -144,23 +144,20 @@ defmodule Mutare.Project.TestLayoutTest do
 
       # "." holds every relative file, but no absolute one: a file Mix loaded from outside
       # the root (a fixed absolute test path) is outside any layout.
-      ran_by = %{
-        "apps/core/spec/a_test.exs" => ["apps/core", "apps/web"],
-        "/checkout/spec/a.exs" => ["apps/core"]
+      loaded = %{
+        "apps/core/spec/a_test.exs" => "apps/web",
+        "/checkout/spec/a.exs" => "apps/core"
       }
 
-      assert TestLayout.misplaced(layout, ran_by) == [{"/checkout/spec/a.exs", ["apps/core"], []}]
+      assert TestLayout.misplaced(layout, loaded) == [{"/checkout/spec/a.exs", "apps/core", []}]
 
       narrow = %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: %{"." => ["spec"]}}
 
-      assert TestLayout.misplaced(narrow, %{
-               "spec/a_test.exs" => ["."],
-               "test/b_test.exs" => ["."]
-             }) ==
-               [{"test/b_test.exs", ["."], []}]
+      assert TestLayout.misplaced(narrow, %{"spec/a_test.exs" => ".", "test/b_test.exs" => "."}) ==
+               [{"test/b_test.exs", ".", []}]
     end
 
-    test "a file in one app's directory that another app's suite ran, alone or as well" do
+    test "a file in one app's directory that another app's suite ran" do
       # beta's test_paths, read without its config, missed the ../alpha/spec Mix gave it.
       layout = %TestLayout{
         test_alias: %Mutare.Project.TestAlias{},
@@ -169,21 +166,10 @@ defmodule Mutare.Project.TestLayoutTest do
 
       file = "apps/alpha/spec/a_test.exs"
 
-      assert TestLayout.misplaced(layout, %{file => ["apps/alpha"]}) == []
+      assert TestLayout.misplaced(layout, %{file => "apps/alpha"}) == []
 
-      assert TestLayout.misplaced(layout, %{file => ["apps/alpha", "apps/beta"]}) ==
-               [{file, ["apps/alpha", "apps/beta"], ["apps/alpha"]}]
-
-      assert TestLayout.misplaced(layout, %{file => ["apps/beta"]}) ==
-               [{file, ["apps/beta"], ["apps/alpha"]}]
-    end
-
-    test "a file no recorded suite ran, even inside the layout" do
-      layout = %TestLayout{test_alias: %Mutare.Project.TestAlias{}, paths: %{"." => ["test"]}}
-
-      assert TestLayout.misplaced(layout, %{"test/a_test.exs" => []}) == [
-               {"test/a_test.exs", [], ["."]}
-             ]
+      assert TestLayout.misplaced(layout, %{file => "apps/beta"}) ==
+               [{file, "apps/beta", ["apps/alpha"]}]
     end
 
     test "a file two apps' directories hold is where the layout says, run by either" do
@@ -193,7 +179,7 @@ defmodule Mutare.Project.TestLayoutTest do
         paths: %{"apps/a" => ["shared"], "apps/b" => ["shared"]}
       }
 
-      for ran_by <- [["apps/a"], ["apps/b"], ["apps/a", "apps/b"]],
+      for ran_by <- ["apps/a", "apps/b"],
           do: assert(TestLayout.misplaced(layout, %{"shared/x_test.exs" => ran_by}) == [])
     end
   end

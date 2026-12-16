@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A mutant whose covering tests sit in a test directory outside their app runs the whole
     suite, since `mix test` cannot run them by path from the root. So does one whose
     covering tests the probe saw run under an app other than the one whose directory holds
-    them, or whose path repeats the app prefix that Mix strips.
+    them, whose path repeats the app prefix that Mix strips, or whose test script Mix
+    loaded only because a helper or another test file required it.
   - Whole-suite runs are narrowed to each app's test directories only once the probe has
     seen every test file run by an app whose directories hold it, and every app's suite
     use the directories Mutare read. A narrowed run must also include every file
@@ -112,7 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     cause, `:unrecorded_tests`, and the `{:coverage_done, summary}` phase event carries
     `umbrella?`, a new count, `unroutable`, and `unscoped_ids` for the mutants that an
     `app_scoped?` umbrella could not narrow. The live display marks those `whole suite`.
-  - `Mutare.Coverage.t` now also requires `test_files`, `suites` and `unnarrowable`.
+  - `Mutare.Coverage.t` now also requires `suites` and `unnarrowable`, and its
+    `loaded_files` maps each test file the probe saw Mix load to the directory of the app
+    whose suite loaded it.
   - `Mutare.Project.TestLayout` carries the project's `test` alias (`:test_alias`, a
     `Mutare.Project.TestAlias` or `{:opaque, reason}`), `Mutare.Sandbox.prepare/4`
     returns the alias as the sandbox holds it, and `Mutare.Runner.Compile.run/3` returns

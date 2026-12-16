@@ -404,46 +404,40 @@ defmodule Mutare.ProjectTest do
     @apps for a <- [:core, :web], do: %{app: a, dir: "apps/#{a}"}
     @umbrella %Project{umbrella?: true, copy_root: "u", apps: @apps, mutate_scope: @apps}
 
-    # `ran_by`: the app directories whose suites the probe saw run each file.
-    defp routable?(ran_by, file), do: Project.test_file_routable?(@umbrella, ran_by, file)
+    # `loaded_files`: the directory of the app whose suite the probe saw load each file.
+    defp routable?(loaded_files, file),
+      do: Project.test_file_routable?(@umbrella, loaded_files, file)
 
-    test "a file under the one app that ran it is routed to that app" do
+    test "a file under the app that ran it is routed to that app" do
       assert routable?(
-               %{"apps/core/test/core_test.exs" => ["apps/core"]},
+               %{"apps/core/test/core_test.exs" => "apps/core"},
                "apps/core/test/core_test.exs"
              )
 
       assert routable?(
-               %{"apps/web/spec/unit/web_test.exs" => ["apps/web"]},
+               %{"apps/web/spec/unit/web_test.exs" => "apps/web"},
                "apps/web/spec/unit/web_test.exs"
              )
 
       # An app root that is its own test path: the file is under the app, unlike the directory.
-      assert routable?(%{"apps/core/core_test.exs" => ["apps/core"]}, "apps/core/core_test.exs")
+      assert routable?(%{"apps/core/core_test.exs" => "apps/core"}, "apps/core/core_test.exs")
     end
 
     test "a file outside the app that ran it, or under another app's directory, is not" do
       refute routable?(
-               %{"integration spec/core_test.exs" => ["apps/core"]},
+               %{"integration spec/core_test.exs" => "apps/core"},
                "integration spec/core_test.exs"
              )
 
       # web's test path inside core: Mix would hand it to core, which never ran it.
       refute routable?(
-               %{"apps/core/web_spec/web_test.exs" => ["apps/web"]},
+               %{"apps/core/web_spec/web_test.exs" => "apps/web"},
                "apps/core/web_spec/web_test.exs"
              )
     end
 
-    test "a file two apps ran is not, since the probe may have seen it cover a mutant as the other" do
-      refute routable?(
-               %{"apps/web/spec/web_test.exs" => ["apps/core", "apps/web"]},
-               "apps/web/spec/web_test.exs"
-             )
-    end
-
-    test "a file the probe recorded no app running is not" do
-      refute routable?(%{"apps/core/test/a_test.exs" => []}, "apps/core/test/a_test.exs")
+    test "a file the probe did not see Mix load is not" do
+      # A case script a test helper or another test file loaded: Mix did not select it.
       refute routable?(%{}, "apps/core/test/a_test.exs")
     end
 
@@ -455,23 +449,23 @@ defmodule Mutare.ProjectTest do
             {"spec/apps/core/c_test.exs", true}
           ] do
         file = Path.join("apps/core", relative)
-        assert routable?(%{file => ["apps/core"]}, file) == expected
+        assert routable?(%{file => "apps/core"}, file) == expected
       end
     end
 
     test "inherited filters keep a file from the app that ran it, and no other app's" do
       file = "apps/core/test/c_test.exs"
-      ran_by = %{file => ["apps/core"]}
+      loaded = %{file => "apps/core"}
 
-      refute Project.test_file_routable?(@umbrella, ran_by, file, %{
+      refute Project.test_file_routable?(@umbrella, loaded, file, %{
                "apps/core" => :inherited_filters
              })
 
-      assert Project.test_file_routable?(@umbrella, ran_by, file, %{
+      assert Project.test_file_routable?(@umbrella, loaded, file, %{
                "apps/web" => :inherited_filters
              })
 
-      assert Project.test_file_routable?(@umbrella, ran_by, file, %{"apps/core" => :respelled})
+      assert Project.test_file_routable?(@umbrella, loaded, file, %{"apps/core" => :respelled})
     end
 
     test "only a colon component Mix parses as a line filter makes a path unroutable" do
@@ -486,7 +480,7 @@ defmodule Mutare.ProjectTest do
           ] do
         assert Project.test_file_routable?(single, %{}, path) == literal?
         file = Path.join("apps/core", path)
-        assert routable?(%{file => ["apps/core"]}, file) == literal?
+        assert routable?(%{file => "apps/core"}, file) == literal?
       end
     end
 

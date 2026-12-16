@@ -1242,9 +1242,9 @@ defmodule Mutare.UmbrellaTest do
     # Check this probe's root-relative paths and ownership directly.
     assert {:ok, coverage} = Mutare.Coverage.read_dump(Path.join(sandbox, "mutare_cov.terms"))
 
-    assert coverage.test_files == %{
-             "apps/core/test/core_test.exs" => ["apps/core"],
-             "apps/web/test/web_test.exs" => ["apps/web"]
+    assert coverage.loaded_files == %{
+             "apps/core/test/core_test.exs" => "apps/core",
+             "apps/web/test/web_test.exs" => "apps/web"
            }
   end
 

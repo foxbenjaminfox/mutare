@@ -51,10 +51,12 @@ defmodule Mutare.Coverage do
 
   The dump also describes test discovery:
 
-    * `:loaded_files` — every test file the run loaded: the source of each ExUnit case
-      module in a script `mix test` itself selected and required, whether or not its
-      tests covered anything. A case script loaded any other way — by a test helper,
-      or from inside a test file — is not one.
+    * `:loaded_files` — `%{test_file => app directory}`: every test file the run loaded,
+      root-relative (absolute for one outside the root), with the root-relative directory
+      of the app whose suite loaded it (`"."` for a single app). A test file is the source
+      of an ExUnit case module in a script `mix test` itself selected and required,
+      whether or not its tests covered anything. A case script loaded any other way — by
+      a test helper, or from inside a test file — is not one.
     * `:test_modules` — `%{test_file => [module]}`: the test modules of each file that
       the run saw cover something, which any run of that file starts. Every file of
       `:by_file` has at least one: a hit is placed in a file through its test module. A
@@ -69,24 +71,22 @@ defmodule Mutare.Coverage do
   `Mutare.Runner.CoverageProbe` reconciles them all. A valid empty aggregate means
   no emitted mutant was covered. The helper writes an explicit error if any
   capture table is missing, so lost capture data cannot masquerade as zero hits,
-  and it always writes all twelve required keys — a dump missing one is malformed, not a
+  and it always writes all eleven required keys — a dump missing one is malformed, not a
   partial capture, and is rejected like any other wrong shape.
 
-  Four keys name files and directories rather than ids. `:unrecorded` lists the test
+  Three more keys name files and directories rather than ids. `:unrecorded` lists the test
   files and helpers that ran before recording began
   (`Mutare.Coverage.Recorder.tables_ast/1` explains when). It never reaches a `t:t/0`: a
   dump that names any is incomplete, so `read_dump/2` returns
   `{:error, {:unrecorded_tests, files}}` instead, and the probe degrades to run-all.
-  `:test_files` maps every test file the suite ran, root-relative (absolute for one
-  outside the root), to the root-relative directory of the app whose suite loaded it
-  (`"."` for a single app; none when the probe could not tell). `:suites` maps the
-  directory of each app whose helper Mutare wrapped, or whose suite ran after one, to
-  the test directories Mix gave that suite. `:unnarrowable` maps each suite a narrowed
-  run could fail to reproduce to the reason (`t:unnarrowable/0`). The runner routes each
-  selected file to the app that ran it, and narrows whole-suite runs only when every file
-  ran where its test directories say and every app's suite used the directories Mutare
-  read. An unnarrowable app then keeps the whole suite for itself and for each app it
-  depends on (`Mutare.Project.app_test_scopes/5`).
+  `:suites` maps the directory of each app whose helper Mutare wrapped, or whose suite ran
+  after one, to the test directories Mix gave that suite. `:unnarrowable` maps each suite
+  a narrowed run could fail to reproduce to the reason (`t:unnarrowable/0`). The runner
+  routes each selected file to the app `:loaded_files` says loaded it, and narrows
+  whole-suite runs only when every such file loaded where its test directories say and
+  every app's suite used the directories Mutare read. An unnarrowable app then keeps the
+  whole suite for itself and for each app it depends on
+  (`Mutare.Project.app_test_scopes/5`).
 
   What these keys can take for granted is that the suite ran as the `test` task runs it
   and no other way: a sandbox `mix test` runs no alias the project wrote
@@ -114,7 +114,7 @@ defmodule Mutare.Coverage do
   require Logger
 
   @typedoc """
-  The decoded dump. Keyed by mutant id throughout, but for `test_files`, `suites` and
+  The decoded dump. Keyed by mutant id throughout, but for `loaded_files`, `suites` and
   `unnarrowable`:
 
     * `aggregate` — the process-agnostic hit set (no-coverage detection).
@@ -126,7 +126,8 @@ defmodule Mutare.Coverage do
     * `wholefile` — ids `:tests` must keep at file granularity due to a
       `setup_all`/`on_exit`, or a suite that included `:skip`.
     * `test_names` — per test file, the covering tests in `by_test`, each by module and name.
-    * `loaded_files` — the test files the run loaded.
+    * `loaded_files` — each test file the run loaded → the directory of the app whose
+      suite loaded it.
     * `test_modules` — per test file, its test modules that covered something: at least
       one for every file of `by_file`, and so for every file a selection names.
     * `excluded` — per test file the run loaded, the names of the tests its configuration
@@ -135,7 +136,6 @@ defmodule Mutare.Coverage do
       reading of the suite's filters gave `derived` excluded tests and ExUnit counted
       `counted`. `:tests` selection reads it, since naming a test re-includes every
       excluded test of that name in the files it runs.
-    * `test_files` — every test file the suite ran → the app directories that ran it, sorted.
     * `suites` — each app directory the probe saw → the test directories its suite used.
     * `unnarrowable` — the app directories among `suites` whose suite a narrowed run could
       not reproduce, each with why (`t:unnarrowable/0`).
@@ -149,10 +149,9 @@ defmodule Mutare.Coverage do
           test_names: %{
             String.t() => %{Mutare.RuntimeId.t() => MapSet.t(Mutare.TestSelection.test_id())}
           },
-          loaded_files: MapSet.t(String.t()),
+          loaded_files: %{String.t() => String.t()},
           test_modules: %{String.t() => MapSet.t(String.t())},
           excluded: %{String.t() => excluded()},
-          test_files: %{String.t() => [String.t()]},
           suites: %{String.t() => [String.t()]},
           unnarrowable: %{String.t() => unnarrowable()}
         }
@@ -183,7 +182,6 @@ defmodule Mutare.Coverage do
     :test_names,
     :loaded_files,
     :test_modules,
-    :test_files,
     :suites,
     :unnarrowable
   ]
@@ -257,11 +255,10 @@ defmodule Mutare.Coverage do
          by_test: by_test,
          wholefile: wholefile,
          test_names: test_names,
-         loaded_files: MapSet.new(decoded.loaded_files),
+         loaded_files: decoded.loaded_files,
          test_modules:
            Map.new(decoded.test_modules, fn {file, modules} -> {file, MapSet.new(modules)} end),
          excluded: excluded(decoded),
-         test_files: decoded.test_files,
          suites: decoded.suites,
          unnarrowable: decoded.unnarrowable
        }}
@@ -362,7 +359,6 @@ defmodule Mutare.Coverage do
            loaded_files: loaded_files,
            test_modules: test_modules,
            unrecorded: unrecorded,
-           test_files: test_files,
            suites: suites,
            unnarrowable: unnarrowable
          } = dump
@@ -371,7 +367,7 @@ defmodule Mutare.Coverage do
          map_of?(Map.get(dump, :excluded, %{}), &is_binary/1, &names?/1) and
          map_of?(Map.get(dump, :miscounted, %{}), &is_binary/1, &counts?/1) and
          map_of?(test_names, &is_binary/1, &grouped?(&1, fn tests -> test_ids?(tests) end)) and
-         names?(loaded_files) and
+         map_of?(loaded_files, &is_binary/1, &is_binary/1) and
          map_of?(test_modules, &is_binary/1, &names?/1) and
          grouped_ids?(unlabeled) and
          grouped_ids?(wholefile) and
@@ -379,7 +375,6 @@ defmodule Mutare.Coverage do
          placed?(by_file, test_modules) and
          grouped?(by_test, &names?/1) and
          names?(unrecorded) and
-         map_of?(test_files, &is_binary/1, &names?/1) and
          map_of?(suites, &is_binary/1, &names?/1) and
          map_of?(unnarrowable, &is_binary/1, &(&1 in @unnarrowable)),
        do: :ok,

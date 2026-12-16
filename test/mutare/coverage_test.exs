@@ -55,10 +55,9 @@ defmodule Mutare.CoverageTest do
       by_test: %{},
       wholefile: %{},
       test_names: %{},
-      loaded_files: [],
+      loaded_files: %{},
       test_modules: %{},
       unrecorded: [],
-      test_files: %{},
       suites: %{},
       unnarrowable: %{}
     }
@@ -81,14 +80,13 @@ defmodule Mutare.CoverageTest do
             nil => %{1 => [{"Elixir.ATest", "test alpha"}, {"Elixir.ATest", "test beta"}]}
           }
         },
-        loaded_files: ["test/a_test.exs", "test/b_test.exs"],
+        loaded_files: %{"test/a_test.exs" => ".", "test/b_test.exs" => "."},
         test_modules: %{
           "test/a_test.exs" => ["Elixir.ATest"],
           "test/b_test.exs" => ["Elixir.BTest"],
           "test/c_test.exs" => []
         },
         unrecorded: [],
-        test_files: %{"test/a_test.exs" => ["."], "test/b_test.exs" => ["."]},
         suites: %{"." => ["test"]},
         unnarrowable: %{"apps/a" => :respelled}
       }
@@ -128,7 +126,7 @@ defmodule Mutare.CoverageTest do
 
       assert {:ok,
               %{
-                test_files: %{"test/a_test.exs" => ["."], "test/b_test.exs" => ["."]},
+                loaded_files: %{"test/a_test.exs" => ".", "test/b_test.exs" => "."},
                 suites: %{"." => ["test"]},
                 unnarrowable: unnarrowable
               }} = Coverage.read_dump(path)
@@ -259,8 +257,8 @@ defmodule Mutare.CoverageTest do
             {"wholefile-ungrouped", %{wholefile: [1]}},
             {"unrecorded-not-a-list", %{unrecorded: %{}}},
             {"unrecorded-not-names", %{unrecorded: [:"test/a_test.exs"]}},
-            {"test_files-a-list", %{test_files: ["test/a_test.exs"]}},
-            {"test_files-dirs-not-names", %{test_files: %{"test/a_test.exs" => [:root]}}},
+            {"loaded_files-a-list", %{loaded_files: ["test/a_test.exs"]}},
+            {"loaded_files-app-not-a-name", %{loaded_files: %{"test/a_test.exs" => :root}}},
             {"suites-a-list", %{suites: [{".", ["test"]}]}},
             {"suites-dirs-not-names", %{suites: %{"." => [:test]}}},
             {"unnarrowable-a-list", %{unnarrowable: ["."]}},

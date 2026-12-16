@@ -5774,6 +5774,29 @@ everything loaded would leave an earlier app's test files out of the census. The
 are the compiler's own, not an interface. Should a release move them, no script is
 recognised and no mutant is staged: slower, never wrong.
 
+**The census says which app's suite loaded each file** (2026-12-16). An umbrella's routing
+and its layout check need, for each test file, the app whose suite ran it ("Test paths are
+read from Mix"). They first read a second census, taken as each suite ended: every loaded
+ExUnit module no earlier suite had claimed, with the working directory. Both answered
+"which test files did the suite run" from different events, and they disagreed on the
+scripts Mix did not select, which the first left out and the second counted as test files.
+The tracer's event is the better one for the app as well. It fires while Mix requires the
+file, when the working directory is that app's, and it is the file's, where the claim was
+a module's and had to assume that whatever was loaded by a suite's end, that suite loaded.
+So the tracer notes the directory with the file, `loaded_files` maps each file to it, and
+the claim and its table are gone. Whether a suite included `:skip`, which the claim also
+carried for each module, moved to the record of the suite (`HelperTemplate.note_suite/0`),
+and a test's suite is its file's app.
+
+What that costs is two cases widening. A case script a helper or another test file loads
+is in no census, so in an umbrella a mutant only its tests cover runs the whole suite;
+naming such a file to Mix need not run it, so it was routed on trust before. And should
+the compiler's keys move, every umbrella file is unroutable and
+`TestLayout.misplaced/2` has nothing to check, which leaves the narrowing to
+`TestLayout.unconfirmed_suites/2`: that check asks for each suite's positive word, and
+equal directories show a suite ran them whole. Both are slower, never wrong, and
+Mutare's own umbrella tests assert per-test selections, so a moved key fails them.
+
 ### Configurable mutators — `{module, opts}` `[done]`
 A custom mutator can be **parametrized**: a `:mutators` entry may be `{module, opts}`
 (not just a bare module/family atom). `Mutare.Mutators.resolve/1` now resolves every
@@ -16919,7 +16942,7 @@ the layout can be wrong about it. With `test_paths:` chosen from config, discove
 `../alpha/spec` in beta. The probe's helper was wrapped and its files lay in the layout, so
 nothing looked amiss, and a mutant only beta's run of the file killed survived, routed to
 alpha. So the probe now records which app ran each file. Routing reads that record, never
-the layout. A file the probe did not see run under exactly one app is not routable.
+the layout. A file the probe did not see an app's suite load is not routable.
 
 Mix removes the app prefix with `String.trim_leading/2`, which removes every leading
 copy. With `test_paths: ["apps/core/spec"]` in core, `apps/core/apps/core/spec/c_test.exs`
@@ -16960,13 +16983,15 @@ directory, which an umbrella sets to the running app's, on each `:module_started
 found a test alias passing `--formatter` (`test --formatter ExUnit.CLIFormatter`) lost
 all of it: Mix configures ExUnit again after requiring the helper, and a formatter given on
 the command line replaces the list the helper extended (`Mix.Tasks.Test.formatter_opts/1`).
-No file had an app, so none was routable and nothing narrowed. The event is now the end of
-each suite. ExUnit keeps `after_suite` callbacks across an umbrella's apps, so the first
-wrapped helper's dump runs for every subsequent suite. Each helper checks the callback
-list before adding it. Registering it unconditionally gave the last app in a 50-app
-umbrella 50 scans of its files and loaded modules. Each helper still notes its suite
-at load time, even when no test runs. The dump claims for the working directory every
-loaded test module no earlier suite claimed (`:ets.insert_new/2`). Both single-app
+No file had an app, so none was routable and nothing narrowed. The second used the end of
+each suite: ExUnit keeps `after_suite` callbacks across an umbrella's apps, so the first
+wrapped helper's dump runs for every subsequent suite, and it claimed for the working
+directory every loaded test module no earlier suite had claimed. The event is now the
+file's own, Mix requiring it, which the helper's compiler tracer sees ("The probe's census
+of test files"). The suite's end still records the suite itself. Each helper checks the
+callback list before adding the dump. Registering it unconditionally gave the last app in
+a 50-app umbrella 50 scans of its files and loaded modules. Each helper still notes its
+suite at load time, even when no test runs. Both single-app
 and umbrella routing check for a colon component that parses as a positive line number.
 Mix reads `spec:2:cases/a_test.exs` as `spec`, line 2, and `test/mail:delivery_test.exs`
 as a literal filename (`ExUnit.Filters.parse_paths/1`).
@@ -17115,8 +17140,8 @@ run to the wrong directories, and the mutant survived when tried that way. A fir
 turned the narrowing off for this one degrade. A second review found the case it missed:
 when every app is misread, no helper Mutare wrapped runs at all, the probe degrades with no
 dump (`:enoent`), and the narrowing went ahead. So narrowing now needs the probe's positive
-word instead of the absence of one particular failure. The dump lists every test file the
-suite ran (each loaded ExUnit module's source), each with the apps the probe saw run it,
+word instead of the absence of one particular failure. The dump lists every test file Mix
+loaded (`Coverage`'s `loaded_files`), each with the app whose suite loaded it,
 and `Mutare.Runner` narrows an umbrella's whole-suite runs only when every one ran under
 an app whose test directories hold it (`TestLayout.misplaced/2`). A first version asked
 only that every file lie in *some* app's directories, which the alpha/beta layout above

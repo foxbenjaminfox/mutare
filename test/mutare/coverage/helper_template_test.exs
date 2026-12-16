@@ -140,7 +140,6 @@ defmodule Mutare.Coverage.HelperTemplateTest do
           H.unlabeled_table(),
           H.test_table(),
           H.wholefile_table(),
-          H.runs_table(),
           H.suites_table()
         ] do
       if :ets.whereis(t) != :undefined, do: :ets.delete(t)

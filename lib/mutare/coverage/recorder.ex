@@ -497,7 +497,6 @@ defmodule Mutare.Coverage.Recorder do
             :unlabeled_table,
             :test_table,
             :wholefile_table,
-            :runs_table,
             :suites_table
           ],
           do: Map.fetch!(runtime, key)
@@ -596,9 +595,7 @@ defmodule Mutare.Coverage.Recorder do
   excluded (`HelperTemplate.suite_finished/2`). The same point marks what the helper loaded: a case module's script loaded by
   then is no test file of the suite's census. And there the helper's compiler tracer
   starts, before Mix requires the test files, to identify each file Mix hands a compiler
-  worker (`HelperTemplate.trace/2`).
-
-  The dump notes which app's suite loaded each test module as each suite ends.
+  worker, and the app whose suite it is loading (`HelperTemplate.trace/2`).
   """
   @spec after_suite_ast() :: Macro.t()
   def after_suite_ast do

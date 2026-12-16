@@ -144,22 +144,22 @@ defmodule Mutare.Project.TestLayout do
 
   @doc """
   The test files the probe ran somewhere other than where `layout` places them, in order,
-  each as `{file, ran_by, owners}`. `ran_by` maps each test file (root-relative, or
-  absolute for one outside the root) to the directories of the apps whose suites ran it,
-  as the probe recorded them; `owners` are the apps whose test directories hold the file.
-  A file is misplaced when an app outside `owners` ran it, or when the probe could not
-  tell who ran it (`ran_by` empty): the layout then misreads where some app's tests live.
-  Mix requires a file once per VM, so a file several apps' directories hold runs under
-  the first of them only, which is where the layout says.
+  each as `{file, ran_by, owners}`. `loaded_files` maps each test file (root-relative, or
+  absolute for one outside the root) to the directory of the app whose suite loaded it,
+  `ran_by`, as the probe recorded it (`Mutare.Coverage`'s `loaded_files`); `owners` are
+  the apps whose test directories hold the file. A file is misplaced when an app outside
+  `owners` ran it: the layout then misreads where some app's tests live. Mix requires a
+  file once per VM, so a file several apps' directories hold runs under the first of them
+  only, which is where the layout says.
   """
-  @spec misplaced(t(), %{String.t() => [String.t()]}) :: [
-          {String.t(), [String.t()], [String.t()]}
+  @spec misplaced(t(), %{String.t() => String.t()}) :: [
+          {String.t(), String.t(), [String.t()]}
         ]
-  def misplaced(%__MODULE__{} = layout, ran_by) do
-    for {file, dirs} <- Enum.sort(ran_by),
+  def misplaced(%__MODULE__{} = layout, loaded_files) do
+    for {file, ran_by} <- Enum.sort(loaded_files),
         owners = owners(layout, file),
-        dirs == [] or not Enum.all?(dirs, &(&1 in owners)),
-        do: {file, dirs, owners}
+        ran_by not in owners,
+        do: {file, ran_by, owners}
   end
 
   @doc """

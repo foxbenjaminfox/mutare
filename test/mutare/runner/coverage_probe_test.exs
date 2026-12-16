@@ -45,7 +45,7 @@ defmodule Mutare.Runner.CoverageProbeTest do
   defp schema(ids, file \\ "lib/a.ex"),
     do: %Schema{sites: Enum.map(ids, &%Site{id: &1, file: file})}
 
-  defp loaded_files(n), do: MapSet.new(for i <- 1..n, do: "test/t#{i}_test.exs")
+  defp loaded_files(n), do: Map.new(for i <- 1..n, do: {"test/t#{i}_test.exs", "."})
 
   describe "select/3 — :tests mode narrows to covering test cases" do
     test "a narrowable id selects covering files and test names" do
@@ -141,9 +141,8 @@ defmodule Mutare.Runner.CoverageProbeTest do
           by_test: %{},
           wholefile: MapSet.new(),
           test_names: %{},
-          loaded_files: MapSet.new(for name <- ~w(a b c d), do: "test/#{name}_test.exs"),
+          loaded_files: Map.new(for name <- ~w(a b c d), do: {"test/#{name}_test.exs", "."}),
           test_modules: %{},
-          test_files: %{},
           suites: %{},
           unnarrowable: %{},
           excluded: excluded
@@ -244,15 +243,19 @@ defmodule Mutare.Runner.CoverageProbeTest do
       core = for i <- 1..2, do: "apps/core/test/c#{i}_test.exs"
       admin = for i <- 1..20, do: "apps/admin/test/a#{i}_test.exs"
 
+      census = fn core, admin ->
+        Map.merge(Map.new(core, &{&1, "apps/core"}), Map.new(admin, &{&1, "apps/admin"}))
+      end
+
       # One file of the app's two is half of what the broad stage runs, though not of the
       # umbrella's twenty-two: the app's run alone decides.
       assert {:selective, %{3 => {:app, ["apps/core/test"]}}} =
-               CoverageProbe.scoped(selection, schema, scopes, MapSet.new(core ++ admin))
+               CoverageProbe.scoped(selection, schema, scopes, census.(core, admin))
 
       core = for i <- 1..4, do: "apps/core/test/c#{i}_test.exs"
 
       assert {:selective, %{3 => {:staged, {:files, _}, {:app, ["apps/core/test"]}}}} =
-               CoverageProbe.scoped(selection, schema, scopes, MapSet.new(core ++ admin))
+               CoverageProbe.scoped(selection, schema, scopes, census.(core, admin))
     end
 
     test "both modes stage whole files for mixed setup, named and unlabeled hits" do

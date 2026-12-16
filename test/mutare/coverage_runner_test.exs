@@ -50,7 +50,7 @@ defmodule Mutare.CoverageRunnerTest do
     assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: [:arithmetic])
     assert File.read!(outside) == "keep"
     assert {:ok, coverage} = Coverage.read_dump(Path.join(sandbox, Recorder.dump_file()))
-    assert coverage.loaded_files == MapSet.new(["test/calc_test.exs"])
+    assert coverage.loaded_files == %{"test/calc_test.exs" => "."}
     assert [%Result{status: :killed, selection: :tests}] = run.results
   end
 

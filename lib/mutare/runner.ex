@@ -440,7 +440,7 @@ defmodule Mutare.Runner do
             else: %{}
 
         selection =
-          CoverageProbe.scoped(prepared.selection, schema, scopes, prepared.loaded_files)
+          CoverageProbe.scoped(prepared.selection, schema, scopes, loaded_files(prepared))
 
         cap = prepared.cap
 
@@ -602,7 +602,6 @@ defmodule Mutare.Runner do
       selection: found.selection,
       tests_ran: found.tests_ran,
       unroutable: found.unroutable,
-      loaded_files: found.loaded_files,
       test_modules: found.test_modules,
       unknown_exclusions: found.unknown_exclusions,
       cap: timeout_cap(baseline_ms, schema, options),
@@ -679,7 +678,6 @@ defmodule Mutare.Runner do
       selection: selection,
       tests_ran: tests_ran,
       unroutable: unroutable,
-      loaded_files: if(coverage, do: coverage.loaded_files, else: MapSet.new()),
       test_modules: if(coverage, do: coverage.test_modules, else: %{}),
       unknown_exclusions: CoverageProbe.unknown_exclusions(coverage),
       probe_ms: probe_ms,
@@ -703,6 +701,10 @@ defmodule Mutare.Runner do
       do: run_baseline(on_phase, sandbox, options, opts),
       else: {:ok, nil}
   end
+
+  # The probe's census of test files, which a run-all selection has none of.
+  defp loaded_files(%{tests_ran: :unknown}), do: %{}
+  defp loaded_files(%{tests_ran: %{files: files}}), do: files
 
   # A file-level selection must run its test files the way the probe ran them.
   defp route({:run_all, _degrade} = probed, :unknown, _project), do: {probed, 0}
@@ -782,7 +784,7 @@ defmodule Mutare.Runner do
         do: id
   end
 
-  # Whether the probe confirmed `layout`: every test file it saw Mix run, it saw run by an
+  # Whether the probe confirmed `layout`: every test file it saw Mix load, it saw loaded by an
   # app whose test directories in the layout hold it (`TestLayout.misplaced/2`), and in an
   # umbrella, every app's suite used the test directories the layout gives it
   # (`TestLayout.unconfirmed_suites/2`). Only a confirmed layout may narrow an umbrella's
@@ -867,12 +869,9 @@ defmodule Mutare.Runner do
       "#{file} outside the test directories Mutare uses, so a test script there that a " <>
         "mutant breaks counts as a harness error"
 
-  defp misplaced_file({file, [], _owners}),
-    do: "#{file} without recording which app's suite ran it"
-
   defp misplaced_file({file, ran_by, owners}),
     do:
-      "#{file} in the suite of #{Enum.join(ran_by, ", ")}, but Mutare read it as a test of " <>
+      "#{file} in the suite of #{ran_by}, but Mutare read it as a test of " <>
         Enum.join(owners, ", ")
 
   # A complete run applies the harness-error abort guard; an early stop
