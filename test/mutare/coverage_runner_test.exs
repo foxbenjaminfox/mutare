@@ -269,7 +269,8 @@ defmodule Mutare.CoverageRunnerTest do
     test "an alias's setup tasks run once per partition, and no mix test runs them again" do
       # The task before `test` appends its partition to a log. Every `mix test` once ran it:
       # the baseline, the probe, and each mutant. Now only the setup does, and the sandbox's
-      # alias keeps the `test` entry with its arguments.
+      # alias keeps the `test` entry with its arguments, but for `--warnings-as-errors`:
+      # kept, it would fail every run on the test file's unused variable.
       log =
         ~S|File.write!(~c(setup.log), System.get_env(~s(MIX_TEST_PARTITION), ~s(none)) <> ~s(,), [:append])|
 
@@ -281,7 +282,8 @@ defmodule Mutare.CoverageRunnerTest do
 
             def project do
               [app: :alias_setup, version: "0.1.0",
-               aliases: [test: [#{inspect(~s(run --no-start -e "#{log}"))}, "test --exclude wip"]]]
+               aliases: [test: [#{inspect(~s(run --no-start -e "#{log}"))},
+                                "test --warnings-as-errors --exclude wip"]]]
             end
           end
           """,
@@ -290,7 +292,11 @@ defmodule Mutare.CoverageRunnerTest do
           "test/calc_test.exs" => """
           defmodule CalcTest do
             use ExUnit.Case
-            test "loose add", do: assert(is_integer(Calc.add(2, 3)))
+            test "loose add" do
+              unused = 1
+              assert(is_integer(Calc.add(2, 3)))
+            end
+
             test "loose sub", do: assert(is_integer(Calc.sub(2, 3)))
 
             @tag :wip

@@ -1,5 +1,6 @@
 defmodule Mutare.Project.TestAliasTest do
   use ExUnit.Case, async: true
+  use PropCheck
 
   alias Mutare.Project.TestAlias
 
@@ -37,7 +38,6 @@ defmodule Mutare.Project.TestAliasTest do
             {"test --partitions 2", "--partitions"},
             {"test --only integration", "--only"},
             {"test --formatter ExUnit.CLIFormatter", "--formatter"},
-            {"test --warnings-as-errors", "--warnings-as-errors"},
             {"test --exit-status 3", "--exit-status"},
             {"test --no-start test/unit", "test/unit"},
             {"test spec/calc_test.exs:3", "spec/calc_test.exs:3"},
@@ -49,6 +49,36 @@ defmodule Mutare.Project.TestAliasTest do
         assert TestAlias.classify(["ecto.create", entry]) ==
                  {:opaque, {:test_argument, argument}}
       end
+    end
+
+    test "arguments a sandbox run is better off without are left out of the entry" do
+      assert TestAlias.classify(["ecto.create", "test --warnings-as-errors"]) ==
+               {:steps, ["ecto.create"], "test"}
+
+      # What stays is spelled so that Mix splits it into the same arguments.
+      entry = ~s(test --color --exclude "slow 'db' tests" --warnings-as-errors --trace)
+
+      assert {:steps, [], kept} = TestAlias.classify([entry])
+
+      assert OptionParser.split(kept) ==
+               ["test", "--exclude", "slow 'db' tests", "--trace"]
+
+      # An empty argument is one the reader counts only where a space follows its quotes.
+      for entry <- [
+            ~s(test --include "" --warnings-as-errors),
+            ~s(test --color --include '' --trace)
+          ] do
+        assert {:steps, [], kept} = TestAlias.classify([entry])
+        assert ["test", "--include", "" | _] = OptionParser.split(kept)
+      end
+
+      # Only as a flag of its own: here it is the value `--include` lacks.
+      assert TestAlias.classify(["test --include --color"]) ==
+               {:opaque, {:test_argument, "--include"}}
+
+      # An entry with nothing to leave out stays as the project wrote it.
+      entry = ~s(test   --exclude "slow tests")
+      assert TestAlias.classify([entry]) == {:steps, [], entry}
     end
 
     test "a setup entry is whatever the alias wrote: Mix runs it, not `mix do`" do
@@ -114,6 +144,31 @@ defmodule Mutare.Project.TestAliasTest do
              "Take --partitions out of the alias"
 
     assert TestAlias.remedy({".", :function}) =~ "task strings ending in `test`"
+  end
+
+  property "spell/1 writes any of a task string's arguments back as Mix would split them" do
+    # Every way a task string can quote and escape: the characters `OptionParser.split/1`
+    # treats specially, beside two it does not. Which arguments are kept follows a seed.
+    # A list, not a tuple: PropCheck takes a failing pair for a parallel state-machine
+    # counterexample and crashes reporting it.
+    forall [chars, seed] <- [list(oneof([?a, ?-, ?\s, ?', ?", ?\\])), list(boolean())] do
+      case split(List.to_string(chars)) do
+        {:ok, argv} ->
+          keep = Stream.cycle(seed ++ [true])
+          kept = for {argument, true} <- Enum.zip(argv, keep), do: argument
+          OptionParser.split(TestAlias.spell(kept)) == kept
+
+        :error ->
+          true
+      end
+    end
+  end
+
+  # A string with an unclosed quote is no task string: Mix raises on it too.
+  defp split(string) do
+    {:ok, OptionParser.split(string)}
+  rescue
+    RuntimeError -> :error
   end
 
   test "describe/1 says why in words a message can end on" do

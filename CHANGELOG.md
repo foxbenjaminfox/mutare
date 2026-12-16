@@ -61,11 +61,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written as task strings that end in `test` (`["ecto.create --quiet", "ecto.migrate
   --quiet", "test"]`) is taken apart: the tasks before `test` run once, before the
   baseline (once per partition under `--partition-db`), and every later `mix test` runs
-  the `test` task with the arguments the alias gave it. An umbrella app's alias is read
-  the same way, and the setup runs as `mix test` ran it: a recursive task in its app, any
-  other at the root and once, the apps in the order Mix reaches them. Any other alias (a
-  function, tasks after `test`, several `test` entries, an argument to `test` that Mutare
-  does not let through, such as `--partitions`, `--formatter` or a path) stays in place:
+  the `test` task with the arguments the alias gave it (but for `--warnings-as-errors`
+  and `--color`, which a sandbox run is better off without). An umbrella app's alias is
+  read the same way, and the setup runs as `mix test` ran it: a recursive task in its
+  app, any other at the root and once, the apps in the order Mix reaches them. Any other
+  alias (a function, tasks after `test`, several `test` entries, an argument to `test`
+  that Mutare does not let through, such as `--partitions`, `--formatter` or a path)
+  stays in place:
   Mutare takes no coverage, runs each mutant against the whole suite through the alias as
   the baseline ran it, keeps one worker under `MIX_TEST_PARTITION`, and says why and how
   to get selection back. `test_alias:` in `.mutare.exs` states an alias for Mutare to use

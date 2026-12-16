@@ -17425,6 +17425,17 @@ alias opaque. Parsing with Mix's own switch table was not an option (it is priva
 `Mix.Tasks.Test`), and without it a positional path cannot be told from an option's value,
 which is why an unknown option cannot simply be passed through.
 
+**Two arguments are dropped, not refused.** `--warnings-as-errors` was one of the cases
+above, and an unreadable alias is costly: no coverage, the whole suite for every mutant.
+It is also common in an alias, and the sandbox has no use for it. The code is compiled
+once, before any mutant is selected, so a warning says nothing about a mutant; the flag
+can only fail a run whose tests pass, as it did for the path Mix warned about. So the
+sandbox's `test` entry is the alias's without it, and without `--color`, which only adds
+escape codes to output Mutare reads for itself. Dropping is for an argument Mutare knows
+to be a flag and knows the sandbox is better off without. It is not a way to let an
+unknown one through. The entry is respelled from its remaining arguments (`TestAlias.spell/1`),
+which a property holds to what `OptionParser.split/1` reads back.
+
 **What it costs.**
 
 - *Setup runs once per run, not once per `mix test`.* An alias that resets state before

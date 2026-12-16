@@ -23,7 +23,10 @@ defmodule Mutare.Project.TestAlias do
 
   An alias Mutare cannot take apart is **opaque**, for the whole project: a function, no
   `test` entry or several, tasks after `test`, or an argument to `test` outside the short
-  list that cannot change which tests a selection runs (`@flags`, `@valued`). The run then
+  list that cannot change which tests a selection runs (`@flags`, `@valued`). Two more
+  arguments are accepted and left out of the sandbox's entry, `--warnings-as-errors` and
+  `--color`: neither decides what a test does, and each gets in a sandbox run's way
+  (`@dropped`). The run then
   keeps the alias, takes no coverage, and runs every mutant on the invocation the baseline
   ran. `.mutare.exs` can state the alias instead (`from_option/2`, `test_alias:`), in the
   same grammar, for the project as a whole.
@@ -74,6 +77,13 @@ defmodule Mutare.Project.TestAlias do
             --no-archives-check --no-elixir-version-check)
   @valued ~w(--include --exclude --seed --max-cases --timeout)
 
+  # Arguments the sandbox's `test` entry leaves out, since a sandbox run is better off
+  # without them and no verdict rests on either. `--warnings-as-errors` fails a run whose
+  # tests pass: the code is compiled once, before any mutant is selected, so its warnings
+  # say nothing about a mutant, and a warning about a path Mutare hands Mix would count
+  # as a kill. `--color` dresses the output Mutare reads.
+  @dropped ~w(--warnings-as-errors --color)
+
   @doc """
   Take one project's alias apart: `:none` where it has none, the setup tasks and the
   `test` entry, or why it cannot be read.
@@ -90,7 +100,7 @@ defmodule Mutare.Project.TestAlias do
         {:opaque, :no_test}
 
       [test] ->
-        with :ok <- test_arguments(test), do: {:steps, setup, test}
+        with {:ok, test} <- test_entry(test), do: {:steps, setup, test}
 
       [_test | after_test] ->
         if Enum.any?(after_test, &(task(&1) == "test")),
@@ -101,25 +111,56 @@ defmodule Mutare.Project.TestAlias do
 
   defp task(entry), do: entry |> OptionParser.split() |> List.first()
 
-  defp test_arguments(entry) do
-    case unreadable(tl(OptionParser.split(entry))) do
-      nil -> :ok
-      argument -> {:opaque, {:test_argument, argument}}
+  # The `test` entry as the sandbox keeps it: as written, or without its `@dropped`
+  # arguments.
+  defp test_entry(entry) do
+    [task | arguments] = OptionParser.split(entry)
+
+    case kept(arguments, []) do
+      {:ok, ^arguments} -> {:ok, entry}
+      {:ok, kept} -> {:ok, spell([task | kept])}
+      {:unreadable, argument} -> {:opaque, {:test_argument, argument}}
     end
   end
 
-  defp unreadable([]), do: nil
-  defp unreadable([flag | rest]) when flag in @flags, do: unreadable(rest)
+  defp kept([], kept), do: {:ok, Enum.reverse(kept)}
+  defp kept([flag | rest], kept) when flag in @flags, do: kept(rest, [flag | kept])
+  defp kept([flag | rest], kept) when flag in @dropped, do: kept(rest, kept)
 
-  defp unreadable([option, value | rest]) when option in @valued,
-    do: if(String.starts_with?(value, "-"), do: option, else: unreadable(rest))
+  defp kept([option, value | rest], kept) when option in @valued do
+    if String.starts_with?(value, "-"),
+      do: {:unreadable, option},
+      else: kept(rest, [value, option | kept])
+  end
 
-  defp unreadable([argument | rest]) do
+  defp kept([argument | rest], kept) do
     case String.split(argument, "=", parts: 2) do
-      [option, _value] when option in @valued -> unreadable(rest)
-      _ -> argument
+      [option, _value] when option in @valued -> kept(rest, [argument | kept])
+      _ -> {:unreadable, argument}
     end
   end
+
+  @doc false
+  # A task string that `OptionParser.split/1`, which is how Mix reads an alias entry,
+  # splits into `argv`. Outside quotes a backslash escapes a space or a quote and nothing
+  # else, so those are the characters to escape. An empty argument is a pair of quotes,
+  # which the reader counts only once a space follows them, so one that comes last takes
+  # a trailing space. Exact for what `test_entry/1` gives it, some of the arguments a
+  # task string was split into, in order: such an argument ends in a backslash only
+  # where the string did. The match holds it to that.
+  @spec spell([String.t()]) :: String.t()
+  def spell(argv) do
+    spelled = Enum.map_join(argv, " ", &spell_argument/1)
+    spelled = if List.last(argv) == "", do: spelled <> " ", else: spelled
+
+    ^argv = OptionParser.split(spelled)
+    spelled
+  end
+
+  defp spell_argument(""), do: ~s("")
+
+  defp spell_argument(argument),
+    do: String.replace(argument, [" ", "'", "\""], fn c -> "\\" <> c end)
 
   @doc """
   The alias of a project as discovery read it: the root's, and each umbrella app's beside
