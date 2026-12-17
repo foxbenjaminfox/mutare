@@ -727,6 +727,21 @@ defmodule Mutare.UmbrellaTest do
              ["apps/alpha/lib/alpha.ex", "apps/beta/lib/beta.ex"]
 
     assert Enum.all?(run.results, &(&1.selection == :tests and &1.status == :killed))
+
+    # With the paths alone, Mutare asks Mix for the alias, and that read fails as the
+    # first did. Nothing then says what the alias is: the run goes on, with no selection.
+    test_pid = self()
+
+    assert {:ok, run} =
+             Mutare.run(over.umbrella,
+               sandbox: over.sandbox,
+               mutators: @probe,
+               test_paths: [alpha: ["test"]],
+               on_phase: &send(test_pid, &1)
+             )
+
+    assert Enum.all?(run.results, &(&1.selection == :suite and &1.status == :killed))
+    assert_received {:coverage_done, %{degrade: %{cause: :test_alias, reason: :unread}}}
   end
 
   test "an app whose suite runs fewer test directories than Mutare read is not narrowed" do

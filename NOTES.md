@@ -17328,9 +17328,12 @@ leaves it unset, in every run alike.
 
 Two things this costs. A project whose `:default_target` gives both tasks the same
 target is refused too, though its tasks agree, because discovery would read its
-`test_paths:` under the host. And a `test_paths:` list in `.mutare.exs` still skips discovery, so no `mix.exs` is
-evaluated before the sandbox and nothing checks: where `compile` and `test` differ, the
-one compile builds for one target and each `mix test` reads the project under the other.
+`test_paths:` under the host. And a `test_paths:` list in `.mutare.exs` still skips
+discovery, so nothing checks: where `compile` and `test` differ, the one compile builds
+for one target and each `mix test` reads the project under the other. (With no
+`test_alias:` beside the list, the alias is still asked of Mix, and such a project's is
+left unread, which costs the selection but stops nothing: "The `test` alias is read,
+not run".)
 `mix_eval_test` holds the refusals, and `project_mix_target_env_test` a whole run under
 the remedy.
 
@@ -17358,7 +17361,9 @@ the refusal of an unknown key lists the names that are valid. Three choices:
   `TestLayout.read/3` joins, folds and refuses what leaves the project.
 - **It replaces the read, it does not amend it.** An override merged into Mix's answer
   would still need the eval to succeed, which is the case the override exists for. So
-  with a map no `mix.exs` is evaluated before the sandbox, as with a single app's list.
+  with a map no `mix.exs` is evaluated for the paths, as with a single app's list. (The
+  alias is asked of Mix separately unless `.mutare.exs` states it, and that read may
+  fail: "The `test` alias is read, not run".)
 - **An app left out gets Mix's default,** `test/` when the app has that directory, read
   from the filesystem. The map then names only the apps whose tests live elsewhere, and
   one entry is enough to turn the read off.
@@ -17481,12 +17486,33 @@ which a property holds to what `OptionParser.split/1` reads back.
 - *Setup under a mutant is gone.* A mutant that only a setup task would trip (a seed
   script calling mutated code) is now `:no_coverage` unless a test covers it. Setup is
   not a test.
-- *A `test_paths:` override leaves the alias unread.* It exists to keep Mutare from
-  evaluating `mix.exs`, which is where the alias is read, so such a run is opaque
-  (`:unread`) until `.mutare.exs` states the alias too: `test_alias: [...]`, one list in
-  the alias's grammar, standing for the root's alias and every app's. Its setup runs at
-  the root. Per-app arguments cannot be stated that way; an entry such as
-  `"do --app web ecto.create"` reaches one app's setup.
+- *Setup leaves the VM of the tests.* Under `mix test` a setup task runs in the VM that
+  then runs the tests, so it can prepare that VM: set application env, start a process,
+  load code. Here the setup's own `mix` has exited before the baseline starts, and a
+  suite that relied on it is red where `mix test` is green. Nothing tells such a task
+  from `ecto.create` by its name, so nothing is detected. The failed baseline carries a
+  note that names the setup tasks and the two ways out (`TestAlias.red_baseline_note/1`):
+  do the work in `test_helper.exs`, or `test_alias: :keep` in `.mutare.exs`, which leaves
+  the alias whole and the run as opaque as a function alias leaves it (`:kept`). The
+  first version had neither. Review ran a task that sets an application env its test
+  reads: the run aborted on the suite's failure alone, and `test_alias:` took only the
+  readable grammar, so no setting kept the alias and the way out was to edit `mix.exs`.
+- *A `test_paths:` override does not bring the alias.* The override replaces the read of
+  the paths, and the alias came from that read. The first version left the alias unread
+  whenever the paths were named, since the override exists to keep Mutare from
+  evaluating `mix.exs`. But the override has a second use, a `mix.exs` that evaluates and
+  is misread, and that project lost its probe and its selection for naming one
+  directory. So a layout that came without an alias asks Mix for the alias alone
+  (`TestLayout.settle_alias/4`, `MixEval.read_alias/2`): the same eval, told to read no
+  test path, so that a path the full read refuses does not fail this one. Where it does
+  fail, or the project chooses a target the eval did not run under, the alias is
+  `:unread` and the run opaque until `.mutare.exs` states the alias too:
+  `test_alias: [...]`, one list in the alias's grammar, standing for the root's alias and
+  every app's. Its setup runs at the root. Per-app arguments cannot be stated that way;
+  an entry such as `"do --app web ecto.create"` reaches one app's setup. Only with both
+  stated is no `mix.exs` evaluated before the sandbox. A `mix.exs` that blocks when
+  evaluated alone holds the alias read until `--compile-timeout`, which is uncapped by
+  default; stating the alias is the way past that too.
 - *The hook can fail to apply without saying so.* `project_source/2` reports `:hooked`
   for a file that defines a module, and the hook itself checks, at compile time, that the
   module is a Mix project defining `project/0`. A `mix.exs` holding an unrelated module

@@ -121,18 +121,22 @@ defmodule Mutare.Options.Registry do
     |> Enum.uniq()
   end
 
-  # `nil` (the default) reads the project's `test` alias from Mix, with its test paths. A
-  # list states it instead, for the whole project, in the alias's own grammar: task
-  # strings, the last of them `test`. It has to be one Mutare can take apart, which is the
-  # point of stating it (`Mutare.Project.TestAlias`).
+  # `nil` (the default) reads the project's `test` alias from Mix, with its test paths or,
+  # where `:test_paths` names those, alone. A list states it instead, for the whole
+  # project, in the alias's own grammar: task strings, the last of them `test`. It has to
+  # be one Mutare can take apart, which is the point of stating it
+  # (`Mutare.Project.TestAlias`). `:keep` leaves the project's alias whole in the sandbox,
+  # for a suite that needs the alias's setup to run in the VM of its tests; the run then
+  # has no test selection.
   defp validate_test_alias!(nil), do: nil
+  defp validate_test_alias!(:keep), do: :keep
 
   defp validate_test_alias!(entries) do
     validate!(
       entries,
       fn e -> is_list(e) and e != [] and Enum.all?(e, &is_binary/1) end,
-      ":test_alias must be nil or a non-empty list of Mix task strings ending in \"test\", " <>
-        "as in " <> Mutare.Project.TestAlias.override_example()
+      ":test_alias must be nil, :keep, or a non-empty list of Mix task strings ending in " <>
+        "\"test\", as in " <> Mutare.Project.TestAlias.override_example()
     )
 
     case Mutare.Project.TestAlias.classify(entries) do
@@ -826,6 +830,7 @@ defmodule Mutare.Options.Registry do
   end
 
   defp show_test_alias(nil), do: "read from Mix"
+  defp show_test_alias(:keep), do: "kept as the project wrote it"
   defp show_test_alias(entries), do: Enum.join(entries, " → ")
 
   defp show_partition_env(nil), do: "(off)"

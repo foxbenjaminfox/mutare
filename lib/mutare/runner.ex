@@ -12,7 +12,7 @@ defmodule Mutare.Runner do
 
   Before the per-mutant loop the suite must pass with no mutant active, and a per-mutant test selection (`Mutare.Runner.CoverageProbe`) picks the test files each mutant needs (or marks it `:no_coverage`). One run usually does both: the coverage probe is itself a whole-suite run with no mutant active, so when it passes it stands for the baseline, and its time is the yardstick for the per-mutant cap. The plain, uninstrumented baseline (`Mutare.Runner.Baseline`) runs when that is not enough: when the probe fails (a red suite aborts, while coverage, being advisory, degrades to running everything), when `:baseline_runs` asks for a flakiness check, and when some mutant's selection is the whole suite, whose cap the probe's capture overhead would inflate. The baseline can be run more than once (`:baseline_runs`) to catch a flaky suite: runs that disagree abort with `:baseline_flaky` rather than let a flaky test manufacture false mutant kills. A consistently red baseline attempt can also be retried (`:baseline_retries`, default 0) to survive startup/load flakes without weakening `:baseline_runs`' mixed-outcome check. See those modules for the selection modes.
 
-  A project's `test` alias is read, not run for every mutant (`Mutare.Project.TestAlias`). The tasks it holds before `test` run once, ahead of the baseline, on each partition the mutants may use, and a failure there aborts with `:test_setup_failed`; every `mix test` after that runs the `test` task with the alias's arguments. An alias Mutare could not take apart stays in the sandbox instead: then no probe runs, only the plain baseline, and every mutant runs the alias as the baseline did.
+  A project's `test` alias is read, not run for every mutant (`Mutare.Project.TestAlias`). The tasks it holds before `test` run once, ahead of the baseline, on each partition the mutants may use, and a failure there aborts with `:test_setup_failed`; every `mix test` after that runs the `test` task with the alias's arguments. The setup therefore runs outside the VM of the tests, and a baseline that fails after it carries a note saying so (`TestAlias.red_baseline_note/1`). An alias Mutare could not take apart, or one `.mutare.exs` says to keep (`test_alias: :keep`), stays in the sandbox instead: then no probe runs, only the plain baseline, and every mutant runs the alias as the baseline did.
 
   ## Unanimous kill reruns
 
@@ -290,14 +290,16 @@ defmodule Mutare.Runner do
     else
       # Discovery evaluates the target's `mix.exs` files, as the compile does, so the
       # compile's wall-clock cap bounds it too.
+      eval_opts = [
+        schedulers: options.schedulers,
+        partition: Partitions.entry(options.partition_env, 1),
+        compile_cap: options.compile_timeout
+      ]
+
       layout =
         context.project
-        |> TestLayout.read(options.test_paths,
-          schedulers: options.schedulers,
-          partition: Partitions.entry(options.partition_env, 1),
-          compile_cap: options.compile_timeout
-        )
-        |> TestLayout.state_alias(context.project, options.test_alias)
+        |> TestLayout.read(options.test_paths, eval_opts)
+        |> TestLayout.settle_alias(context.project, options.test_alias, eval_opts)
 
       :ok = accept.(layout)
       lock = Sandbox.acquire_lock(root, context)
@@ -587,15 +589,36 @@ defmodule Mutare.Runner do
     end
   end
 
-  defp prepare(schema, sandbox, %Context{options: options} = context, %TestAlias{}, opts) do
+  defp prepare(
+         schema,
+         sandbox,
+         %Context{options: options} = context,
+         %TestAlias{} = test_alias,
+         opts
+       ) do
     on_phase = Context.hook(context, :on_phase)
 
     with {:ok, plain_ms} <- flakiness_baseline(on_phase, sandbox, options, opts),
          {:ok, found} <- covered(schema, sandbox, context, opts, plain_ms),
          {:ok, plain_ms} <- plain_timing(found, plain_ms, on_phase, sandbox, options, opts) do
       {:ok, prepared(found, plain_ms || found.probe_ms, schema, options)}
+    else
+      error -> setup_suspected(error, test_alias)
     end
   end
+
+  # A red baseline is the first sign of a suite that needs its alias's setup to have run
+  # in the tests' own VM, where `mix test` runs it and this run did not
+  # (`TestAlias.red_baseline_note/1`). The note follows the suite's output, where the
+  # reports show its tail.
+  defp setup_suspected({:error, :baseline_failed, output} = error, %TestAlias{} = test_alias) do
+    case TestAlias.red_baseline_note(test_alias) do
+      nil -> error
+      note -> {:error, :baseline_failed, String.trim_trailing(output) <> "\n\n" <> note}
+    end
+  end
+
+  defp setup_suspected(error, _test_alias), do: error
 
   defp prepared(found, baseline_ms, schema, options) do
     %{

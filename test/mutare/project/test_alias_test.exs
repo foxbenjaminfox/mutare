@@ -178,7 +178,29 @@ defmodule Mutare.Project.TestAliasTest do
     assert TestAlias.describe({"apps/web", {:test_argument, "--partitions"}}) =~
              "the `test` alias of apps/web gives `test` the argument --partitions"
 
-    assert TestAlias.describe(:unread) =~ "test_paths: in .mutare.exs"
+    assert TestAlias.describe(:unread) =~ "could not evaluate mix.exs to read the `test` alias"
+    assert TestAlias.describe(:kept) =~ "test_alias: :keep"
     assert TestAlias.describe({:unwrapped, "mix.exs", "it does not parse"}) =~ "mix.exs"
+  end
+
+  describe "red_baseline_note/1" do
+    test "names the setup tasks that ran apart from the tests, and the way to keep the alias" do
+      test_alias = %TestAlias{
+        projects: %{
+          "." => {["ecto.create --quiet"], "test"},
+          "apps/web" => {["ecto.create --quiet", "web.prep"], "test --no-start"},
+          "apps/core" => {[], "test"}
+        }
+      }
+
+      note = TestAlias.red_baseline_note(test_alias)
+      assert note =~ ~s|("ecto.create --quiet", "web.prep") once, in a `mix` of their own|
+      assert note =~ "test_alias: :keep"
+    end
+
+    test "an alias with no setup moved nothing, so there is nothing to say" do
+      assert TestAlias.red_baseline_note(%TestAlias{}) == nil
+      assert TestAlias.red_baseline_note(%TestAlias{projects: %{"." => {[], "test"}}}) == nil
+    end
   end
 end

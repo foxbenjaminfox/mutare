@@ -186,6 +186,13 @@ defmodule Mutare.Options.RegistryTest do
     assert rows["max_no_coverage"] == "1"
     assert rows["sandbox"] == "/tmp/mutare-sandbox"
     assert rows["reporters"] == "human (stdout), json (mutare.json)"
+
+    alias_row = fn value ->
+      Map.new(Registry.display_rows(Options.new(test_alias: value)))["test_alias"]
+    end
+
+    assert alias_row.(:keep) == "kept as the project wrote it"
+    assert alias_row.(["ecto.create --quiet", "test"]) == "ecto.create --quiet → test"
   end
 
   test "display_rows/1 requires a map-shaped option source" do

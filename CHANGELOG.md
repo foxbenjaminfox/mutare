@@ -22,8 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`test_paths: ["test", "spec"]`), an umbrella with a list per app, keyed by the name of
   the app's directory under `apps/` and each relative to that directory
   (`test_paths: [web: ["spec"]]`; an app left out gets Mix's default, `test/` when it has
-  one). Mutare then does not ask Mix, and the errors and warnings that come of a
-  failed or misread evaluation name the option. Mutare wraps the
+  one). Mutare then does not ask Mix for them, and the errors and warnings that come of
+  a failed or misread evaluation name the option. Mutare wraps the
   `test_helper.exs` in each of these directories with the selector and coverage bootstrap,
   so such a project gets coverage-based test selection instead of running the whole suite
   for every mutant. A mutation that breaks the compile of a test script in one of them
@@ -74,15 +74,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mutare takes no coverage, runs each mutant against the whole suite through the alias as
   the baseline ran it, keeps one worker under `MIX_TEST_PARTITION`, and says why and how
   to get selection back. `test_alias:` in `.mutare.exs` states an alias for Mutare to use
-  in place of the project's, in the same form; a project that names `test_paths:` there
-  states its alias too (`test_alias: ["test"]` when it has none), since Mutare then does
-  not evaluate `mix.exs`. A setup task that fails stops the run (`:test_setup_failed`).
+  in place of the project's, in the same form. A project that names `test_paths:` there
+  is still asked for its alias; where its `mix.exs` cannot be evaluated, it states the
+  alias too (`test_alias: ["test"]` when it has none), and with both stated Mutare
+  evaluates no `mix.exs` before the sandbox. A setup task that fails stops the run
+  (`:test_setup_failed`).
   **This changes runs of projects with a `test` alias.** Where the alias has setup, a
   setup task no longer runs before each mutant, so a suite that relied on the alias to
-  reset state between runs resets it in `test_helper.exs` instead. Where Mutare cannot
-  take the alias apart, the run has no coverage to file a mutant under `no_coverage`
-  with: a mutant no test reaches counts as a survivor, and the score falls by as much
-  until the alias is readable or stated. See "The `test` alias" in `mix help mutare`.
+  reset state between runs resets it in `test_helper.exs` instead. The setup also runs
+  in a `mix` of its own, not in the VM of the tests: a suite that needs what a setup task
+  leaves in that VM (application env, a started process) fails the baseline, whose
+  message says so, and either does that work in `test_helper.exs` or keeps the alias
+  whole with `test_alias: :keep`, which costs test selection. Where Mutare cannot
+  take the alias apart, or keeps it whole, the run has no coverage to file a mutant
+  under `no_coverage` with: a mutant no test reaches counts as a survivor, and the score
+  falls by as much until the alias is readable or stated. See "The `test` alias" in `mix help mutare`.
 - A call route may name a list of functions, a list of modules, or both, one route per
   module × name pair with the same arity and treatment:
   `{MyApp.Metrics, [:increment, :gauge], :skip}`, `{[Mixpanel, Segment], :track, :skip}`.
@@ -99,8 +105,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking: `Mutare.Sandbox.prepare/3` is now `prepare/4`.** Its new third argument is
   the project's `Mutare.Project.TestLayout`, which names the test directories whose helpers
-  it wraps. `Mutare.Project.TestLayout.read/3` builds one from the `:test_paths` option, as
-  a run does.
+  it wraps. `Mutare.Project.TestLayout.read/3` builds one from the `:test_paths` option,
+  and `settle_alias/4` settles its `test` alias from `:test_alias`, as a run does.
 - **Breaking: the functions that need the test paths now take them.**
   - `Mutare.Runner.AppGraph` is gone. `Mutare.Project.MixEval.read_graph/3` reads the
     umbrella's declared graph, and `app_test_scopes/3` is now

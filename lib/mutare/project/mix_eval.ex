@@ -67,6 +67,10 @@ defmodule Mutare.Project.MixEval do
   Test path discovery raises `Mutare.Project.TestPathsError` if Mix fails or omits
   the result. Failed or incomplete graph reads log a warning and return `:error`,
   so broad runs cover the whole umbrella.
+
+  `read_alias/2` runs the discovery eval for the alias alone, for a project whose test
+  paths `.mutare.exs` names: handed `alias` after the root, the snippet reads no test
+  path, and a read that fails leaves the alias unread instead of raising.
   """
 
   alias Mutare.{Project, Selector}
@@ -80,7 +84,7 @@ defmodule Mutare.Project.MixEval do
   @load_project """
   #{Macro.to_string(Invocation.owner_watch_ast())}
   #{Macro.to_string(Invocation.compile_watcher_ast())}
-  [root] = System.argv()
+  [root | asked] = System.argv()
   project_file = System.get_env("MIX_EXS") || "mix.exs"
   System.argv(["test"])
 
@@ -135,10 +139,15 @@ defmodule Mutare.Project.MixEval do
     end
   end
 
+  # Asked for the alias alone (`read_alias/2`), the eval reads no test path: `.mutare.exs`
+  # names them, and a path the project file gets wrong must not fail this read too.
   test_paths = fn ->
     paths =
-      Mix.Project.config()[:test_paths] ||
-        if File.dir?("test"), do: ["test"], else: []
+      if asked == ["alias"],
+        do: [],
+        else:
+          Mix.Project.config()[:test_paths] ||
+            if(File.dir?("test"), do: ["test"], else: [])
 
     Enum.map(paths, fn path ->
       folded = Path.expand(path)
@@ -239,20 +248,45 @@ defmodule Mutare.Project.MixEval do
     root = Path.expand(root)
 
     {output, status} =
-      eval(root, project_file, @paths_snippet, Keyword.put(opts, :project_root, root))
+      eval(root, project_file, @paths_snippet, [], Keyword.put(opts, :project_root, root))
 
     if Exit.success?(status), do: decode(output, project), else: fail!(project, status, output)
+  end
+
+  @doc """
+  Read `project`'s `test` alias alone, with the eval `read/2` runs, for a layout whose
+  test paths `.mutare.exs` names (`Mutare.Project.TestLayout.settle_alias/4`).
+
+  The override is also the way to run a project whose `mix.exs` Mutare cannot evaluate,
+  so a read that fails is no error here: the alias is then `{:opaque, :unread}`, as it is
+  when the project chooses a Mix target the eval did not run under, or when Mix and the
+  files disagree on whether this is an umbrella.
+  """
+  @spec read_alias(Project.t(), Invocation.run_opts()) :: TestAlias.read()
+  def read_alias(%Project{copy_root: root, project_file: project_file} = project, opts \\ []) do
+    root = Path.expand(root)
+
+    {output, status} =
+      eval(root, project_file, @paths_snippet, ["alias"], Keyword.put(opts, :project_root, root))
+
+    with true <- Exit.success?(status),
+         {payload, nil} <- facts(output),
+         {:ok, test_alias} <- test_alias(payload, project) do
+      test_alias
+    else
+      _unread -> {:opaque, :unread}
+    end
   end
 
   # `MIX_EXS` reaches the eval as it reaches every sandbox `mix`, so the target's `mix.exs`
   # reads it as `mix test` will show it. Mix's CLI reads it too, where the eval starts: the
   # project file is relative (`Mutare.Project`'s `project_file`) and the scratch directory
   # is empty, so the CLI finds no file there and loads no project.
-  defp eval(root, project_file, snippet, opts) do
+  defp eval(root, project_file, snippet, asked, opts) do
     with_scratch_dir(root, fn scratch ->
       Invocation.mix(
         scratch,
-        ["eval", "--no-mix-exs", snippet, root],
+        ["eval", "--no-mix-exs", snippet, root | asked],
         Selector.baseline(),
         Keyword.put(opts, :project_file, project_file)
       )
@@ -306,6 +340,7 @@ defmodule Mutare.Project.MixEval do
         Path.expand(sandbox),
         project_file,
         @graph_snippet,
+        [],
         Keyword.put(opts, :project_root, root)
       )
 
@@ -365,30 +400,38 @@ defmodule Mutare.Project.MixEval do
 
   # `Mutare.Project` tells an umbrella from the files; Mix disagreeing means one of them
   # misread the project, and neither answer can be trusted.
-  defp layout(payload, %Project{umbrella?: umbrella?, copy_root: root}) do
-    case {payload, umbrella?} do
-      {{:single, paths, test_alias}, false} ->
-        %TestLayout{
-          paths: %{"." => in_project!(".", paths)},
-          test_alias: TestAlias.from_project(reported(test_alias))
-        }
+  defp layout(payload, %Project{umbrella?: umbrella?, copy_root: root} = project) do
+    case {test_alias(payload, project), payload} do
+      {{:ok, test_alias}, {:single, paths, _alias}} ->
+        %TestLayout{paths: %{"." => in_project!(".", paths)}, test_alias: test_alias}
 
-      {{:umbrella, test_alias, apps}, true} ->
+      {{:ok, test_alias}, {:umbrella, _alias, apps}} ->
         %TestLayout{
           paths: Map.new(apps, fn {dir, paths, _alias} -> {dir, in_project!(dir, paths)} end),
-          test_alias:
-            TestAlias.from_project(
-              reported(test_alias),
-              for({dir, _paths, test_alias} <- apps, do: {dir, reported(test_alias)})
-            )
+          test_alias: test_alias
         }
 
-      _ ->
+      {:error, _payload} ->
         raise Mutare.Project.TestPathsError,
               "Mix and the files disagree on whether #{inspect(root)} is an umbrella " <>
                 "(the files say #{umbrella?})"
     end
   end
+
+  # The project's `test` alias as the eval reported it, or `:error` where Mix reported
+  # another kind of project than the files show.
+  defp test_alias({:single, _paths, test_alias}, %Project{umbrella?: false}),
+    do: {:ok, TestAlias.from_project(reported(test_alias))}
+
+  defp test_alias({:umbrella, test_alias, apps}, %Project{umbrella?: true}) do
+    {:ok,
+     TestAlias.from_project(
+       reported(test_alias),
+       for({dir, _paths, test_alias} <- apps, do: {dir, reported(test_alias)})
+     )}
+  end
+
+  defp test_alias(_payload, _project), do: :error
 
   # An alias as the eval reported it. The atom is spelled here so that it exists when the
   # line is decoded `:safe`.

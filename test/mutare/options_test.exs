@@ -206,11 +206,15 @@ defmodule Mutare.OptionsTest do
       end
     end
 
-    test "refuses what is not a list of strings" do
-      for bad <- [[], "test", [:test], [fn _ -> :ok end, "test"]] do
-        assert_raise ArgumentError, ~r/:test_alias must be nil or a non-empty list/, fn ->
-          Options.new(test_alias: bad)
-        end
+    test ":keep leaves the project's alias whole" do
+      assert Options.new(test_alias: :keep).test_alias == :keep
+    end
+
+    test "refuses what is neither :keep nor a list of strings" do
+      for bad <- [[], "test", [:test], [fn _ -> :ok end, "test"], :kept, true] do
+        assert_raise ArgumentError,
+                     ~r/:test_alias must be nil, :keep, or a non-empty list/,
+                     fn -> Options.new(test_alias: bad) end
       end
     end
 

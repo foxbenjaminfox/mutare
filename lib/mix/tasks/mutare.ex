@@ -364,11 +364,17 @@ defmodule Mix.Tasks.Mutare do
 
   The setup runs once per run, not once per mutant: a suite that relies on its alias to reset state before every `mix test` (an `ecto.drop` at the front, say) should reset it in `test_helper.exs` instead.
 
+  The setup also runs in a `mix` of its own, where `mix test` runs it in the VM that then runs the tests. A suite that needs what a setup task leaves in that VM (application env, a started process, loaded code) fails the baseline, which says so. Do that work in `test_helper.exs`, or keep the alias whole:
+
+      test_alias: :keep
+
+  A kept alias runs in every `mix test` as the project wrote it, and the run has no test selection, as with an alias Mutare cannot take apart.
+
   An alias has to be task strings, the last of them `test`, whose arguments are among `--no-start`, `--include`, `--exclude`, `--seed`, `--max-cases`, `--timeout`, `--trace`, `--no-color`, `--preload-modules`, `--no-compile` and the `--no-*-check` switches. (`--warnings-as-errors` and `--color` are accepted too, and left out of the sandbox's runs: neither decides what a test does.) Anything else Mutare cannot take apart: a function, tasks after `test`, `test` run twice, or an argument that chooses files or changes how the run reports (`--only`, `--partitions`, `--formatter`, a path). The run then keeps the alias and says so. It takes no coverage, so every mutant runs the whole suite through the alias, as the baseline did, and none is skipped as uncovered. To get test selection back, write the alias in the readable shape, or state one for Mutare alone in `.mutare.exs`, in the same grammar:
 
       test_alias: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]
 
-  The stated alias stands for the alias of the whole project (in an umbrella, the root's and every app's): its setup runs at the root, where an entry such as `"do --app my_app ecto.create --quiet"` reaches one app. A `test_paths:` entry in `.mutare.exs` keeps Mutare from evaluating `mix.exs`, so it cannot read the alias either; state it with `test_alias:` (`["test"]` for a project with none).
+  The stated alias stands for the alias of the whole project (in an umbrella, the root's and every app's): its setup runs at the root, where an entry such as `"do --app my_app ecto.create --quiet"` reaches one app. With `test_paths:` named in `.mutare.exs`, Mutare still asks `mix.exs` for the alias. Where it cannot evaluate the file, state the alias with `test_alias:` (`["test"]` for a project with none); with both stated, no `mix.exs` is evaluated before the sandbox is built.
 
   Only partition `1` is checked before the mutants run: a missing or unmigrated database for any other partition makes every mutant run there fail, and those failures are recorded as kills, inflating the score. After the run, Mutare takes each other partition's fastest kill and reruns its tests on that partition with no mutant active. If they fail (on every `--kill-runs` attempt, so a suite you have called flaky is given the same benefit of the doubt as its kills), or the application won't start, the same tests are run on partition `1`; if they pass there, Mutare warns that the partition's kills may be false. If they fail there too, the tests fail when run on their own, whatever the partition, and Mutare warns about that instead. Only one kill's tests are rerun, so a partition broken for some tests but not those may go unnoticed.
 
@@ -463,7 +469,8 @@ defmodule Mix.Tasks.Mutare do
         # where each app's tests live: omitted, as here, its `test_paths:` is read from its
         # mix.exs with one `mix eval`, and each test directory's test_helper.exs gets the
         # selector and coverage bootstrap. Named here, they are not asked of Mix: the way
-        # out for a mix.exs Mutare cannot evaluate, or misreads. A single app gives a list,
+        # out for a mix.exs Mutare cannot evaluate (state test_alias: too, below), or
+        # misreads. A single app gives a list,
         # each entry inside the project
         # test_paths: ["test", "integration"],
         # and an umbrella a list per app, keyed by the app's directory name under apps/,
@@ -476,6 +483,9 @@ defmodule Mix.Tasks.Mutare do
         # arguments. Stated here, for an alias Mutare cannot take apart (a function, say),
         # it stands for the alias of the whole project, in the same grammar
         # test_alias: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
+        # or kept whole, for a suite that needs the alias's setup to run in the VM of its
+        # tests: every `mix test` then runs the alias, and there is no test selection
+        # test_alias: :keep,
         # :tests runs only the individual test cases covering each mutant; :coverage
         # runs whole covering files (opt-out for stateful async:false suites); :full
         # runs the whole suite for every covered mutant

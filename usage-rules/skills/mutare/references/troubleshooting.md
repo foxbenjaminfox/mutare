@@ -145,15 +145,22 @@ suppressing the mutant.
   runs it whole. Write it as task strings ending in `test`
   (`test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]`), or leave the
   project's alias alone and state one for Mutare in `.mutare.exs` with `test_alias:`, in
-  the same form. A project that names `test_paths:` in `.mutare.exs` states `test_alias:`
-  beside it (`["test"]` when it has no alias), because Mutare then does not evaluate
-  `mix.exs`. The option covers the whole project: an umbrella whose apps need different
-  setup keeps it in their `mix.exs` aliases.
+  the same form. Where the line says Mutare could not evaluate `mix.exs` to read the
+  alias (a project that names `test_paths:` in `.mutare.exs` for that reason), state
+  `test_alias:` beside the paths (`["test"]` when it has no alias). The option covers
+  the whole project: an umbrella whose apps need different setup keeps it in their
+  `mix.exs` aliases. If the line names `test_alias: :keep`, the project chose to keep its
+  alias whole (next entry), and the whole suite per mutant is the price.
 - **Tests fail under Mutare that pass under `mix test`, in a project whose `test` alias
   sets something up.** Mutare runs the tasks before `test` once (once per partition
   under `--partition-db`), not before every mutant. A suite that relied on the alias to
   reset state between runs (`ecto.drop` then `ecto.create`, say) resets it in
   `test_helper.exs` instead. A setup task that fails stops the run and prints its output.
+  The setup also runs in a `mix` of its own, so a suite that needs what a setup task
+  leaves in the test VM (application env, a started process) fails the baseline, and the
+  message ends by saying so. Prefer moving that work into `test_helper.exs`, which keeps
+  test selection; `test_alias: :keep` in `.mutare.exs` keeps the alias whole instead, and
+  every mutant then runs the whole suite.
 - **Every mutant runs the whole suite, and the probe reports that it `ran <file> before
   any test helper Mutare wrapped`.** A helper or test script ran before recording
   began.
@@ -161,8 +168,7 @@ suppressing the mutant.
   where `.git` is absent. An umbrella app may also choose its paths from application
   config, which Mutare does not load when it reads them. Choose the paths independently
   of config or name them in `.mutare.exs` with `test_paths: ["test", "spec"]` for a
-  single app or `test_paths: [my_app: ["test", "spec"]]` for an umbrella (and state
-  `test_alias:` beside them, as above).
+  single app or `test_paths: [my_app: ["test", "spec"]]` for an umbrella.
 - **Whole-suite runs are not narrowed, and the probe reports that it ran a file `in the
   suite of <app>, but Mutare read it as a test of <other app>`.** Mutare read one app's
   `test_paths:` differently from `mix test`, again usually through application config, so

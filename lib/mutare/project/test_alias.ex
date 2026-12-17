@@ -31,6 +31,13 @@ defmodule Mutare.Project.TestAlias do
   ran. `.mutare.exs` can state the alias instead (`from_option/2`, `test_alias:`), in the
   same grammar, for the project as a whole.
 
+  Taking an alias apart moves its setup out of the VM the tests run in: under `mix test` a
+  setup task and the tests share one VM, and here the setup has a `mix` of its own, which
+  exits before the baseline starts. A suite that needs what a setup task leaves in that VM
+  (application env, a started process, loaded code) fails its baseline, and
+  `red_baseline_note/1` says so beside the failure. `test_alias: :keep` in `.mutare.exs`
+  is the way out: the alias stays whole, and opaque (`:kept`).
+
   NOTES "The `test` alias is read, not run".
   """
 
@@ -49,13 +56,16 @@ defmodule Mutare.Project.TestAlias do
   defstruct projects: %{}
 
   @typedoc """
-  Why an alias is opaque: `:unread` when no `mix.exs` was evaluated (a `test_paths:`
-  override without a `test_alias:` one), `{:unwrapped, file, reason}` when the sandbox
-  could not rewrite a project file, or the directory of the project whose alias it is
-  with what `classify/1` found.
+  Why an alias is opaque: `:unread` when it was not read from a `mix.exs` and
+  `.mutare.exs` states none (a `test_paths:` override, where the read of the alias alone
+  then failed: `Mutare.Project.TestLayout.settle_alias/4`), `:kept` when `.mutare.exs`
+  says to leave it whole (`test_alias: :keep`), `{:unwrapped, file, reason}` when the
+  sandbox could not rewrite a project file, or the directory of the project whose alias it
+  is with what `classify/1` found.
   """
   @type reason ::
           :unread
+          | :kept
           | {:unwrapped, Path.t(), String.t()}
           | {String.t(), why()}
 
@@ -196,6 +206,29 @@ defmodule Mutare.Project.TestAlias do
   def setup?(%__MODULE__{projects: projects}),
     do: Enum.any?(projects, fn {_dir, {setup, _test}} -> setup != [] end)
 
+  @doc """
+  What a red baseline may owe to the setup having run apart from the tests, as a
+  paragraph to put after the suite's output, or `nil` where no alias had setup to move.
+
+  The baseline is the first `mix test` after the setup's own `mix`, so it is where a suite
+  that needs a setup task's effect on the VM fails, and its output alone (an application
+  env unset, a process not started) does not point at the alias.
+  """
+  @spec red_baseline_note(t()) :: String.t() | nil
+  def red_baseline_note(%__MODULE__{projects: projects} = test_alias) do
+    if setup?(test_alias) do
+      tasks =
+        for {_dir, {setup, _test}} <- Enum.sort(projects), task <- setup, uniq: true, do: task
+
+      "Mutare ran the tasks this project's `test` alias lists before `test` " <>
+        "(#{Enum.map_join(tasks, ", ", &inspect/1)}) once, in a `mix` of their own, before " <>
+        "this run; `mix test` runs them in the VM its tests then run in. If a test needs " <>
+        "what one of them leaves in that VM (application env, a started process, loaded " <>
+        "code), have test_helper.exs do it, or keep the alias whole in .mutare.exs, which " <>
+        "costs test selection: test_alias: :keep"
+    end
+  end
+
   @doc "How a `.mutare.exs` states the alias: the text the messages quote."
   @spec override_example() :: String.t()
   def override_example,
@@ -207,6 +240,11 @@ defmodule Mutare.Project.TestAlias do
     do:
       "State the alias beside test_paths: in .mutare.exs (test_alias: [\"test\"] for a " <>
         "project that has none)."
+
+  def remedy(:kept),
+    do:
+      "Selection needs the alias taken apart: have test_helper.exs do what the tests need " <>
+        "done in their own VM, and take test_alias: :keep out of .mutare.exs."
 
   def remedy({:unwrapped, _file, _reason}),
     do: "Selection needs a mix.exs that defines its project module in a form Mutare can wrap."
@@ -225,8 +263,11 @@ defmodule Mutare.Project.TestAlias do
   @spec describe(reason()) :: String.t()
   def describe(:unread),
     do:
-      "test_paths: in .mutare.exs keeps Mutare from evaluating mix.exs, which is where " <>
-        "it reads the `test` alias"
+      "Mutare could not evaluate mix.exs to read the `test` alias, and .mutare.exs, " <>
+        "which names the test paths, states none"
+
+  def describe(:kept),
+    do: ".mutare.exs says to keep the project's `test` alias whole (test_alias: :keep)"
 
   def describe({:unwrapped, file, reason}),
     do: "Mutare could not rewrite #{file} in the sandbox to replace its `test` alias (#{reason})"

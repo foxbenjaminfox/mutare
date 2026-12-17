@@ -102,17 +102,27 @@ defmodule Mutare.Project.TestLayoutTest do
     end
   end
 
-  test "state_alias/3 puts the alias .mutare.exs states in place of what was read" do
+  # Asking Mix for the alias of a layout that came without one is
+  # `Mutare.Project.MixEvalTest`'s.
+  test "settle_alias/4 puts what .mutare.exs says of the alias in place of what was read" do
     umbrella = %Project{
       umbrella?: true,
       copy_root: "u",
       apps: for(app <- [:core, :web], do: %{app: app, dir: "apps/#{app}"})
     }
 
-    read = %TestLayout{paths: %{}, test_alias: {:opaque, :unread}}
-    assert TestLayout.state_alias(read, umbrella, nil) == read
+    unread = %TestLayout{paths: %{}, test_alias: {:opaque, :unread}}
+    read = %TestLayout{paths: %{}, test_alias: %Mutare.Project.TestAlias{}}
 
-    assert TestLayout.state_alias(read, umbrella, ["ecto.create", "test --no-start"]).test_alias ==
+    # With nothing said, an alias Mix reported stands.
+    assert TestLayout.settle_alias(read, umbrella, nil) == read
+
+    # Kept whole, the alias is opaque whatever was read.
+    for layout <- [read, unread] do
+      assert TestLayout.settle_alias(layout, umbrella, :keep).test_alias == {:opaque, :kept}
+    end
+
+    assert TestLayout.settle_alias(read, umbrella, ["ecto.create", "test --no-start"]).test_alias ==
              %Mutare.Project.TestAlias{
                projects: %{
                  "." => {["ecto.create"], "test --no-start"},

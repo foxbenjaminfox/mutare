@@ -524,7 +524,13 @@ defmodule Mutare.Report.LiveTest do
 
       unread = coverage(run_all?: true, degrade: %{cause: :test_alias, reason: :unread})
       assert [line] = Lines.coverage_notes(unread, false)
+      assert line =~ "because Mutare could not evaluate mix.exs to read the `test` alias"
       assert line =~ ~s|State the alias beside test_paths: in .mutare.exs (test_alias: ["test"]|
+
+      kept = coverage(run_all?: true, degrade: %{cause: :test_alias, reason: :kept})
+      assert [line] = Lines.coverage_notes(kept, false)
+      assert line =~ "because .mutare.exs says to keep the project's `test` alias whole"
+      assert line =~ "take test_alias: :keep out of .mutare.exs"
 
       missing = coverage(run_all?: true, degrade: %{cause: :dump_unreadable, error: :enoent})
       assert [line] = Lines.coverage_notes(missing, false)

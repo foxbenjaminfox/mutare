@@ -355,6 +355,66 @@ defmodule Mutare.CoverageRunnerTest do
       assert detail =~ ~s|The task "no.such.task" could not be found|
     end
 
+    test "a baseline that fails after the setup ran apart says so, and :keep runs the alias whole" do
+      # Under `mix test` the setup task and the tests share a VM, and this suite relies on
+      # it: the task sets the application env its test reads. Taken apart, the setup runs
+      # in a `mix` of its own, so the baseline is red where `mix test` is green.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:alias_setup_in_vm, %{
+          "mix.exs" => """
+          defmodule AliasSetupInVm.MixProject do
+            use Mix.Project
+
+            def project do
+              [app: :alias_setup_in_vm, version: "0.1.0",
+               aliases: [test: ["in_vm.prep", "test"]]]
+            end
+          end
+          """,
+          "lib/mix/tasks/in_vm.prep.ex" => """
+          defmodule Mix.Tasks.InVm.Prep do
+            use Mix.Task
+            def run(_args), do: Application.put_env(:alias_setup_in_vm, :ready, true)
+          end
+          """,
+          "lib/calc.ex" => "defmodule Calc do\n  def add(a, b), do: a + b\nend\n",
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+
+            test "add, in the VM the alias prepared" do
+              assert Application.get_env(:alias_setup_in_vm, :ready)
+              assert Calc.add(2, 3) == 5
+            end
+          end
+          """
+        })
+
+      test_pid = self()
+      opts = [sandbox: sandbox, mutators: @probe, on_phase: &send(test_pid, {:phase, &1})]
+
+      assert {:error, :baseline_failed, detail} = Mutare.run(project, opts)
+      assert_received {:phase, :test_setup}
+      # The probe was red first, and left the verdict to the baseline.
+      assert_received {:phase, :coverage_probe}
+
+      # After the suite's own output, where the report shows its tail.
+      assert [output, note] = String.split(detail, "\n\nMutare ran the tasks", parts: 2)
+      assert output =~ "Expected truthy, got nil"
+      assert note =~ ~s|("in_vm.prep") once, in a `mix` of their own|
+      assert note =~ "test_alias: :keep"
+      refute note =~ "\n"
+
+      # Kept whole, the alias runs in every `mix test`, as the project wrote it: no setup
+      # of Mutare's, no probe, and the whole suite for the mutant.
+      assert {:ok, run} = Mutare.run(project, [{:test_alias, :keep} | opts])
+      assert [%Result{status: :killed, selection: :suite}] = run.results
+      refute_received {:phase, :test_setup}
+      refute_received {:phase, :coverage_probe}
+
+      assert_received {:phase, {:coverage_done, %{degrade: %{cause: :test_alias, reason: :kept}}}}
+    end
+
     test "a mutant on an unexecuted line is :no_coverage and is not run" do
       %{project: project, sandbox: sandbox} =
         Project.build(:cov, %{
@@ -644,10 +704,13 @@ defmodule Mutare.CoverageRunnerTest do
 
       File.rm_rf!(Path.join(project, "test"))
 
-      # Named in the option, or read from the mix.exs (the default). Naming the paths keeps
-      # Mutare from evaluating mix.exs, where it reads the `test` alias, so the alias is
-      # stated with them.
-      for {test_paths, test_alias} <- [{["spec", "integration/test"], ["test"]}, {nil, nil}] do
+      # Named in the option, or read from the mix.exs (the default). With the paths named,
+      # the alias is stated beside them, or asked of Mix alone.
+      for {test_paths, test_alias} <- [
+            {["spec", "integration/test"], ["test"]},
+            {["spec", "integration/test"], nil},
+            {nil, nil}
+          ] do
         assert {:ok, run} =
                  Mutare.run(project,
                    sandbox: sandbox,
@@ -660,20 +723,6 @@ defmodule Mutare.CoverageRunnerTest do
         assert result.selection == :tests
         assert tests_run(result.output) == 1
       end
-
-      # Without it nothing says what the alias is, and no selection is made.
-      test_pid = self()
-
-      assert {:ok, run} =
-               Mutare.run(project,
-                 sandbox: sandbox,
-                 mutators: @probe,
-                 test_paths: ["spec", "integration/test"],
-                 on_phase: &send(test_pid, &1)
-               )
-
-      assert [%Result{status: :survived, selection: :suite}] = run.results
-      assert_received {:coverage_done, %{degrade: %{cause: :test_alias, reason: :unread}}}
     end
   end
 

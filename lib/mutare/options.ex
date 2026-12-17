@@ -33,7 +33,7 @@ defmodule Mutare.Options do
           selection_from_flags: boolean(),
           test_selection: :tests | :coverage | :full,
           test_paths: nil | [String.t()] | %{atom() => [String.t()]},
-          test_alias: nil | [String.t()],
+          test_alias: nil | :keep | [String.t()],
           workers: pos_integer(),
           schedulers: pos_integer() | :all,
           partition_env: String.t() | nil,

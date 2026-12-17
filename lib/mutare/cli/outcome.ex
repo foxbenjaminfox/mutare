@@ -404,7 +404,10 @@ defmodule Mutare.CLI.Outcome do
     "a setup task of the project's `test` alias failed. Mutare runs the tasks the alias " <>
       "lists before `test` once, before the baseline, in place of every `mix test` " <>
       "running them. If the alias does more than this run shows, state it in " <>
-      ".mutare.exs: " <> Mutare.Project.TestAlias.override_example() <> "\n\n" <> detail
+      ".mutare.exs: " <>
+      Mutare.Project.TestAlias.override_example() <>
+      ". If its tasks only work in the `mix` that runs the tests, keep the alias whole " <>
+      "there, which costs test selection: test_alias: :keep\n\n" <> detail
   end
 
   def format_error(:baseline_failed, detail, _root, kept_sandbox) do

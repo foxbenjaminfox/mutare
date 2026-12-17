@@ -139,6 +139,83 @@ defmodule Mutare.Project.MixEvalTest do
   end
 
   # Real `mix eval`s against generated, uncompiled projects.
+  # A project whose test paths `.mutare.exs` names is asked for its `test` alias alone.
+  describe "read_alias/2" do
+    @describetag :runner
+    @describetag timeout: 120_000
+
+    defp aliased(name, project) do
+      Mutare.Test.Project.build(name, %{
+        "mix.exs" => """
+        defmodule #{Macro.camelize(Atom.to_string(name))}.MixProject do
+          use Mix.Project
+          def project, do: [app: #{inspect(name)}, version: "0.1.0"] ++ #{project}
+        end
+        """
+      }).project
+    end
+
+    test "a single app's alias, taken apart, or none" do
+      phoenix = aliased(:alias_only, ~s|[aliases: [test: ["ecto.create --quiet", "test"]]]|)
+
+      assert MixEval.read_alias(Project.resolve(phoenix)) ==
+               %TestAlias{projects: %{"." => {["ecto.create --quiet"], "test"}}}
+
+      assert MixEval.read_alias(Project.resolve(aliased(:alias_none, "[]"))) == %TestAlias{}
+
+      function = aliased(:alias_function, "[aliases: [test: [fn _ -> :ok end]]]")
+      assert MixEval.read_alias(Project.resolve(function)) == {:opaque, {".", :function}}
+    end
+
+    test "settle_alias/4 asks for it where the layout came without one" do
+      project =
+        Project.resolve(aliased(:alias_settled, ~s|[aliases: [test: ["test --no-start"]]]|))
+
+      layout = TestLayout.read(project, ["spec"])
+      assert layout.test_alias == {:opaque, :unread}
+
+      assert TestLayout.settle_alias(layout, project, nil) == %TestLayout{
+               paths: %{"." => ["spec"]},
+               test_alias: %TestAlias{projects: %{"." => {[], "test --no-start"}}}
+             }
+    end
+
+    # The paths are `.mutare.exs`'s to name, so one this read would refuse does not cost
+    # the alias.
+    test "reads no test path, so a path `read/2` refuses does not fail it" do
+      outside =
+        aliased(:alias_outside, ~s|[test_paths: ["../elsewhere"], aliases: [test: ["test"]]]|)
+
+      assert_raise TestPathsError, ~r/leaves the project/, fn ->
+        MixEval.read(Project.resolve(outside))
+      end
+
+      assert MixEval.read_alias(Project.resolve(outside)) ==
+               %TestAlias{projects: %{"." => {[], "test"}}}
+    end
+
+    test "a read that fails leaves the alias unread, and raises nothing" do
+      %{project: broken} =
+        Mutare.Test.Project.build(:alias_broken, %{"mix.exs" => "raise \"no project here\"\n"})
+
+      assert MixEval.read_alias(Project.resolve(broken)) == {:opaque, :unread}
+
+      # A project that chooses its target was not read under the one `mix test` gets.
+      chooses =
+        Mutare.Test.Project.build(:alias_target, %{
+          "mix.exs" => """
+          defmodule AliasTarget.MixProject do
+            use Mix.Project
+            def cli, do: [default_target: :board]
+            def project, do: [app: :alias_target, version: "0.1.0"]
+          end
+          """
+        }).project
+
+      assert MixEval.read_alias(Project.resolve(chooses)) == {:opaque, :unread}
+    end
+  end
+
   describe "read/1" do
     @describetag :runner
     @describetag timeout: 120_000

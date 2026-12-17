@@ -51,7 +51,7 @@ defmodule Mutare.Project.TestLayout do
   an umbrella it meant, and a single app has no apps to name.
 
   Only Mix says what the `test` alias is, so a layout read from an override has an
-  opaque one (`:unread`) until `state_alias/3` names it.
+  opaque one (`:unread`) until `settle_alias/4` states it or reads it.
 
   Raises `Mutare.Project.TestPathsError` when the paths cannot be read.
   """
@@ -101,15 +101,48 @@ defmodule Mutare.Project.TestLayout do
             "app, got: #{inspect(per_app)}. Give one list, as in #{override_example(false)}"
   end
 
-  @doc """
-  `layout` with the `test` alias `.mutare.exs` states (the `:test_alias` option) in place
-  of what was read, for every project file of `project`. `nil` states none.
+  @typedoc """
+  The `:test_alias` option as `Mutare.Options` checked it: `nil` to read the alias from
+  Mix, `:keep` to leave the project's alias whole, or the alias stated as its task strings.
   """
-  @spec state_alias(t(), Project.t(), [String.t()] | nil) :: t()
-  def state_alias(%__MODULE__{} = layout, _project, nil), do: layout
+  @type alias_option :: nil | :keep | [String.t()]
 
-  def state_alias(%__MODULE__{} = layout, %Project{} = project, entries) when is_list(entries),
-    do: %{layout | test_alias: TestAlias.from_option(entries, Project.project_dirs(project))}
+  @doc """
+  `layout` with its `test` alias settled per the `:test_alias` option, `option`:
+
+    * a list — the alias `.mutare.exs` states, in place of what was read, for every
+      project file of `project`;
+    * `:keep` — the project's own alias stays whole in the sandbox, so it is opaque
+      (`:kept`), whatever was read;
+    * `nil` — the alias Mix reported with the test paths. A layout whose paths
+      `.mutare.exs` names came with none (`:unread`), so the alias alone is asked of Mix
+      (`Mutare.Project.MixEval.read_alias/2`, with `opts`): naming the test paths of a
+      `mix.exs` Mutare misreads should not cost the project its test selection. Where
+      that read fails, as it does for a `mix.exs` Mutare cannot evaluate, the alias stays
+      `:unread`.
+
+  So no `mix.exs` is evaluated before the sandbox only when `.mutare.exs` says both where
+  the tests are and what the alias is.
+  """
+  @spec settle_alias(
+          t(),
+          Project.t(),
+          alias_option(),
+          Mutare.Sandbox.Command.Invocation.run_opts()
+        ) :: t()
+  def settle_alias(layout, project, option, opts \\ [])
+
+  def settle_alias(%__MODULE__{} = layout, %Project{} = project, entries, _opts)
+      when is_list(entries),
+      do: %{layout | test_alias: TestAlias.from_option(entries, Project.project_dirs(project))}
+
+  def settle_alias(%__MODULE__{} = layout, _project, :keep, _opts),
+    do: %{layout | test_alias: {:opaque, :kept}}
+
+  def settle_alias(%__MODULE__{test_alias: {:opaque, :unread}} = layout, project, nil, opts),
+    do: %{layout | test_alias: Mutare.Project.MixEval.read_alias(project, opts)}
+
+  def settle_alias(%__MODULE__{} = layout, _project, nil, _opts), do: layout
 
   @doc """
   How a `.mutare.exs` names the test directories itself, for an umbrella or a single
