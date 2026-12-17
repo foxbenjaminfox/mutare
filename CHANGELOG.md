@@ -39,9 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   began, Mutare names the file and runs every mutant against the whole suite.
 
   In an umbrella:
-  - Mutare keeps the whole umbrella for suites that may inherit ExUnit filters
-    from earlier apps. Selecting files or directories could skip the helper that
-    set or cleared those filters.
+  - Mutare keeps the whole umbrella for an app whose suite runs under ExUnit filters
+    an earlier app left: an `include:` or `exclude:` list that neither the command line
+    nor one of the app's own test helpers assigns. Selecting files or directories could
+    skip the helper that set or cleared those filters. An app whose helper assigns the
+    list itself (`ExUnit.start(exclude: [...])`) is selected and narrowed as usual, and
+    the warning for one that does not says so.
   - A mutant whose covering tests sit in a test directory outside their app runs the whole
     suite, since `mix test` cannot run them by path from the root. So does one whose
     covering tests the probe saw run under an app other than the one whose directory holds

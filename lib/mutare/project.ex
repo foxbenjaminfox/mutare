@@ -189,7 +189,7 @@ defmodule Mutare.Project do
 
   Mix reads a positive line number after a `:` as a filter, even after `--`, so a path
   it would read that way is unroutable (`spec:2:cases/a_test.exs` runs `spec`, line 2).
-  An umbrella app can inherit ExUnit filters from a helper that Mix would skip, which
+  An umbrella app can run under ExUnit filters left by a helper that Mix would skip, which
   the probe flags in `unnarrowable`.
 
   In an umbrella, Mix hands a file under `apps/<app>/` to that app alone, and every other

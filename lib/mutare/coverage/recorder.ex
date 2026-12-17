@@ -484,7 +484,9 @@ defmodule Mutare.Coverage.Recorder do
 
   Every wrapped helper notes its suite before running user code: the app's first wrapper
   can still see filters left by an earlier umbrella app, and an app with no test files may
-  never run an after-suite callback.
+  never run an after-suite callback. The note also marks the filter lists the app has
+  inherited so far, and `after_suite_ast/0`, where the helper ends, reads which of them
+  the helper assigned (`HelperTemplate.helper_ended/0`).
   """
   @spec tables_ast(:harness | :fixture) :: Macro.t()
   def tables_ast(scope) when scope in [:harness, :fixture] do
@@ -604,6 +606,7 @@ defmodule Mutare.Coverage.Recorder do
 
     quote do
       if :persistent_term.get(unquote(mode_key), false) do
+        unquote(helper).helper_ended()
         unquote(helper).helpers_loaded()
 
         Code.put_compiler_option(

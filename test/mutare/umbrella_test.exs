@@ -252,11 +252,11 @@ defmodule Mutare.UmbrellaTest do
     refute File.exists?(Path.join(over.sandbox, "setup.done"))
 
     # alpha's `--exclude wip` still applies to alpha's runs: the only test that kills is
-    # not run. (Mix configures ExUnit with it before alpha's helper, where it reads as a
-    # filter alpha inherited, so alpha's mutants keep the whole suite.)
+    # not run. The command line assigned that list for alpha, so alpha inherits no filter
+    # from beta's suite before it, and its mutants run the test that covers them.
     alpha = Enum.filter(run.results, &(&1.site.file == "apps/alpha/lib/alpha.ex"))
     assert [_ | _] = alpha
-    assert Enum.all?(alpha, &(&1.status == :survived))
+    assert Enum.all?(alpha, &(&1.status == :survived and &1.selection == :tests))
 
     beta = Enum.filter(run.results, &(&1.site.file == "apps/beta/lib/beta.ex"))
     assert [_ | _] = beta
@@ -946,7 +946,8 @@ defmodule Mutare.UmbrellaTest do
   test "a suite widened for inherited filters keeps covering apps outside the declared graph" do
     # Mix puts both siblings on the code path despite the missing dependency.
     # Whichever runs first, its own tests let its mutant survive. Only the
-    # later app, whose helper inherits filters, kills it.
+    # later app kills it, and that app's helper adds to the filters it finds, so
+    # it inherits the earlier app's.
     apps =
       for {app, other} <- [alpha: :beta, beta: :alpha], into: %{} do
         own = Macro.camelize(to_string(app))
@@ -956,7 +957,10 @@ defmodule Mutare.UmbrellaTest do
          %{
            files: %{
              "lib/#{app}.ex" => "defmodule #{own} do\n  def double(x), do: x * 2\nend\n",
-             "test/test_helper.exs" => "ExUnit.start(exclude: [:wip])\n",
+             "test/test_helper.exs" => """
+             ExUnit.start()
+             ExUnit.configure(exclude: Enum.uniq([:wip | ExUnit.configuration()[:exclude]]))
+             """,
              "test/#{app}_test.exs" => """
              defmodule #{own}Test do
                use ExUnit.Case
@@ -1094,6 +1098,51 @@ defmodule Mutare.UmbrellaTest do
       assert coverage.unnarrowable["apps/beta"] == :inherited_filters
       refute Map.has_key?(coverage.unnarrowable, "apps/alpha")
       assert [%{status: :survived, selection: :suite}] = run.results
+    end
+  end
+
+  test "apps whose helpers each assign their own filters keep their selections" do
+    # The ordinary umbrella: every helper names the same excludes. What a later app finds
+    # in ExUnit's configuration is what it would have assigned anyway, and it inherits
+    # nothing a run narrowed to it would lack.
+    apps =
+      for app <- [:alpha, :beta, :gamma], into: %{} do
+        module = Macro.camelize(to_string(app))
+
+        {app,
+         %{
+           files: %{
+             "lib/#{app}.ex" => "defmodule #{module} do\n  def double(x), do: x * 2\nend\n",
+             "test/test_helper.exs" => "ExUnit.start(exclude: [:wip])\n",
+             "test/#{app}_test.exs" => """
+             defmodule #{module}Test do
+               use ExUnit.Case
+               test "exact", do: assert(#{module}.double(3) == 6)
+             end
+             """
+           }
+         }}
+      end
+
+    over = Umbrella.build(:own_filters, apps)
+    test_pid = self()
+
+    assert {:ok, run} =
+             Mutare.run(over.umbrella,
+               sandbox: over.sandbox,
+               mutators: @probe,
+               on_phase: &send(test_pid, &1)
+             )
+
+    assert [_, _, _] = run.results
+    assert Enum.all?(run.results, &match?(%{selection: :tests, status: :killed}, &1))
+    assert_received {:coverage_done, %{unroutable: 0, suite: 0, tests: 3}}
+
+    assert {:ok, coverage} =
+             Mutare.Coverage.read_dump(Path.join(over.sandbox, "mutare_cov.terms"))
+
+    for app <- ~w(apps/alpha apps/beta apps/gamma) do
+      refute Map.has_key?(coverage.unnarrowable, app)
     end
   end
 

@@ -17000,14 +17000,47 @@ as a literal filename (`ExUnit.Filters.parse_paths/1`).
 `ExUnit.start(exclude: [:wip])` and a later app's `ExUnit.start()` kept that
 exclusion. Naming just the later app's file or directory skipped the first
 helper, and an excluded assertion killed a mutant. A declared dependency
-cannot tell us which earlier helpers the suite needs. The first wrapper in
-each later app checks for existing filters before its own helper runs.
-If it sees any, both kinds of selection keep the whole umbrella for that
-app and every later app (`:inherited_filters`). An empty list in gamma can
-mean beta cleared an exclusion alpha set. Selecting alpha and gamma alone
-restored the exclusion and skipped gamma's only killer. This can cost
-narrowing when an alias supplies the same filters to every app or the app's
-own helper replaces them.
+cannot tell us which earlier helpers the suite needs. So an app that inherits
+a filter list keeps the whole umbrella under both kinds of selection
+(`:inherited_filters`). An empty list in gamma can mean beta cleared an
+exclusion alpha set. Selecting alpha and gamma alone restored the exclusion
+and skipped gamma's only killer.
+
+**Inheriting is not finding a filter set.** The first rule marked an app, and
+every app after it, when its first wrapper found any filter set. That cost the
+ordinary umbrella its selection: with `ExUnit.start(exclude: [:integration])` in
+every helper, each app after the first found the list set and was marked, though
+it assigns the same list itself and a narrowed run changes nothing for it. In a
+three-app fixture two mutants of three ran the whole umbrella where one test
+each would do. A root alias's `test --exclude ...` did the same, since Mix
+assigns that list for each app before the app's helper.
+
+An app inherits a list only when something before it left the list non-empty
+and nothing has assigned it since. The values cannot show the second half: a
+helper that assigns what it would have inherited leaves them as they were. So
+the probe's helper keeps a marker in the lists, an ExUnit filter no test
+matches, from each suite's end and through the helpers of the next app; a list
+that Mix or a helper assigned has lost it (`HelperTemplate`, "Which filters an
+app inherits", has the calls). A helper that reads the list and adds to it
+copies the marker along, and does depend on what it found. The marker is taken
+out as each helper ends, so no suite runs with it; a helper that inspects
+`ExUnit.configuration()` sees it, in the probe only.
+
+Three things stay on the cautious side. A list set before the first suite
+(`config :ex_unit, exclude:`) counts as left, though every run would find it.
+After an app with no test file no suite's end has planted the marker, so the
+next app's lists count as inherited whoever assigned them. And `only_test_ids`
+is no list to mark: an app that finds it set inherits it, with every app after.
+One thing is not seen: a helper that reads the list and decides by it without
+copying it.
+
+`inherited_filters_test` checks the rule against a model of what Mix does to
+the configuration around each app's helpers: no app the helper leaves unmarked
+may run under other filters after any choice of earlier apps, and no suite's
+filters may differ for the helper's presence. Its first run found a case the
+rule had missed. Mix applies the command line's `--include` again after the
+helpers, in an app with no test file too, where no call of the helper follows;
+what an app finds as it is first seen now counts as left for that reason.
 
 A directory named like an option (`--trace/`) is a legal test path, and Mix's option
 parser, at the root and again in each umbrella app, would read it as one. A selected path

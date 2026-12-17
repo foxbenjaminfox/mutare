@@ -101,7 +101,7 @@ defmodule Mutare.Coverage.DumpTest do
     } do
       # Names would replace the include of the suite that loaded the file. Another app's
       # include says nothing of this file's suite, unless no suite is known to have loaded it.
-      suite = &%{dirs: [], inherited_filters?: false, reason: nil, include_skip?: &1}
+      suite = &%{dirs: [], inherited: [], only_ids?: false, reason: nil, include_skip?: &1}
       :ets.insert(H.attr_table(), {{__MODULE__, 7}})
       :ets.insert(H.test_table(), {{__MODULE__, name, 7}})
 
@@ -132,7 +132,8 @@ defmodule Mutare.Coverage.DumpTest do
     # app with no test file, whose suite never ends to note it.
     empty = %{
       dirs: ["apps/empty/test"],
-      inherited_filters?: false,
+      inherited: [],
+      only_ids?: false,
       reason: :respelled,
       include_skip?: false
     }

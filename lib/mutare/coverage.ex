@@ -163,8 +163,10 @@ defmodule Mutare.Coverage do
   @typedoc """
   Why a narrowed umbrella run could not reproduce the suite the probe saw.
 
-    * `:inherited_filters` — a narrowed run may skip an earlier umbrella app's
-      helper that set or cleared ExUnit filters. This prevents file selection too.
+    * `:inherited_filters` — the app ran under an `include:` or `exclude:` list (or
+      `only_test_ids`) that an earlier umbrella app's suite left and that neither the
+      command line nor a helper of the app's own assigned. A narrowed run may skip the
+      helper that set or cleared it. This prevents file selection too.
     * `:respelled` — the app sets `test_load_filters:` and spells a test path otherwise
       than relative to the app, so the narrowed spelling could change what Mix loads
       (the filters are asked about paths as spelled).

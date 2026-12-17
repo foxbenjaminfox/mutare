@@ -752,8 +752,10 @@ defmodule Mutare.Runner do
 
   defp unnarrowable_text(:inherited_filters),
     do:
-      "the app may inherit ExUnit filters from an earlier app. Skipping that app's " <>
-        "test helper could change which tests run."
+      "the app runs under ExUnit filters an earlier app's suite left: none of its own " <>
+        "test helpers assigns that list (include: or exclude:). Skipping the earlier " <>
+        "app's helper could change which tests run. Have the app's test_helper.exs " <>
+        "assign the list itself (ExUnit.start(exclude: [...])) to have those runs narrowed."
 
   defp unnarrowable_text(:respelled),
     do:

@@ -175,8 +175,11 @@ suppressing the mutant.
   `test_load_filters:` and spells a `test_paths:` entry otherwise than relative to the
   app: Mix asks the filters about each file as the path spells it, and a narrowed run
   spells it relative to the app. ExUnit filters can also persist
-  across apps. Selecting only some apps can skip a helper that set or cleared
-  filters. A broad run also keeps the whole umbrella if the owning app and its
+  across apps: an app whose own `test_helper.exs` assigns no `exclude:` (or `include:`)
+  runs under the list an earlier app's helper left, and selecting only some apps can
+  skip the helper that set or cleared it. Have that app's helper assign the list itself
+  (`ExUnit.start(exclude: [...])`, an empty list included) and its runs are narrowed
+  again. A broad run also keeps the whole umbrella if the owning app and its
   declared dependents would omit a known covering file. In that case check
   for a sibling that calls the app without declaring it in `deps`.
 - **Mutants run the whole suite because `mix test` cannot run their covering test files

@@ -57,6 +57,8 @@ defmodule Mutare.Coverage.HelperTemplate do
     excluded_key: :mutare_cov_excluded,
     decide_key: :mutare_cov_decide,
     unrecorded_key: :mutare_cov_unrecorded,
+    filters_key: :mutare_cov_filters,
+    inherited_marker: :mutare_cov_inherited,
     dump_path_env: "MUTARE_COV_DUMP",
     root_env: "MUTARE_COV_ROOT",
     dump_file: "mutare_cov.terms"
@@ -90,6 +92,13 @@ defmodule Mutare.Coverage.HelperTemplate do
   # What `@excluded_key` holds before any suite has finished (`note/4`).
   @none_excluded %{modules: [], files: %{}, miscounted: %{}}
   @unrecorded_key @runtime.unrecorded_key
+  @filters_key @runtime.filters_key
+  # The ExUnit filter that stands in a filter list no one has assigned since an earlier
+  # app's suite (`helper_ended/0`). No test bears the tag, so it filters nothing.
+  @inherited_marker {@runtime.inherited_marker, true}
+  @filter_keys [:include, :exclude]
+  # What `@filters_key` holds before any suite is noted (`first_sight/1`).
+  @no_filters %{left: [], planted?: false, only_ids?: false}
   @dump_path_env @runtime.dump_path_env
   @root_env @runtime.root_env
   @dump_file @runtime.dump_file
@@ -106,6 +115,8 @@ defmodule Mutare.Coverage.HelperTemplate do
   def wholefile_table, do: @wholefile_table
   def suites_table, do: @suites_table
   def unrecorded_key, do: @unrecorded_key
+  def filters_key, do: @filters_key
+  def inherited_marker, do: @inherited_marker
   def dump_file, do: @dump_file
   def dump_path_env, do: @dump_path_env
   def root_env, do: @root_env
@@ -422,7 +433,7 @@ defmodule Mutare.Coverage.HelperTemplate do
     # so each write is the full union and the last app to finish wins. The path is absolute (set by
     # the probe) so a per-app cwd doesn't scatter N partial dumps. An error must overwrite any
     # earlier dump too: leaving that file in place would let the reader trust stale coverage.
-    note_suite()
+    noting(&suite_ends/2)
     File.write!(dump_path(), :erlang.term_to_binary(dump_payload()))
   end
 
@@ -1189,7 +1200,17 @@ defmodule Mutare.Coverage.HelperTemplate do
   # on its includes: Mix reapplies the command line's filters *after* requiring the helpers.
   # Never raises: `dump/1` must still write. A missing table leaves the app unrecorded, which
   # the runner reads as unconfirmed.
-  def note_suite do
+  def note_suite, do: noting(&helper_begins/2)
+
+  @doc false
+  # Run where each wrapped helper ends (`Mutare.Coverage.Recorder.after_suite_ast/0`): what
+  # the helper assigned is no longer inherited ("Which filters an app inherits" below).
+  def helper_ended, do: noting(&helper_ends/2)
+
+  # `event` is what happened to the running suite's app: it takes the app's directory and
+  # what was noted of it before (`nil` on first sight), and returns which filters the app
+  # still inherits.
+  defp noting(event) do
     # A module held in a variable: the target's app does not depend on `:mix`, which a literal
     # remote call would warn about.
     project = Mix.Project
@@ -1201,16 +1222,17 @@ defmodule Mutare.Coverage.HelperTemplate do
       relative = &(&1 |> Path.expand() |> Path.relative_to(root))
       app = relative.(File.cwd!())
 
-      # Only on first sight, before a second helper sees the first one's filters in this app.
-      inherited_filters? =
+      seen =
         case :ets.lookup(@suites_table, app) do
-          [] -> inherited_filters?(app)
-          [{^app, suite}] -> suite.inherited_filters?
+          [] -> nil
+          [{^app, suite}] -> Map.take(suite, [:inherited, :only_ids?])
         end
+
+      filters = event.(app, seen)
 
       reason =
         cond do
-          inherited_filters? -> :inherited_filters
+          filters.inherited != [] or filters.only_ids? -> :inherited_filters
           app != "." and respelled?(config, dirs) -> :respelled
           true -> nil
         end
@@ -1219,7 +1241,8 @@ defmodule Mutare.Coverage.HelperTemplate do
 
       suite = %{
         dirs: Enum.map(dirs, relative),
-        inherited_filters?: inherited_filters?,
+        inherited: filters.inherited,
+        only_ids?: filters.only_ids?,
         reason: reason,
         include_skip?: Enum.any?(includes, &(&1 == :skip or match?({:skip, _}, &1)))
       }
@@ -1232,17 +1255,105 @@ defmodule Mutare.Coverage.HelperTemplate do
     ArgumentError -> :ok
   end
 
-  # The first wrapper in an app runs before its own helpers configure ExUnit.
-  # Filters already present can belong to a previous app that Mix would skip
-  # when given just this app's files or directories. Once an app inherits
-  # filters, even an empty list can depend on earlier helpers: skipping the
-  # one that cleared the filters could bring them back.
-  defp inherited_filters?(app) do
-    app != "." and :ets.info(@suites_table, :size) > 0 and
-      (:ets.match_object(@suites_table, {:_, %{inherited_filters?: true}}, 1) != :"$end_of_table" or
-         Enum.any?([:include, :exclude, :only_test_ids], fn key ->
-           Application.get_env(:ex_unit, key) not in [nil, []]
-         end))
+  # ---- Which filters an app inherits ----------------------------------------------------------
+  #
+  # ExUnit's configuration outlives an umbrella app's suite: a later app whose helpers assign
+  # no `exclude:` of their own runs under the one an earlier helper left. A run narrowed to
+  # the later app skips that helper, so it would run other tests than the probe saw, and
+  # such an app keeps the whole umbrella (`:inherited_filters`).
+  #
+  # An app inherits a filter list when two things hold. Something before it left the list
+  # non-empty (`left`): were every earlier suite to leave it empty, any choice of earlier
+  # apps would hand the app the same empty list. And nothing assigned the list between the
+  # earlier suite and the app's own: neither Mix, which assigns the lists its command line
+  # names before it requires a helper, nor one of the app's helpers.
+  #
+  # The values cannot show an assignment, since a helper that assigns what it would have
+  # inherited leaves them as they were, and that is the ordinary umbrella: every helper
+  # with the same `exclude:`. So a marker shows it, an ExUnit filter no test matches
+  # (`@inherited_marker`). It is put in both lists as a suite ends, and in the lists an app
+  # inherits so far as each of its helpers begins. A list assigned since has lost it; one a
+  # helper read and extended still has it, and does depend on what was there. It is taken
+  # out again as each helper ends, so that no suite runs with it.
+  #
+  # `only_test_ids` is not a list a marker can stand in. An app that finds it set inherits
+  # it, as does every app after that one.
+
+  defp helper_begins(app, seen) do
+    filters = seen || first_sight(app)
+    mark(filters.inherited)
+    filters
+  end
+
+  defp helper_ends(app, seen) do
+    filters = seen || first_sight(app)
+    still = Enum.filter(filters.inherited, &marked?/1)
+    mark([])
+    state = filter_state()
+    put_filter_state(%{state | planted?: false, left: left(state)})
+    %{filters | inherited: still}
+  end
+
+  # An app first seen here ran no helper of its own: another app had required them.
+  defp suite_ends(app, seen) do
+    filters = seen || first_sight(app)
+    state = filter_state()
+
+    # Only an umbrella has a later suite to mark them for.
+    planted? = app != "."
+    if planted?, do: mark(@filter_keys)
+    put_filter_state(%{state | planted?: planted?, left: left(state)})
+    filters
+  end
+
+  # What the lists hold as an app is first seen counts as left, whoever left it. For the
+  # first suite of the VM that is the project's config or the command line, and it
+  # inherits from no app. For a later one it is all that shows what Mix did after the
+  # helpers of an app that ran no suite: it applies the command line's filters again
+  # there, where no call of this module follows.
+  defp first_sight(app) do
+    state = filter_state()
+    state = %{state | left: left(state)}
+
+    if app == "." or :ets.info(@suites_table, :size) == 0 do
+      put_filter_state(state)
+      %{inherited: [], only_ids?: false}
+    else
+      only_ids? =
+        state.only_ids? or Application.get_env(:ex_unit, :only_test_ids) not in [nil, []]
+
+      # With no marker planted (the app before this one ran no suite), nothing shows
+      # whether Mix assigned a list, so each counts as inherited.
+      inherited =
+        for key <- @filter_keys, key in state.left, not state.planted? or marked?(key), do: key
+
+      put_filter_state(%{state | only_ids?: only_ids?})
+      %{inherited: inherited, only_ids?: only_ids?}
+    end
+  end
+
+  defp filter_state, do: :persistent_term.get(@filters_key, @no_filters)
+  defp put_filter_state(state), do: :persistent_term.put(@filters_key, state)
+
+  # The lists left non-empty so far, with those that are non-empty now.
+  defp left(state) do
+    now = for key <- @filter_keys, filter(key) -- [@inherited_marker] != [], do: key
+    Enum.uniq(state.left ++ now)
+  end
+
+  defp filter(key), do: List.wrap(Application.get_env(:ex_unit, key))
+  defp marked?(key), do: @inherited_marker in filter(key)
+
+  # Leaves the marker in exactly the lists `keys` names, and writes only where that
+  # changes one.
+  defp mark(keys) do
+    for key <- @filter_keys, marked?(key) != key in keys do
+      rest = filter(key) -- [@inherited_marker]
+      rest = if key in keys, do: rest ++ [@inherited_marker], else: rest
+      Application.put_env(:ex_unit, key, rest)
+    end
+
+    :ok
   end
 
   # Whether a run handed each of `dirs` relative to the app, as a narrowed umbrella run hands
