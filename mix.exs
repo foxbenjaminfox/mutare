@@ -147,7 +147,11 @@ defmodule Mutare.MixProject do
 
   defp deps do
     [
-      {:sourceror, "~> 1.12.3"},
+      # A floor, not a ceiling: 1.12.3 fixed range bugs Mutare no longer corrects for. `~>
+      # 1.12.3` alone also capped it below 1.13, which a project that already locks a newer
+      # sourceror (igniter's, say) cannot resolve — NOTES "Sourceror's requirement is a
+      # floor".
+      {:sourceror, "~> 1.12 and >= 1.12.3"},
       # Powers the `mix mutare.install` / `mix igniter.install mutare` generator
       # (see `Mix.Tasks.Mutare.Install`). Optional so it isn't forced on projects
       # that add Mutare by hand — the installer module is compiled away when absent

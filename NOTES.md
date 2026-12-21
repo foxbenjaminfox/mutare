@@ -17586,3 +17586,13 @@ requirement and literal options keeps the options and has its requirement narrow
 `mutare@path:…` or `@github:…` install, which igniter writes as `{:mutare, path: "…"}` with no
 requirement, gets the options added unless it sets one already; anything else is the user's. Should igniter fix `set_dep_option`, nothing here needs to change back:
 writing the options ourselves is no worse than declaring them.
+
+### Sourceror's requirement is a floor (2026-12-21)
+
+`{:sourceror, "~> 1.12.3"}` was meant as a floor (NOTES "Sourceror's bare-atom over-count is
+fixed upstream"), but `~>` on a patch version is also a ceiling below 1.13.0. Igniter accepts
+any `~> 1.4`, so a project that has igniter locks the newest sourceror, and once 1.13.0 came
+out (2026-10-22) such a project could not resolve Mutare at all: `mix igniter.install mutare`
+failed in `deps.get`. The requirement is now `~> 1.12 and >= 1.12.3`, the floor alone within
+1.x. The full suite passed against 1.13.0 when the ceiling went; a later 1.x that moves a range
+or a rendering shows up in the range-fidelity and source-patch properties, as 1.12.3 did.
