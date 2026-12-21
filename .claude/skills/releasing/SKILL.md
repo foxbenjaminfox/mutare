@@ -31,7 +31,8 @@ the public behaviours (`Mutare.Mutator`, `Mutare.Mutator.Structural`,
 `Mutare.Mutator.MacroHost`, `Mutare.CallRouting`, `Mutare.UseExpansion`) and the
 published test support (`Mutare.Test`, `Mutare.Test.RoutingExtension`, `Mutare.AST`,
 `Mutare.Calls`) as the API surface and bump accordingly. Companion packages are **not**
-part of this decision — they version independently (see the last section).
+part of this decision — they version independently — but a minor bump obliges every one
+of them to follow it with a release ("Companion packages", below).
 
 ## Steps
 
@@ -149,12 +150,12 @@ HEX_COOLDOWN=0d mix hex.publish     # in a companion, if core is still inside th
 The resulting `mix.lock` pins the version, and installs from a lockfile don't consult
 the cooldown, so it's one bypass per package, not a habit.
 
-## Companion packages release independently
+## Companion packages: uncoupled on a patch, released after a minor
 
 The companion packages (`mutare_plug`, `mutare_phoenix`, `mutare_phoenix_live_view`,
 `mutare_ecto`, `mutare_oban`, `mutare_decimal`, `mutare_swoosh`, `mutare_phoenix_swoosh`,
-`mutare_gettext`, `mutare_phoenix_ecto`) are **deliberately uncoupled** from the core. Releasing `mutare`
-does **not** require touching or re-releasing them:
+`mutare_gettext`, `mutare_phoenix_ecto`) version independently of the core, and the core
+never pins them:
 
 - The installer adds them with an open requirement (`@companion_requirement
   ">= 0.0.0"` in `lib/mutare/install.ex`), so `mix deps.get` resolves
@@ -164,11 +165,20 @@ does **not** require touching or re-releasing them:
   (both read `Mutare.Install`), so it needs no edit either. (Its `{:mutare, …}` line
   is Mutare's *own* version, regenerated in step 2; that's not companion coupling.)
 
-What makes this safe is the **contract**, owned on the companion side: each
-companion's own `mix.exs` declares the range of `mutare` it supports, and Mutare
-keeps the public behaviours stable within a version line. When a core release breaks
-one of those behaviours, flag it in the changelog and the companions update on their
-own schedule; when a core *fix* is what a companion needs, the companion raises its requirement and releases itself.
+The coupling runs the other way: each companion's own `mix.exs` declares the range of
+`mutare` it supports, as `~> 0.x.y`, which admits **patches only** before 1.0. So:
+
+- **A core patch release** touches no companion: every companion's range already admits it.
+- **A core minor release** must be followed, promptly, by a release of **every**
+  companion that raises its requirement to `~> 0.(x+1).0` (and, downstream, its
+  upstream companion's). Until they are out, a project with any companion cannot
+  resolve the new core, and a fresh `mix igniter.install mutare` that detects one fails
+  outright: it writes `{:mutare, "~> 0.(x+1).0"}` beside companions that refuse it.
+  Before publishing the core, run each companion's suite against the tagged core
+  (a throwaway copy with `{:mutare, path: "../mutare", override: true}` and path deps
+  for its upstream companions), since a break found then can still be fixed in core.
+  A companion's release ships whatever its `master` holds — check its `[Unreleased]`
+  section first and bump by that, not by the requirement change alone.
 
 **Releasing a companion** follows the same steps in its own repo (each has the same
 `@version`/`source_ref`/changelog/hook layout), with two extras:
@@ -191,5 +201,5 @@ Each companion's GitHub description is kept equal to its `mix.exs` `description`
   from the tag. If a tag has to move before anything consumed it (nothing on Hex
   yet, nobody fetched it), `git tag -fa` + `git push --force origin vX.Y.Z` is
   acceptable; after a publish it is not.
-- **A Mutare release never touches the companions.** They're uncoupled (see above);
-  don't re-pin or re-release them as part of shipping the core.
+- **A core minor release is not done until the companions follow** (see above). A core
+  patch release never touches them.
