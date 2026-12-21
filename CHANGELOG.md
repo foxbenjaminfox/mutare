@@ -322,6 +322,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within the requirement, the suite ran against the old dependency's code. The first
   run after this upgrade reseeds every dependency build once. Elixir 1.20 and later
   rebuild such a dependency themselves.
+- A file containing a map, tuple or binary literal with more than 255 elements no longer
+  crashes the scan with a `FunctionClauseError` in `Kernel.macro_exported?/3`.
 - When a dependency check, the baseline, or too many harness errors abort a run in a
   kept sandbox, the error message names the sandbox directory and says to delete it.
   The dependency message used to point only at the original project, and the other

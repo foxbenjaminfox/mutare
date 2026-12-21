@@ -10,10 +10,29 @@ defmodule Mutare.Reflection do
   #
   # Total over any term: a non-atom (a string in `.mutare.exs`, `nil`) exports nothing, so a
   # caller can report it rather than crash on a guard.
+  #
+  # It also holds `defines?/4`, the transform's question of which module provides a written
+  # call. That one loads nothing; what it adds over the reflection BIFs is the arity bound.
 
   @spec exports?(term(), atom(), arity()) :: boolean()
   def exports?(module, fun, arity) when is_atom(module) and is_atom(fun) and is_integer(arity),
     do: Code.ensure_loaded?(module) and function_exported?(module, fun, arity)
 
   def exports?(_term, _fun, _arity), do: false
+
+  # Whether a loaded `module` defines `fun` at a node's **argument count**, which is not always
+  # an arity: a `%{}`, `{}` or `<<>>` literal is a node with one argument per element. Nothing
+  # can be defined past 255 arguments, so the answer there is `false` — which
+  # `function_exported?/3` gives and `macro_exported?/3` raises instead of giving. Every reading
+  # of a written call's provider asks here, so a large literal table resolves as any other
+  # special form does.
+  @max_arity 255
+
+  @spec defines?(module(), atom(), non_neg_integer(), :functions | :macros | :any) :: boolean()
+  def defines?(_module, _fun, count, _kind) when count > @max_arity, do: false
+  def defines?(module, fun, arity, :functions), do: function_exported?(module, fun, arity)
+  def defines?(module, fun, arity, :macros), do: macro_exported?(module, fun, arity)
+
+  def defines?(module, fun, arity, :any),
+    do: function_exported?(module, fun, arity) or macro_exported?(module, fun, arity)
 end

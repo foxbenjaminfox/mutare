@@ -444,6 +444,39 @@ defmodule Mutare.ImportsTest do
     end
   end
 
+  describe "a literal of more than 255 elements" do
+    # A `%{}`, `{}` or `<<>>` literal is a node with one argument per element, so its argument
+    # count is no arity. Each reading of a bare call's provider meets it: the default `Kernel`
+    # (`Resolve`), a whole import, and a narrowed `Kernel`.
+    elements = fn element -> Enum.map_join(1..256, ", ", element) end
+
+    literals = [
+      map: "%{" <> elements.(&"#{&1} => #{&1}") <> "}",
+      tuple: "{" <> elements.(&"#{&1}") <> "}",
+      binary: "<<" <> elements.(&"#{&1}") <> ">>"
+    ]
+
+    scopes = [
+      {"the default Kernel", "", %{}},
+      {"a whole import", "import Enum", %{reverse: {[:Enum], :bare}}},
+      {"a narrowed Kernel", "import Kernel, except: [abs: 1]", %{}}
+    ]
+
+    for {form, literal} <- literals, {scope, directive, expected} <- scopes do
+      test "a #{form} resolves to nothing under #{scope}" do
+        calls =
+          resolved("""
+          defmodule M do
+            #{unquote(directive)}
+            def f(xs), do: [reverse(xs), #{unquote(literal)}]
+          end
+          """)
+
+        assert calls == unquote(Macro.escape(expected))
+      end
+    end
+  end
+
   describe "lexical scoping" do
     test "an import is textual: it applies only to calls after it" do
       calls =

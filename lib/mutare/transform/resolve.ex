@@ -37,6 +37,7 @@ defmodule Mutare.Transform.Resolve do
   alias Mutare.CallRouting.Registry, as: Routes
   alias Mutare.CallRouting.Registry.Entry
   alias Mutare.CallRouting.Spec
+  alias Mutare.Reflection
   alias Mutare.Transform.{Aliases, Imports, KeywordRouting, Meta, MetaKeys, ModuleScope}
   alias Mutare.Transform.{ModulePlan, QuoteStructure, Uses}
   alias Mutare.Transform.Meta.Lifecycle
@@ -915,8 +916,7 @@ defmodule Mutare.Transform.Resolve do
     end)
   end
 
-  defp kernel_export?(fun, arity),
-    do: function_exported?(Kernel, fun, arity) or macro_exported?(Kernel, fun, arity)
+  defp kernel_export?(fun, arity), do: Reflection.defines?(Kernel, fun, arity, :any)
 
   # Whether a `defmodule`/`defprotocol` call is the genuine `Kernel` macro — the only form that
   # defines a module Elixir auto-aliases and scopes. `meta` must already carry the `Imports` stamp

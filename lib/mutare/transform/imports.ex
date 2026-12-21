@@ -74,7 +74,7 @@ defmodule Mutare.Transform.Imports do
   #     provider in an unreachable expression, turning that hidden replacement into an ambiguity
   #     compile error instead of a wrong surviving mutant.
 
-  alias Mutare.AST
+  alias Mutare.{AST, Reflection}
   alias Mutare.Transform.{Aliases, MetaKeys, ModulePlan, StructuralForms}
 
   @import_key MetaKeys.import_key()
@@ -297,12 +297,8 @@ defmodule Mutare.Transform.Imports do
     end
   end
 
-  defp exported?(module, fun, arity, :functions), do: function_exported?(module, fun, arity)
-  defp exported?(module, fun, arity, :macros), do: macro_exported?(module, fun, arity)
   defp exported?(_module, _fun, _arity, :sigils), do: false
-
-  defp exported?(module, fun, arity, :any),
-    do: function_exported?(module, fun, arity) or macro_exported?(module, fun, arity)
+  defp exported?(module, fun, arity, kind), do: Reflection.defines?(module, fun, arity, kind)
 
   # A bare `Kernel`-named call is displaced only when the Kernel selector has been narrowed
   # (`import Kernel, only:/except:`) and no longer provides it. With the default whole import
@@ -328,8 +324,7 @@ defmodule Mutare.Transform.Imports do
   def whole?({:all, except}), do: MapSet.size(except) == 0
   def whole?(_selector), do: false
 
-  defp kernel_function?(fun, arity),
-    do: function_exported?(Kernel, fun, arity) or macro_exported?(Kernel, fun, arity)
+  defp kernel_function?(fun, arity), do: Reflection.defines?(Kernel, fun, arity, :any)
 
   # --- import directives -----------------------------------------------------
 
