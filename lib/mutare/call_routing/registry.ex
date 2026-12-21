@@ -10,15 +10,25 @@ defmodule Mutare.CallRouting.Registry do
 
   @log_levels [:emergency, :alert, :critical, :error, :warning, :notice, :info, :debug]
 
+  # Built-in routes say what a call's arguments *are*: a provider that routes one otherwise is
+  # wrong, so they are code declarations like any provider's, and a disagreement is a conflict.
+  @builtin [
+    {Kernel, :match?, 2, [:pattern, :expression]},
+    {Kernel, :destructure, 2, [:binding_pattern, :expression]}
+  ]
+
+  # Defaults say only which calls are usually not worth mutating. A mutator or extension that
+  # routes a call at the same key knows its case better, so its declaration displaces the
+  # default instead of conflicting with it, as a configured entry does — NOTES "Defaults yield
+  # to providers".
+  #
   # A call whose only effect is a log event is skipped: a mutant in its message or metadata is
   # seen only by a test that captures the log, and a mutant of the call itself only by a caller
   # asserting the `:ok` it always returns. `Logger.warn` is the deprecated `warning`. Calls that
   # change state a program can read back (`Logger.metadata/1`, `configure/1`, the level setters)
   # are ordinary calls. The macros evaluate their arguments only at an enabled level; the
   # functions always do — NOTES "Logging calls are skipped by default".
-  @builtin [
-    {Kernel, :match?, 2, [:pattern, :expression]},
-    {Kernel, :destructure, 2, [:binding_pattern, :expression]},
+  @defaults [
     {Logger, [:log, :warn, :bare_log | @log_levels], :any, :skip},
     {:logger, [:log | @log_levels], :any, :skip}
   ]
@@ -45,6 +55,10 @@ defmodule Mutare.CallRouting.Registry do
   @spec builtin() :: [Entry.t()]
   def builtin,
     do: @builtin |> resolve() |> Enum.map(&Entry.static(&1, {:builtin, __MODULE__}))
+
+  @spec defaults() :: [Entry.t()]
+  def defaults,
+    do: @defaults |> resolve() |> Enum.map(&Entry.static(&1, {:default, __MODULE__}))
 
   @typedoc """
   One route entry, resolved: a spec per call it names — one for an entry naming a module and a
@@ -150,8 +164,14 @@ defmodule Mutare.CallRouting.Registry do
 
     config_keys = MapSet.new(config_entries, &Entry.key/1)
 
+    provided = from_mutators(mutator_specs) ++ from_extensions(extensions)
+    provided_keys = MapSet.new(provided, &Entry.key/1)
+
+    # A default a provider displaced is gone, not merely outranked: what the call means is the
+    # provider's to say, so the default stays out of `declarations` too.
     code_routes =
-      builtin() ++ from_mutators(mutator_specs) ++ from_extensions(extensions)
+      builtin() ++
+        Enum.reject(defaults(), &MapSet.member?(provided_keys, Entry.key(&1))) ++ provided
 
     # A configured entry is the final word at its key; the code entries it overrides are never
     # merged (a conflict among them is the user's to settle, and the override settles it).

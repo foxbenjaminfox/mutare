@@ -7,6 +7,122 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: `Mutare.Sandbox.prepare/3` is now `prepare/4`.** Its new third argument is
+  the project's `Mutare.Project.TestLayout`, which names the test directories whose helpers
+  it wraps. `Mutare.Project.TestLayout.read/3` builds one from the `:test_paths` option,
+  and `settle_alias/4` settles its `test` alias from `:test_alias`, as a run does.
+- **Breaking: the functions that need the test paths now take them.**
+  - `Mutare.Runner.AppGraph` is gone. `Mutare.Project.MixEval.read_graph/3` reads the
+    umbrella's declared graph, and `app_test_scopes/3` is now
+    `Mutare.Project.app_test_scopes/5`: the project, its test layout, the apps the probe
+    found it cannot narrow, the graph, and the sandbox.
+  - `Mutare.Sandbox.Command.timed_test/5` now requires a map of app directories to
+    test paths as its fourth argument. Pass run options fifth. A four-argument call
+    with options in place of the map raises before launching Mix. `outcome/3` is now
+    `outcome/4` and takes the same map, as does
+    `Mutare.Sandbox.Command.Output.suite_compile_error?/3` (was `/1`).
+  - `Mutare.Runner.CoverageProbe.run/4` and `run_green/4` return the selection beside what
+    the probe saw of the suite, `{selection, tests_ran}`. A suite outcome with
+    known covering files is now `{:suite, files}` until app narrowing resolves it
+    to `:suite` or `{:app, dirs}`. A run-all selection has a new
+    cause, `:unrecorded_tests`, and the `{:coverage_done, summary}` phase event carries
+    `umbrella?`, a new count, `unroutable`, and `unscoped_ids` for the mutants that an
+    `app_scoped?` umbrella could not narrow. The live display marks those `whole suite`.
+  - `Mutare.Coverage.t` now also requires `suites` and `unnarrowable`, and its
+    `loaded_files` maps each test file the probe saw Mix load to the directory of the app
+    whose suite loaded it.
+  - `Mutare.Project.TestLayout` carries the project's `test` alias (`:test_alias`, a
+    `Mutare.Project.TestAlias` or `{:opaque, reason}`), `Mutare.Sandbox.prepare/4`
+    returns the alias as the sandbox holds it, and `Mutare.Runner.Compile.run/3` returns
+    it as a fifth element. `:on_phase` gains `:test_setup`, and a run-all selection the
+    cause `:test_alias`.
+  - `project_file/1` is now `Mutare.Project.project_file/2`, taking the project first.
+- **Breaking:** the `.mutare.exs` key `only_lines:` is now `lines:`, because it adds to
+  `paths:` rather than narrowing it. `lines:` without `paths:` selects only those lines;
+  the default `paths: ["lib"]` applies only when neither key is set. An `only_lines:` key
+  fails, and its error names `lines:`. `lines: []` names no line, so `paths:` keeps its
+  default; `paths: []` is refused unless `lines:` names a line, because the run would
+  select nothing. `--since` no longer writes `only_lines`: it sets `within_lines`, a
+  filter, which `--show-config` lists and `.mutare.exs` may not set.
+- **Breaking:** the `only_files:` option is removed. It narrowed the selection to an exact
+  file list, which `paths:` can name directly, and in `.mutare.exs` it also silently
+  narrowed every `--only` and `--line`. Nothing sets it since `--since` moved to
+  `within_lines`. An `only_files:` key fails, and its error says to list the files in
+  `paths:`.
+- Mutare reads `MIX_EXS` itself, for the project it is pointed at, and hands it to every
+  `mix` it runs in the sandbox; those runs inherited it before, while Mutare's own reading
+  of the project used `mix.exs` whatever it said: under `MIX_EXS=mix.ci.exs mix mutare`, an
+  umbrella with no `mix.exs` was taken for a single app, and the selection bootstrap was
+  left out of the project file. A relative path is read from the target, an absolute one
+  must lie inside it, and an umbrella app cannot be the target with another file, since its
+  umbrella's Mix reads every app's `mix.exs`. `Mutare.Project.resolve/2` takes
+  `:project_file` to name the file without the variable.
+- A project that chooses a Mix target for `mix test` or `mix compile` (`def cli`'s
+  `:default_target` or `:preferred_targets`, or the deprecated `:preferred_cli_target`)
+  must name it: without `MIX_TARGET`, the run stops before the sandbox is built and
+  prints the command to use, `MIX_TARGET=<target> mix mutare`. Mutare reads the project
+  outside Mix's CLI and compiles once for every `mix test`, so it cannot follow a target
+  chosen per task. With the variable set, every `mix` it runs gets that target.
+- Logging calls are skipped by default: `Logger`'s level macros (`debug` … `emergency`, and
+  the deprecated `warn`), `Logger.log`, `Logger.bare_log`, and `:logger`'s level functions
+  and `log`. Nothing inside one is mutated; a skipped call in tail position still gets the
+  enclosing function's return-value mutants. A `call_routes:` entry at the same name
+  replaces the default, so `{Logger, [:info, :error], :expression}` mutates those
+  calls again. A mutator or extension that routes one of these calls at the same name
+  replaces the default in the same way, without a conflict.
+- A call route's module can no longer be written as an atom path (`[:Ecto, :Query]` for
+  `Ecto.Query`). That spelling was never documented, and a list in the module slot now
+  means a list of modules; write the module itself.
+- `--only` and `--line` now add up instead of intersecting:
+  `mix mutare --only lib/web --line lib/billing/invoice.ex:42` tests all of `lib/web` and
+  that line, so you can recheck survivors while moving on to the next module. Before, a
+  `--line` outside every `--only` path selected nothing. `--line` also works in a project
+  file outside the configured `paths:`; a missing file selects nothing, and the no-sites
+  abort names it. The score line names a `.mutare.exs` `lines:` as the `--line`
+  flags it stands for, with any `paths:` beside it as `--only`, as it names `max_mutants:`.
+  `--exclude`, `--since`, `--mutators`, `--max-mutants` and an umbrella's chosen apps
+  still filter whatever is selected. Given either flag, the
+  command line replaces the configured `paths:` and `lines:` together.
+- A run makes one whole-suite run before its mutants instead of two when it can: the
+  coverage probe, which runs no mutant, now also serves as the green baseline check and
+  times the per-mutant cap. The plain baseline still runs when the probe fails, when
+  `--baseline-runs` is above 1 (first, as a flakiness check), and when a mutant's test
+  selection is the whole suite. A scoped run (`--only`, `--line`, `--since`) of a Phoenix app
+  with a two-minute suite saves those two minutes. The `--events` phases follow: `baseline`
+  comes after `coverage_probe`, or not at all.
+- OperandSwap no longer produces a swap that the expression around it cannot observe:
+  a calendar or `Version` `compare/2` tested against `:eq` (or any atom except `:lt`/`:gt`),
+  or `Date.diff/2` or `a - b` tested for equality with zero, never changes its result when
+  the operands are swapped. It also drops a swap that runs the same program as another
+  family's mutant: `compare(a, b) == :lt` swapped is ConventionAtom's `== :gt`, and
+  `Date.diff(a, b) > 0` swapped is Relational's `< 0`. A swap that would reorder two
+  operands with side effects is kept. The `OperandSwap` docs list every case.
+- OperandSwap no longer swaps the operands of `before?/2` and `after?/2`. The swapped call
+  is the one TemporalOrder already produces (`before?(b, a)` is `after?(a, b)`), just as
+  OperandSwap leaves `<`/`>` to Relational.
+- A `# mutare:ignore[operand_swap]` written for one of the swaps above now suppresses
+  nothing. It is reported as ineffective, and `--strict-ignores` stops the run until the
+  directive is removed.
+- The `{:macro_poison, …}` phase event counts, for each macro, only the mutants that round
+  newly drops; it used to include mutants an earlier round had already dropped.
+- A mutant that runs the whole suite because a process no test owns runs its line now
+  tries its covering test files first, whole, so the suite's test exclusions still hold.
+  It does so when those files make up at most a quarter of the suite (in an umbrella, of
+  its app's suite). The whole suite follows if the first stage passes, or if another run
+  could resolve an inconclusive result; a run the OS killed is not run again. Most such
+  mutants die in the covering files, in a fraction of a whole-suite run. The result (and
+  the JSON `testSelection`) records the run that decided it, its duration covers both
+  runs, and the `↺` notice says how many of the whole-suite mutants try their covering
+  tests first.
+- A mutant's run in which no test ran is no longer a survivor: it reached no verdict, and
+  is a harness error with its own warning. This is what `mix test --only` calls "no test was
+  executed" — every selected test excluded, or a test name recorded by the coverage probe
+  that no longer matches. The same goes for a run in which only some of the recorded names
+  matched a test: the tests that ran passed, but the one that would have killed may be the
+  test whose name changed.
+
 ### Added
 
 - `mix mutare --rerun` continues work in the kept sandbox. It skips individual mutants
@@ -100,122 +216,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the default; a fast suite can lower it so a hanging mutant is called sooner. The coverage
   probe's default cap, ten times the per-mutant one, follows it down. An explicit
   `--timeout` is not affected.
-
-### Changed
-
-- **Breaking: `Mutare.Sandbox.prepare/3` is now `prepare/4`.** Its new third argument is
-  the project's `Mutare.Project.TestLayout`, which names the test directories whose helpers
-  it wraps. `Mutare.Project.TestLayout.read/3` builds one from the `:test_paths` option,
-  and `settle_alias/4` settles its `test` alias from `:test_alias`, as a run does.
-- **Breaking: the functions that need the test paths now take them.**
-  - `Mutare.Runner.AppGraph` is gone. `Mutare.Project.MixEval.read_graph/3` reads the
-    umbrella's declared graph, and `app_test_scopes/3` is now
-    `Mutare.Project.app_test_scopes/5`: the project, its test layout, the apps the probe
-    found it cannot narrow, the graph, and the sandbox.
-  - `Mutare.Sandbox.Command.timed_test/5` now requires a map of app directories to
-    test paths as its fourth argument. Pass run options fifth. A four-argument call
-    with options in place of the map raises before launching Mix. `outcome/3` is now
-    `outcome/4` and takes the same map, as does
-    `Mutare.Sandbox.Command.Output.suite_compile_error?/3` (was `/1`).
-  - `Mutare.Runner.CoverageProbe.run/4` and `run_green/4` return the selection beside what
-    the probe saw of the suite, `{selection, tests_ran}`. A suite outcome with
-    known covering files is now `{:suite, files}` until app narrowing resolves it
-    to `:suite` or `{:app, dirs}`. A run-all selection has a new
-    cause, `:unrecorded_tests`, and the `{:coverage_done, summary}` phase event carries
-    `umbrella?`, a new count, `unroutable`, and `unscoped_ids` for the mutants that an
-    `app_scoped?` umbrella could not narrow. The live display marks those `whole suite`.
-  - `Mutare.Coverage.t` now also requires `suites` and `unnarrowable`, and its
-    `loaded_files` maps each test file the probe saw Mix load to the directory of the app
-    whose suite loaded it.
-  - `Mutare.Project.TestLayout` carries the project's `test` alias (`:test_alias`, a
-    `Mutare.Project.TestAlias` or `{:opaque, reason}`), `Mutare.Sandbox.prepare/4`
-    returns the alias as the sandbox holds it, and `Mutare.Runner.Compile.run/3` returns
-    it as a fifth element. `:on_phase` gains `:test_setup`, and a run-all selection the
-    cause `:test_alias`.
-  - `project_file/1` is now `Mutare.Project.project_file/2`, taking the project first.
-- Mutare reads `MIX_EXS` itself, for the project it is pointed at, and hands it to every
-  `mix` it runs in the sandbox; those runs inherited it before, while Mutare's own reading
-  of the project used `mix.exs` whatever it said: under `MIX_EXS=mix.ci.exs mix mutare`, an
-  umbrella with no `mix.exs` was taken for a single app, and the selection bootstrap was
-  left out of the project file. A relative path is read from the target, an absolute one
-  must lie inside it, and an umbrella app cannot be the target with another file, since its
-  umbrella's Mix reads every app's `mix.exs`. `Mutare.Project.resolve/2` takes
-  `:project_file` to name the file without the variable.
-- A project that chooses a Mix target for `mix test` or `mix compile` (`def cli`'s
-  `:default_target` or `:preferred_targets`, or the deprecated `:preferred_cli_target`)
-  must name it: without `MIX_TARGET`, the run stops before the sandbox is built and
-  prints the command to use, `MIX_TARGET=<target> mix mutare`. Mutare reads the project
-  outside Mix's CLI and compiles once for every `mix test`, so it cannot follow a target
-  chosen per task. With the variable set, every `mix` it runs gets that target.
-- Logging calls are skipped by default: `Logger`'s level macros (`debug` … `emergency`, and
-  the deprecated `warn`), `Logger.log`, `Logger.bare_log`, and `:logger`'s level functions
-  and `log`. Nothing inside one is mutated; a skipped call in tail position still gets the
-  enclosing function's return-value mutants. A `call_routes:` entry at the same name
-  replaces the built-in route, so `{Logger, [:info, :error], :expression}` mutates those
-  calls again. A mutator or extension that routes one of these calls some other way now
-  conflicts with Mutare's own route and raises `Mutare.CallRouting.ContractError`.
-- A call route's module can no longer be written as an atom path (`[:Ecto, :Query]` for
-  `Ecto.Query`). That spelling was never documented, and a list in the module slot now
-  means a list of modules; write the module itself.
-- `--only` and `--line` now add up instead of intersecting:
-  `mix mutare --only lib/web --line lib/billing/invoice.ex:42` tests all of `lib/web` and
-  that line, so you can recheck survivors while moving on to the next module. Before, a
-  `--line` outside every `--only` path selected nothing. `--line` also works in a project
-  file outside the configured `paths:`; a missing file selects nothing, and the no-sites
-  abort names it. The score line names a `.mutare.exs` `lines:` as the `--line`
-  flags it stands for, with any `paths:` beside it as `--only`, as it names `max_mutants:`.
-  `--exclude`, `--since`, `--mutators`, `--max-mutants` and an umbrella's chosen apps
-  still filter whatever is selected. Given either flag, the
-  command line replaces the configured `paths:` and `lines:` together.
-- **Breaking:** the `.mutare.exs` key `only_lines:` is now `lines:`, because it adds to
-  `paths:` rather than narrowing it. `lines:` without `paths:` selects only those lines;
-  the default `paths: ["lib"]` applies only when neither key is set. An `only_lines:` key
-  fails, and its error names `lines:`. `lines: []` names no line, so `paths:` keeps its
-  default; `paths: []` is refused unless `lines:` names a line, because the run would
-  select nothing. `--since` no longer writes `only_lines`: it sets `within_lines`, a
-  filter, which `--show-config` lists and `.mutare.exs` may not set.
-- **Breaking:** the `only_files:` option is removed. It narrowed the selection to an exact
-  file list, which `paths:` can name directly, and in `.mutare.exs` it also silently
-  narrowed every `--only` and `--line`. Nothing sets it since `--since` moved to
-  `within_lines`. An `only_files:` key fails, and its error says to list the files in
-  `paths:`.
-- A run makes one whole-suite run before its mutants instead of two when it can: the
-  coverage probe, which runs no mutant, now also serves as the green baseline check and
-  times the per-mutant cap. The plain baseline still runs when the probe fails, when
-  `--baseline-runs` is above 1 (first, as a flakiness check), and when a mutant's test
-  selection is the whole suite. A scoped run (`--only`, `--line`, `--since`) of a Phoenix app
-  with a two-minute suite saves those two minutes. The `--events` phases follow: `baseline`
-  comes after `coverage_probe`, or not at all.
-- OperandSwap no longer produces a swap that the expression around it cannot observe:
-  a calendar or `Version` `compare/2` tested against `:eq` (or any atom except `:lt`/`:gt`),
-  or `Date.diff/2` or `a - b` tested for equality with zero, never changes its result when
-  the operands are swapped. It also drops a swap that runs the same program as another
-  family's mutant: `compare(a, b) == :lt` swapped is ConventionAtom's `== :gt`, and
-  `Date.diff(a, b) > 0` swapped is Relational's `< 0`. A swap that would reorder two
-  operands with side effects is kept. The `OperandSwap` docs list every case.
-- OperandSwap no longer swaps the operands of `before?/2` and `after?/2`. The swapped call
-  is the one TemporalOrder already produces (`before?(b, a)` is `after?(a, b)`), just as
-  OperandSwap leaves `<`/`>` to Relational.
-- A `# mutare:ignore[operand_swap]` written for one of the swaps above now suppresses
-  nothing. It is reported as ineffective, and `--strict-ignores` stops the run until the
-  directive is removed.
-- The `{:macro_poison, …}` phase event counts, for each macro, only the mutants that round
-  newly drops; it used to include mutants an earlier round had already dropped.
-
-- A mutant that must run the whole suite because a process no test owns also runs its
-  line now tries its whole covering files first, preserving the suite's test exclusions.
-  It does so when those files make up at most a quarter of the suite (in an umbrella,
-  its app's suite). The whole suite follows if the first stage passes or another run
-  could resolve an inconclusive result. An OS kill ends that mutant's run. Most such
-  mutants die in the covering files, in a fraction of a whole-suite run. The result (and the JSON
-  `testSelection`) records the run that decided it, its duration both runs, and the `↺`
-  notice says how many of the whole-suite mutants try their covering tests first.
-- A mutant's run in which no test ran is no longer a survivor: it reached no verdict, and
-  is a harness error with its own warning. This is what `mix test --only` calls "no test was
-  executed" — every selected test excluded, or a test name recorded by the coverage probe
-  that no longer matches. The same goes for a run in which only some of the recorded names
-  matched a test: the tests that ran passed, but the one that would have killed may be the
-  test whose name changed.
 
 ### Fixed
 

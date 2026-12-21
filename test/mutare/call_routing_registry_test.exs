@@ -1,10 +1,12 @@
 defmodule Mutare.CallRouting.RegistryTest do
   use ExUnit.Case, async: true
 
+  alias Mutare.CallRouting.ContractError
   alias Mutare.CallRouting.Spec
   alias Mutare.CallRouting.Registry, as: Macros
   alias Mutare.CallRouting.Registry.Entry
   alias Mutare.Mutator
+  alias Mutare.Test.GeneratedRoutes
 
   describe "Macro.Spec.normalize_module/1" do
     test "an Elixir-module alias becomes its path as atoms (without the Elixir. prefix)" do
@@ -181,6 +183,53 @@ defmodule Mutare.CallRouting.RegistryTest do
 
       assert Macros.lookup(registry, [:Logger], :metadata, 1) == nil
       assert Macros.lookup(registry, :logger, :macro_log, 3) == nil
+    end
+
+    test "a provider's route at a default's key displaces the default without conflict" do
+      [ext | _] = GeneratedRoutes.providers()
+      GeneratedRoutes.put(ext, [{Logger, :info, :any, :expression}])
+      registry = Macros.build([], [], [ext])
+
+      assert %Entry{spec: %Spec{args: :expression}, sources: [{:extension, ^ext}]} =
+               Macros.lookup(registry, [:Logger], :info, 1)
+
+      # The other defaults stand.
+      assert %Entry{spec: %Spec{args: :skip}, sources: [{:default, Macros}]} =
+               Macros.lookup(registry, [:Logger], :debug, 1)
+    end
+
+    test "a displaced default is gone: a configured skip over the provider means the provider's route" do
+      [ext | _] = GeneratedRoutes.providers()
+      GeneratedRoutes.put(ext, [{Logger, :info, :any, :expression}])
+      registry = Macros.build([{Logger, :info, :skip}], [], [ext])
+
+      assert %Entry{spec: %Spec{args: :skip}, sources: [:config]} =
+               Macros.lookup(registry, [:Logger], :info, 1)
+
+      assert %Spec{args: :expression} = Macros.meaning(registry, [:Logger], :info, 1)
+    end
+
+    test "only the same key displaces a default, as for a configured entry" do
+      [ext | _] = GeneratedRoutes.providers()
+      GeneratedRoutes.put(ext, [{Logger, :*, :any, :expression}])
+      registry = Macros.build([], [], [ext])
+
+      # The default's `{Logger, :info, :any}` is more specific than the module-wide route.
+      assert %Entry{spec: %Spec{args: :skip}} = Macros.lookup(registry, [:Logger], :info, 1)
+
+      assert %Entry{spec: %Spec{args: :expression}} =
+               Macros.lookup(registry, [:Logger], :metadata, 1)
+    end
+
+    test "a provider that routes a pattern built-in otherwise still conflicts" do
+      [ext | _] = GeneratedRoutes.providers()
+      GeneratedRoutes.put(ext, [{Kernel, :match?, 2, :raw}])
+
+      assert_raise ContractError,
+                   ~r/conflicting macro routes for \{\[:Kernel\], :match\?, 2\}/,
+                   fn ->
+                     Macros.build([], [], [ext])
+                   end
     end
 
     test "an unmatched module/name/arity returns nil" do

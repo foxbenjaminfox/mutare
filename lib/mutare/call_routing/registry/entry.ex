@@ -7,7 +7,7 @@ defmodule Mutare.CallRouting.Registry.Entry do
   # the entry's to say — the skip withholds mutation and nested routing, not meaning — but the
   # registry's, from the declaration the skip displaced or shadowed
   # (`Mutare.CallRouting.Registry.meaning/4`).
-  @type source :: {:builtin | :mutator | :extension, module()} | :config
+  @type source :: {:builtin | :default | :mutator | :extension, module()} | :config
   @type t :: %__MODULE__{
           spec: Spec.t(),
           router: module() | nil,

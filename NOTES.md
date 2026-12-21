@@ -16480,9 +16480,9 @@ enclosing function's `return_value` mutants: such a function returns `:ok`, and 
 does not recognise a call as a unit tail, only a literal `:ok` or `nil`. Teaching it that
 these calls return `:ok` is the open follow-up if those mutants prove noisy.
 
-Being built in, these routes are code declarations: a mutator or extension that routes one of
-these calls with other treatments now conflicts with Mutare's own route
-(`Mutare.CallRouting.ContractError`), where before it was the only declaration.
+These routes were first added as built-in code declarations, so a mutator or extension that
+routed one of these calls otherwise conflicted with them. They are now defaults, which a
+provider's route at the same key displaces — NOTES "Defaults yield to providers".
 
 ### A one-list nested quote's options run on Elixir 1.21 (2026-11-26)
 
@@ -17537,3 +17537,31 @@ and the paths Mix cannot be handed, `:respelled` for load filters, `:inherited_f
 between umbrella apps, the layout confirmations (`TestLayout.misplaced/2`,
 `unconfirmed_suites/2`), and the check for test modules and helpers that ran before
 recording began, which is how a misread `test_paths:` shows.
+
+### Defaults yield to providers (2026-12-21)
+
+The registry had two tiers: code declarations — Mutare's built-ins, mutators and extensions,
+all as equals, where a disagreement is a `ContractError` because no order between providers
+is principled — and configured `call_routes:`, the final word at a key. The logging skips
+went into the first tier with `Kernel.match?/2` and `destructure/2`, so a mutator or
+extension that routed `Logger.info` otherwise raised.
+
+The two kinds of built-in are different claims. `match?`'s argument 0 *is* a pattern: a
+provider that routes it otherwise is wrong, and the conflict says so. The logging skip
+claims only that a log call's mutants are usually noise. A provider that routes a log call
+knows its own case better — a suite that asserts on captured logs, say — and should not
+have to make its user write a `call_routes:` entry to undo Mutare's guess.
+
+So `Registry` keeps the noise preferences in `@defaults`, below the code tier: a default
+stands only where no mutator or extension declares a route at its key. This brings back no
+ordering problem — there is one default per key, and providers still merge or conflict
+among themselves. A displaced default is removed, not merely outranked, so it is also
+absent from `declarations`: a configured `:skip` over the provider's route means the
+provider's route (`meaning/4`), not `:unknown`.
+
+Displacement is by **exact key**, the rule a configured entry already follows to replace a
+built-in. A provider's `{Logger, :*, :any, …}` leaves the more specific default
+`{Logger, :info, :any}` in place, and lookup's specificity cascade still prefers that
+default. Displacing every default a broader key overlaps would mean one route displacing
+another by overlap, a second precedence rule beside the cascade, and nothing has asked for
+it.
