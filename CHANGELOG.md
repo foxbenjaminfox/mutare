@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-21
+
 ### Fixed
 
 - `mix igniter.install mutare` works with igniter 0.8.6 and later. Those versions wrote
@@ -1226,7 +1228,8 @@ Initial release.
   any label a mutator declares) to your own functions, with the mutators'
   value-aware reaction: `{MyApp.Http, :get, 2, [{:keyword, :recv_timeout}], :timeout}`.
 
-[Unreleased]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/foxbenjaminfox/mutare/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/foxbenjaminfox/mutare/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/foxbenjaminfox/mutare/compare/v0.4.3...v0.5.0
