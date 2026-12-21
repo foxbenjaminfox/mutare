@@ -197,6 +197,18 @@ defmodule Mutare.TestTest do
              )
     end
 
+    test "a compile's warnings stay out of every stderr capture, the caller's included" do
+      # A capture of `:stderr` is the whole VM's: under `async: true`, a warning the helper let
+      # through that device reached whichever test was capturing it at the time. The variable
+      # name is this test's own, so another test's output cannot satisfy or break the refute.
+      output =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          compile_metamutant("defmodule Q do\n  def n(unused_by_test_test), do: 1\nend", [])
+        end)
+
+      refute output =~ "unused_by_test_test"
+    end
+
     test "isolates each compile so two calls on the same source don't clash" do
       source = "defmodule Q do\n  def n, do: 2 * 3\nend"
 

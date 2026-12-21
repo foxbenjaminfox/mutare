@@ -331,8 +331,11 @@ defmodule Mutare.Test do
     Mutare.transform_string(source, opts)
   end
 
-  # Compile a rendered metamutant, capturing stderr (a custom mutator's mutant may warn) and
-  # asserting it produced at least one module of its own. The shared core of
+  # Compile a rendered metamutant, swallowing its diagnostics (a custom mutator's mutant may
+  # warn) and asserting it produced at least one module of its own. `Code.with_diagnostics/2`
+  # collects them for this process alone; capturing `:stderr` instead would capture the
+  # whole VM's, so under `async: true` a warning printed by one test's compile reached every
+  # other test capturing `:stderr` at the time. The shared core of
   # `compile_metamutant/3` and `assert_metamutant_compiles/2`. Returns `{own_modules, wrapper}`,
   # where `wrapper` is the isolating shell module (`nil` when `isolate?` is false), never
   # reported as a metamutant module.
@@ -358,8 +361,7 @@ defmodule Mutare.Test do
         {metamutant, nil}
       end
 
-    {compiled, _io} =
-      ExUnit.CaptureIO.with_io(:stderr, fn -> Code.compile_string(to_compile) end)
+    {compiled, _diagnostics} = Code.with_diagnostics(fn -> Code.compile_string(to_compile) end)
 
     own = Enum.reject(compiled, fn {module, _binary} -> module == wrapper end)
 
