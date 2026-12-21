@@ -44,12 +44,9 @@ if Code.ensure_loaded?(Igniter) do
       %Igniter.Mix.Task.Info{
         group: :mutare,
         example: @example,
-        # How `mix igniter.install mutare` should add Mutare itself: a mutation-testing
-        # tool belongs in dev/test only and runs as a Mix task, never at app runtime.
-        # `:test` isn't belt-and-suspenders — see NOTES "Why `:mutare` (and companion
-        # mutator packages) need `only: [:dev, :test]`, not just `:dev`".
-        only: [:dev, :test],
-        dep_opts: [runtime: false],
+        # No `only:` or `dep_opts:` here: igniter from 0.8.6 writes a list-valued dep option
+        # without its brackets (`only: :dev, :test`), which does not parse. `declare_mutare/1`
+        # writes the options instead — NOTES "The installer writes its own dep options".
         schema: [repo: :string]
       }
     end
@@ -113,7 +110,7 @@ if Code.ensure_loaded?(Igniter) do
       {igniter, repo} = resolve_repo(igniter, detected.ecto)
 
       igniter
-      |> narrow_mutare_requirement()
+      |> declare_mutare()
       |> add_companion_deps(detected)
       |> fetch_companion_deps()
       |> configure(detected, repo)
@@ -143,22 +140,58 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
-    # `mix igniter.install mutare` adds `:mutare` itself before this task runs, with
-    # igniter's general requirement for the version it fetched (`~> 0.4` for 0.4.3) —
-    # which on 0.x admits the next, possibly breaking, minor. Narrow exactly that line to
-    # the requirement Mutare suggests (`Mutare.Install.requirement/0`, `~> 0.4.3`). Any other
-    # requirement, or options that aren't plain literals, are the user's and stay.
-    defp narrow_mutare_requirement(igniter) do
+    # How Mutare itself is declared: a mutation-testing tool belongs in dev/test only and
+    # runs as a Mix task, never at app runtime. `:test` isn't belt-and-suspenders — see NOTES
+    # "Why `:mutare` (and companion mutator packages) need `only: [:dev, :test]`, not just
+    # `:dev`".
+    @mutare_opts [only: [:dev, :test], runtime: false]
+
+    # `mix igniter.install mutare` adds `:mutare` itself before this task runs, as a bare
+    # `{:mutare, general}` with igniter's general requirement for the version it fetched
+    # (`~> 0.4` for 0.4.3) — which on 0.x admits the next, possibly breaking, minor. Rewrite
+    # exactly that line, in one `add_dep`, with the requirement Mutare suggests
+    # (`Mutare.Install.requirement/0`, `~> 0.4.3`) and `@mutare_opts`. A line that also
+    # carries literal options keeps them and only has its requirement narrowed; a line that
+    # names a source (`mutare@path:…`) instead of a version gets `@mutare_opts` beside it,
+    # unless it already sets one of them. Any other requirement, or options that aren't
+    # plain literals, are the user's and stay.
+    defp declare_mutare(igniter) do
       general = Igniter.Util.Version.version_string_to_general_requirement!(Install.version())
 
-      with true <- narrows?(general),
-           {:ok, declaration} when is_binary(declaration) <- Deps.get_dep(igniter, :mutare),
-           {:ok, dep} <- narrowed_dep(declaration, general) do
+      with {:ok, declaration} when is_binary(declaration) <- Deps.get_dep(igniter, :mutare),
+           {:ok, dep} <- declared_dep(declaration, general) do
         Deps.add_dep(igniter, dep, on_exists: :overwrite, yes?: true)
       else
         _ -> igniter
       end
     end
+
+    defp declared_dep(declaration, general) do
+      requirement = if narrows?(general), do: Install.requirement(), else: general
+
+      case Code.string_to_quoted(declaration) do
+        {:ok, {:mutare, ^general}} ->
+          {:ok, {:mutare, requirement, @mutare_opts}}
+
+        {:ok, {:{}, _, [:mutare, ^general, opts]}} ->
+          if requirement != general and literal_keyword?(opts),
+            do: {:ok, {:mutare, requirement, opts}},
+            else: :error
+
+        # `mutare@path:…` / `@git:…` / `@github:…`: igniter names the source, not a version.
+        {:ok, {:mutare, opts}} ->
+          if literal_keyword?(opts) and
+               Enum.any?([:path, :git, :github], &Keyword.has_key?(opts, &1)) and
+               not Enum.any?(Keyword.keys(@mutare_opts), &Keyword.has_key?(opts, &1)),
+             do: {:ok, {:mutare, opts ++ @mutare_opts}},
+             else: :error
+
+        _ ->
+          :error
+      end
+    end
+
+    defp literal_keyword?(opts), do: Macro.quoted_literal?(opts) and Keyword.keyword?(opts)
 
     # Whether Mutare's requirement is strictly narrower than igniter's, so replacing it
     # never widens what the user gets. For a release it is, unless the two agree (`~> 1.0`
@@ -166,21 +199,6 @@ if Code.ensure_loaded?(Igniter) do
     # (`~> 1.2.0-rc.1`), which Mutare's matches on 0.x and widens from 1.0 (`~> 1.2-rc.1`).
     defp narrows?(general) do
       Version.parse!(Install.version()).pre == [] and general != Install.requirement()
-    end
-
-    defp narrowed_dep(declaration, general) do
-      case Code.string_to_quoted(declaration) do
-        {:ok, {:mutare, ^general}} ->
-          {:ok, {:mutare, Install.requirement()}}
-
-        {:ok, {:{}, _, [:mutare, ^general, opts]}} ->
-          if Macro.quoted_literal?(opts) and Keyword.keyword?(opts),
-            do: {:ok, {:mutare, Install.requirement(), opts}},
-            else: :error
-
-        _ ->
-          :error
-      end
     end
 
     defp add_companion_deps(igniter, detected) do

@@ -17565,3 +17565,24 @@ built-in. A provider's `{Logger, :*, :any, …}` leaves the more specific defaul
 default. Displacing every default a broader key overlaps would mean one route displacing
 another by overlap, a second precedence rule beside the cascade, and nothing has asked for
 it.
+
+### The installer writes its own dep options (2026-12-21)
+
+`mix igniter.install mutare` adds a bare `{:mutare, general}`, fetches it, and then applies
+the `only:` and `dep_opts:` the installer's `info/2` declares, through
+`Igniter.Project.Deps.set_dep_option/4`. From igniter 0.8.6 (0.9.0 too), that call writes a
+list value without its brackets: `only: [:dev, :test]` became
+`{:mutare, "~> 0.6", only: :dev, :test}`, which igniter's own reparse rejects, so every install
+failed. 0.8.4 and 0.8.5 wrote it correctly. The v0.6.0 release smoke test found it; the
+installer's tests did not, because they start from the line igniter used to write, options
+included, and `Igniter.Test` never runs igniter's install flow.
+
+`Igniter.Project.Deps.add_dep/3` with the whole tuple renders correctly on 0.9.0 (which has the
+bug), and the installer already rewrote the line with it to narrow the requirement. So
+`info/2` declares no options, and `declare_mutare/1` writes requirement and options in that one
+`add_dep`. It recognises igniter's line by its requirement, as the narrowing did: a bare
+`{:mutare, general}` gets `only: [:dev, :test], runtime: false`; a line with igniter's
+requirement and literal options keeps the options and has its requirement narrowed; a
+`mutare@path:…` or `@github:…` install, which igniter writes as `{:mutare, path: "…"}` with no
+requirement, gets the options added unless it sets one already; anything else is the user's. Should igniter fix `set_dep_option`, nothing here needs to change back:
+writing the options ourselves is no worse than declaring them.

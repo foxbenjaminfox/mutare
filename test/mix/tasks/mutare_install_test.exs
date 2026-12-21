@@ -424,16 +424,25 @@ defmodule Mix.Tasks.Mutare.InstallTest do
 
   # --- the :mutare line igniter wrote --------------------------------------
 
-  # What `mix igniter.install mutare` writes for this build: igniter's general requirement.
+  # What `mix igniter.install mutare` writes for this build: igniter's general requirement,
+  # with no options, since the installer's `info/2` declares none.
   defp igniter_written_mutare do
     general =
       Igniter.Util.Version.version_string_to_general_requirement!(Mutare.Install.version())
 
-    {:mutare, general, only: [:dev, :test], runtime: false}
+    {:mutare, general}
+  end
+
+  test "declares no dep options for igniter to write" do
+    # Igniter from 0.8.6 writes a list-valued option without its brackets
+    # (`only: :dev, :test`), which does not parse; the installer writes them itself.
+    info = Mix.Tasks.Mutare.Install.info([], nil)
+    assert info.only == nil
+    assert info.dep_opts == []
   end
 
   test "narrows igniter's general :mutare requirement to the suggested one" do
-    {_, general, _} = mutare = igniter_written_mutare()
+    {_, general} = mutare = igniter_written_mutare()
     # On 0.x they differ; were they equal the narrowing would have nothing to show.
     assert general != Mutare.Install.requirement()
 
@@ -445,6 +454,30 @@ defmodule Mix.Tasks.Mutare.InstallTest do
     assert declaration =~ "runtime: false"
   end
 
+  test "keeps the literal options of a line carrying igniter's requirement" do
+    {_, general} = igniter_written_mutare()
+    igniter = project([{:mutare, general, only: :test}]) |> install()
+
+    assert {:ok, declaration} = Deps.get_dep(igniter, :mutare)
+    assert declaration == ~s({:mutare, "#{Mutare.Install.requirement()}", only: :test})
+  end
+
+  test "a line naming a source instead of a version gets the dev/test options" do
+    igniter = project([{:mutare, path: "../mutare"}]) |> install()
+
+    assert {:ok, declaration} = Deps.get_dep(igniter, :mutare)
+
+    assert Code.string_to_quoted!(declaration) ==
+             {:mutare, path: "../mutare", only: [:dev, :test], runtime: false}
+  end
+
+  test "a line naming a source keeps the options it already sets" do
+    igniter = project([{:mutare, path: "../mutare", only: :test}]) |> install()
+
+    assert {:ok, declaration} = Deps.get_dep(igniter, :mutare)
+    assert Code.string_to_quoted!(declaration) == {:mutare, path: "../mutare", only: :test}
+  end
+
   test "leaves any other :mutare requirement alone" do
     igniter = project([{:mutare, "== 0.4.1", only: :test}]) |> install()
 
@@ -453,7 +486,7 @@ defmodule Mix.Tasks.Mutare.InstallTest do
   end
 
   test "leaves igniter's requirement alone when the options aren't literals" do
-    {_, general, _} = igniter_written_mutare()
+    {_, general} = igniter_written_mutare()
 
     igniter =
       project_from_files(%{

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mix igniter.install mutare` works with igniter 0.8.6 and later. Those versions wrote
+  Mutare's `only: [:dev, :test]` into `mix.exs` without its brackets, which does not parse,
+  so the install failed. The installer now writes the whole dependency line itself.
 - `Mutare.Test.compile_metamutant/3` no longer prints the compiler's warnings into another
   test's capture. It silenced them by capturing `:stderr`, which captures the whole VM's,
   so under `async: true` a test capturing `:stderr` at the same time received them too. It
