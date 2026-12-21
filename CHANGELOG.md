@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
 ### Changed
 
 - **Breaking: `Mutare.Sandbox.prepare/3` is now `prepare/4`.** Its new third argument is
@@ -1211,7 +1213,8 @@ Initial release.
   any label a mutator declares) to your own functions, with the mutators'
   value-aware reaction: `{MyApp.Http, :get, 2, [{:keyword, :recv_timeout}], :timeout}`.
 
-[Unreleased]: https://github.com/foxbenjaminfox/mutare/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/foxbenjaminfox/mutare/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/foxbenjaminfox/mutare/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/foxbenjaminfox/mutare/compare/v0.4.3...v0.5.0
 [0.4.3]: https://github.com/foxbenjaminfox/mutare/compare/v0.4.2...v0.4.3
