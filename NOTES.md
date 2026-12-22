@@ -18386,17 +18386,11 @@ mode, where no text is rendered.
 It has one now (`:capture`, with `conditional` enabled so placeholders are dropped), crossed
 with every other dimension; `capture_form_test.exs` holds the named shapes.
 
-**Found beside it.** Both are older than this change and neither is about placeholders:
-
-- A hoisted `if` condition's decision mutant was reported as the condition replaced by
-  `true` (`if v = f(x), do: v` → `if true, do: v`), without the binding the metamutant
-  keeps. Fixed after this change: NOTES "A hoisted condition's patch keeps what the hoist
-  lifted".
-- Left: a guarded `with` clause as the *direct* argument of a capture
-  (`&with({:ok, v} when v > &2 <- &1, do: v)`) is emitted with its coverage record before
-  it, a block under `&`, which the compiler rejects. `Analyze`'s capture clause folds the
-  one block analysis manufactures there (the condition hoist); this one is emission's
-  (`ClauseGuardEmit`).
+**Found beside it.** Two defects older than this change, neither about placeholders, and
+both fixed after it: a hoisted `if` condition's decision mutant was reported without the
+binding the hoist lifts (NOTES "A hoisted condition's patch keeps what the hoist lifted"),
+and a guarded `with` clause directly under `&` was emitted as a block there (NOTES "A
+capture's argument is one expression, whatever delivered it").
 
 ### A hoisted condition's patch keeps what the hoist lifted `[fixed]` (2026-12-22)
 
@@ -18443,3 +18437,30 @@ larger node is still Sourceror's.
 Tests: `transform_binding_hoist_test.exs`, describe "a hoisted condition's source patch
 keeps what the hoist lifted" (every site patched and run, the binding's call counted), and
 the `:hoisted_if` operand of `SourcePatchGenerators`.
+
+### A capture's argument is one expression, whatever delivered it `[fixed]` (2026-12-22)
+
+`&with({:ok, v} when v > &2 <- &1, do: v)` produced a metamutant that does not compile:
+`ClauseGuardEmit` delivers `(<coverage record>; with …)`, and the direct argument of `&` is
+the one expression position that takes no block. The same block comes from
+`ReceiveClauseEmit`, `FnClauseEmit` and `RescueEmit`, so a guarded `for`, a `try` with a
+guarded `catch` or `else` clause or a narrowed `rescue`, and a `receive` failed the same
+way. The `if` hoist had met this rule in analysis and folds its own block there; the
+comment beside that fold called it the only block manufactured, which is true of the
+descent and was never true of emission.
+
+Taken: one rule in the emit walk, at the capture (`Transform`'s `capture_expression/1`).
+The walk is post-order, so the capture is visited with its argument already delivered; a
+statement sequence there becomes `case <first> do _ -> <rest> end`. It is a special form,
+it evaluates the same statements in the same order with the same value, and the manifest
+needs no new reader: it recognises a coverage record wherever one stands, and the wrapper
+is neither a selector nor a tupled subject, so it is descended like any other node.
+
+Not taken: teaching each of the four deliveries its position (they would each need the
+parent, and a fifth would forget), or moving the record into the construct (a `with` has a
+clause to spare; a `for` generator would iterate, and `try` and `receive` have nowhere).
+Nor moving the `if` hoist's fold here: it works, and its output would move.
+
+Tests: `transform_capture_test.exs`, describe "a construct whose delivery records coverage
+ahead of it, directly under `&`", and the `:captured_with` operand of
+`SourcePatchGenerators`.

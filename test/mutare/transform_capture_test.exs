@@ -481,4 +481,127 @@ defmodule Mutare.TransformCaptureTest do
       assert with_literal |> Enum.map(& &1.mutated_code) |> Enum.sort() == ["0", "2"]
     end
   end
+
+  describe "a construct whose delivery records coverage ahead of it, directly under `&`" do
+    # `ClauseGuardEmit`, `ReceiveClauseEmit`, `FnClauseEmit` and `RescueEmit` deliver
+    # `(<coverage record>; <construct>)`, and a capture's direct argument is the one
+    # expression position that takes no block — the metamutant did not compile. Each site
+    # is checked against its source patch, which also compiles the metamutant and runs the
+    # invariant checks over it (every mutant with a branch and a record the manifest reads).
+    import Mutare.Test.SourcePatch, only: [assert_patches: 3]
+
+    #
+    # A guard mutant that removes a placeholder's last mention is reported over the whole
+    # capture, as a `fn` (`Mutare.Transform.Analyze.CaptureForm`); those patches run here too.
+    @guards [:relational, :conditional, :guard_drop]
+
+    defp captured(capture, mutators \\ @guards) do
+      source = """
+      defmodule Fixture do
+        def run(a, b), do: (#{capture}).(a, b)
+        def boom(x) when is_integer(x), do: throw(x)
+        def boom(x) when is_atom(x), do: raise(ArgumentError, "atom")
+        def boom(x), do: hd(x)
+      end
+      """
+
+      calls =
+        for a <- [{:ok, 5}, {:ok, 1}, :error, 5, 1, [5, 1, 3], :atom, []],
+            b <- [3, 0],
+            do: {:run, [a, b]}
+
+      assert_patches(source, mutators, calls)
+    end
+
+    test "the reported shape: a guarded `with` clause, its guard reading a placeholder" do
+      assert [_, _] = captured("&with({:ok, v} when v > &2 <- &1, do: v)", [:relational])
+    end
+
+    test "the capture as a return tail and as an argument, under every default family" do
+      # A whole-node candidate (the tail's `ReturnValue`) puts its selector around the
+      # capture, not in it; the sequence under the `&` is still there to re-deliver.
+      source = """
+      defmodule Mutare.CapturedWithFixture do
+        def tail(), do: &with({:ok, v} when v > &2 <- &1, do: v)
+        def each(xs, y), do: Enum.map(xs, &with({:ok, v} when v > y <- &1, do: v))
+      end
+      """
+
+      %{metamutant: meta, sites: sites} = Mutare.Transform.transform_string_with_sites(source, [])
+      assert Enum.any?(sites, &(&1.mutator == :return_value and &1.original_code =~ ~r/^&with/))
+      assert_compiles(meta)
+    end
+
+    test "a guarded `with` clause" do
+      assert [_ | _] = captured("&with({:ok, v} when v > &2 <- &1, do: v)")
+    end
+
+    test "a guarded `with` clause, written with a do block" do
+      assert [_ | _] = captured("&with {:ok, v} when v > &2 <- &1 do\n      v\n    end")
+    end
+
+    test "a guarded `with` else clause" do
+      assert [_ | _] =
+               captured("&with({:ok, v} <- &1, do: v, else: (e when e > &2 -> e; _ -> :none))")
+    end
+
+    test "a guarded `for` generator, and a guarded `reduce:` clause" do
+      assert [_ | _] = captured("&for(v when v > &2 <- List.wrap(&1), do: v)")
+
+      assert [_ | _] =
+               captured(
+                 "&for(v <- List.wrap(&1), reduce: &2, do: (acc when acc > 3 -> acc; acc -> acc + 1))"
+               )
+    end
+
+    test "a guarded `try` catch clause, and a guarded `try` else clause" do
+      assert [_ | _] =
+               captured(
+                 "&try(do: boom(&1), catch: (v when v > &2 -> v; _ -> :low), rescue: (_ -> :raised))"
+               )
+
+      assert [_ | _] =
+               captured(
+                 "&try(do: &1, rescue: (_ -> :raised), else: (v when v > &2 -> v; _ -> :low))"
+               )
+    end
+
+    test "a `receive` with a guarded clause" do
+      assert [_ | _] =
+               captured(
+                 "&receive(do: ({:never_sent, v} when v > &2 -> v), after: (0 -> {:none, &1}))"
+               )
+    end
+
+    test "a `try` whose rescue clause is narrowed" do
+      assert [_ | _] =
+               captured(
+                 "&try(do: boom(&1), rescue: (e in [ArgumentError, KeyError] -> {e.__struct__, &2}), catch: (v -> v))",
+                 [:rescue_type]
+               )
+    end
+
+    test "the record is the subject of a one-clause case, and the manifest still reads both" do
+      source = """
+      defmodule Fixture do
+        def build(), do: {:built, &with({:ok, v} when v > &2 <- &1, do: v)}
+      end
+      """
+
+      %{metamutant: meta, sites: [first | _] = sites, dispatch_var: var} =
+        Mutare.Transform.transform_string_with_sites(source,
+          mutators: [Mutare.Mutators.Relational]
+        )
+
+      # Inside the closure, so reaching the construct is recorded at each call of it.
+      assert meta =~ ~r/&case \(case .*:mutare_cov\.hit\(\[1, 2\]\).*end\) do\s+_ ->\s+with\(/s
+
+      # A poisoned guard alternative is still blamed on its own mutant.
+      manifest = Mutare.Manifest.from_source(meta, var)
+      lines = String.split(meta, "\n")
+      line = 1 + Enum.find_index(lines, &(&1 =~ first.mutated_code))
+      assert Mutare.Manifest.ids_at_line(manifest, line) == [first.id]
+      assert Enum.map(sites, & &1.id) == [1, 2]
+    end
+  end
 end

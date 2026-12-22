@@ -1282,6 +1282,8 @@ defmodule Mutare.Transform do
   defp module_scope?(node), do: Calls.kernel_module?(node)
 
   defp emit_one(current, ctx) do
+    current = capture_expression(current)
+
     # A known-macro node carrying `Candidate.Hosted`s weaves a host-supplied selector into the
     # DSL fragment(s) (`HostedEmit.emit/5`), so it is checked first: it is the only path that
     # delivers a `:hosted` argument's mutations, and it also picks up any whole-node `:mutare`
@@ -1294,6 +1296,36 @@ defmodule Mutare.Transform do
         HostedEmit.emit(current, hosted, candidates_of(current), ctx, &emit_hosted_inplace/3)
     end
   end
+
+  # A capture whose argument a delivery left as a statement sequence. Four deliveries put a
+  # construct's coverage record in a block ahead of it (`ClauseGuardEmit`, `FnClauseEmit`,
+  # `ReceiveClauseEmit`, `RescueEmit`), and a capture's direct argument is the one expression
+  # position that takes no block: `&with({:ok, v} when v > &2 <- &1, do: v)` would come out as
+  # `&(<record>; with …)`, which does not compile. No delivery knows its parent, and the walk
+  # reaches the capture after its argument, so the sequence is re-delivered here as one
+  # expression, whichever delivery wrote it. (The `if` condition hoist's block is analysis's,
+  # and is folded before emission: `Analyze.Conditions.fold_hoist_into_condition/1`.)
+  defp capture_expression({:&, meta, [body]}), do: {:&, meta, [sequence_expression(body)]}
+  defp capture_expression(node), do: node
+
+  # `(a; b; c)` as `case a do _ -> case b do _ -> c end end`: each statement runs once, in
+  # order, a later one sees what an earlier one bound, and the value is the last one's — in a
+  # special form, which no import displaces. `Mutare.Manifest` reads a coverage record in a
+  # `case` subject as it reads one anywhere. A single-statement wrapper
+  # (`Render.block_wrap/1`) around a sequence is looked through; anything that is no sequence
+  # is returned as it is.
+  defp sequence_expression({:__block__, _meta, [{:__block__, _, [_, _ | _]} = sequence]}),
+    do: sequence_expression(sequence)
+
+  defp sequence_expression({:__block__, _meta, [_, _ | _] = statements}),
+    do: nest_statements(statements)
+
+  defp sequence_expression(other), do: other
+
+  defp nest_statements([last]), do: last
+
+  defp nest_statements([statement | rest]),
+    do: {:case, [], [statement, [do: [{:->, [], [[{:_, [], nil}], nest_statements(rest)]}]]]}
 
   # Dispatch a node's metadata-attached candidates to the node-local path classified by
   # `Candidate.Delivery`. Lifted candidates come from `FunctionPlan`, and hosted candidates

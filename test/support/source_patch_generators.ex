@@ -75,7 +75,8 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :repeated_do,
       :anonymous_block,
       :capture,
-      :hoisted_if
+      :hoisted_if,
+      :captured_with
     ]
 
   def spellings, do: [:direct, :piped, :grouped]
@@ -391,6 +392,11 @@ defmodule Mutare.Test.SourcePatchGenerators do
   # ahead of the `if`, and the patch of each forced decision has to keep it.
   defp operand(:hoisted_if),
     do: {"if(left = F.tick(n, :left), do: left, else: 0)", ["left"], []}
+
+  # A guarded clause directly under a capture: its guard mutants are delivered in the guard,
+  # with a coverage record ahead of the `with` — in the one position that takes no block.
+  defp operand(:captured_with),
+    do: {"(&with(v when v > 0 <- &1, do: max(v, 20))).(F.tick(n, :left))", [], []}
 
   defp operand(:lazy_twice),
     do:

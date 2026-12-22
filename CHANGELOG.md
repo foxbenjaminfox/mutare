@@ -162,6 +162,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the JSON, HTML and SARIF reports.
 - A replacement that is a statement sequence on one line is written with `;` between its
   statements, not one statement a line.
+- A `with`, `for`, `try` or `receive` with a mutated clause guard (or a narrowed `rescue`)
+  written directly under `&`, as in `&with({:ok, v} when v > &2 <- &1, do: v)`, no longer
+  stops the run. Mutare emitted a block under the capture operator, which Elixir rejects,
+  and the run ended with "the metamutant failed to compile".
 
 ## [0.6.1] - 2026-12-21
 

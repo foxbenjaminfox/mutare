@@ -91,8 +91,11 @@ defmodule Mutare.TransformSourcePatchProperty do
       assert Enum.count(sites, &String.starts_with?(&1.mutated_code, "fn ")) ==
                if(recipe.operand == :capture, do: 3, else: 0)
 
-      # The hoisted condition's decision pair.
+      # The hoisted condition's decision pair, and the captured clause's guard mutants.
       assert Enum.any?(sites, &(&1.mutator == :if_condition)) == (recipe.operand == :hoisted_if)
+
+      assert Enum.any?(sites, &(&1.mutator == :relational and &1.original_code == "v > 0")) ==
+               (recipe.operand == :captured_with)
 
       assert Enum.any?(sites, &(&1.mutator == :relational and &1.original_code == "n < 1"))
       true
