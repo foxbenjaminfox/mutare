@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that takes a placeholder out of a capture. `&{&1, 5}` with the tuple emptied
   came back as `&{}`; it is now the `fn` the capture abbreviates,
   `fn _mutare_capture1 -> {} end`, of the capture's arity.
+- A file that holds an empty single-quoted charlist (`''`) is mutated. A mutant on
+  the charlist, or on an expression that begins or ends with it (`x == ''`), made the
+  scan of that file raise.
 
 ## [0.6.1] - 2026-12-21
 

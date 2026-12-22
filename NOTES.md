@@ -17775,3 +17775,30 @@ the rebuilt one and, where they differ, writes the capture as the `fn` it abbrev
 written arity. Dropping the mutant instead would have made collect mutate less than core does
 on the same code outside a DSL, which is the one thing its parity contract forbids. The
 parameters are named `mutare_capture1…`, underscored where the body no longer reads them.
+
+### Sourceror has no range for an empty quoted charlist (2026-12-22)
+
+`''` in a mutatable position raised out of the transform (`true = valid_range?(range)` in
+`Candidate.Report.new/5`, with a `nil` range), and so did a mutant on any node that begins or
+ends with one: `x == ''`, `'' ++ rest`, `a = ''`. Found while probing how single-quoted
+charlists render; the defect is older than that work.
+
+Sourceror ranges a quoted charlist as the string of its characters between the same quotes
+(`get_range_for_charlist_block/2`), but only where there is a character; the empty one falls
+to the branch for a list of nodes and has no first node. Composite nodes take their start and
+end from their first and last children, so the `nil` spreads up both spines, and two paths
+dereference it (`get_range(right).end` for a clause body), which raises. Sourceror 1.13.0;
+not reported upstream yet.
+
+`NodeRange.rangeable/1` applies Sourceror's rule to the case it omits: the node is ranged
+as the empty string between its quotes. `NodeRange.get/1` does that in the walk it already
+makes for written pipes, over the whole node, since the charlist may be anywhere down a
+spine. `Mutare.Manifest` needs it as well, in metamutant-line space: a clean copy of a
+function whose first statement ends in `''` had no span, so a compile error in the copy
+could not be attributed (`verify_invariants` reported the region as unreadable). There the
+substitution is made by the parse's literal encoder, once, because the manifest ranges
+nested regions of a megabyte-scale file and a walk per region would be quadratic. No
+recogniser reads a quoted literal's value, so the manifest's tree may hold the string.
+
+`Mutare.Ignore` ranges with Sourceror directly and already treats a missing range as no
+hint, so it is left as it was.

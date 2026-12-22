@@ -94,6 +94,7 @@ defmodule Mutare.Manifest do
   alias Mutare.Coverage.Recorder
   alias Mutare.Metamutant
   alias Mutare.Transform.CleanRegion
+  alias Mutare.Transform.NodeRange
 
   @typedoc "A generated line range and the mutant ids whose code occupies it."
   @type region :: %{ids: [pos_integer()], lo: pos_integer(), hi: pos_integer()}
@@ -336,12 +337,17 @@ defmodule Mutare.Manifest do
   # comment-merging pass is quadratic on a megabyte-scale lifted file). The
   # `:literal_encoder` mirrors Sourceror's `{:__block__, meta, [literal]}` wrapping
   # so the recognisers (`Metamutant.subject?/2`, `clause_id/1`, `AST.key_atom/1`) see
-  # the shape they already handle — the two parses produce identical ranges.
+  # the shape they already handle — the two parses produce identical ranges. An empty
+  # quoted charlist is the one literal Sourceror cannot range, and a clean copy of source
+  # that begins or ends with one would have no span; `NodeRange.rangeable/1` gives it the
+  # form Sourceror ranges. No recogniser reads a quoted literal's value.
   defp parse(source) do
     Code.string_to_quoted!(source,
       columns: true,
       token_metadata: true,
-      literal_encoder: fn literal, meta -> {:ok, {:__block__, meta, [literal]}} end
+      literal_encoder: fn literal, meta ->
+        {:ok, NodeRange.rangeable({:__block__, meta, [literal]})}
+      end
     )
   end
 

@@ -68,6 +68,7 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :negated,
       :alias_key,
       :charlist,
+      :empty_charlist,
       :repeated_do,
       :anonymous_block
     ]
@@ -337,6 +338,11 @@ defmodule Mutare.Test.SourcePatchGenerators do
   # sigil, the lookup would miss.
   defp operand(:charlist),
     do: {"Map.get(%{[97, 98] => left = F.tick(n, :left)}, 'ab')", ["left"], []}
+
+  # An empty single-quoted charlist, the one literal Sourceror has no range for: first in
+  # the pair it keys, and last in the call that looks it up.
+  defp operand(:empty_charlist),
+    do: {"Map.get(%{'' => left = F.tick(n, :left)}, '')", ["left"], []}
 
   # Options led by `do:` that are not a block: a second `do:`, and a call on a function
   # value, which block syntax would turn into a remote call with no parentheses.

@@ -3,7 +3,8 @@ defmodule Mutare.Transform.NodeRange do
   `Sourceror.get_range/1`, corrected where its answer would corrupt a survivor's reported
   location or diff: surrounding parentheses, a leading parenthesized callee, a last argument
   that ends its node, a clause's parenthesized arguments, a literal that spans lines, a
-  bitstring's over-counted end, and an escaped-delimiter under-count.
+  bitstring's over-counted end, an escaped-delimiter under-count, and an empty single-quoted
+  charlist, for which it has no answer.
 
   **Surrounding parentheses.** Sourceror extends a parenthesized node's range over the
   parentheses written around it. The text a `Mutare.Site` renders for that node never includes
@@ -40,6 +41,11 @@ defmodule Mutare.Transform.NodeRange do
   line break. The closing delimiter stands on the last line, so `get/1` counts the end from
   column 1 there. An interpolated heredoc Sourceror ends at column 4, as if its closing fence
   were never indented; `get/1` ends it past the fence.
+
+  **An empty single-quoted charlist.** Sourceror has no range for `''`, so none for a node
+  that begins or ends with it (`x == ''`, `'' ++ rest`), and it raises for a clause whose
+  body it is. `get/1` ranges it over its two quotes, as Sourceror ranges every other quoted
+  charlist, and an empty `'''` heredoc to its closing fence.
 
   **The escaped-delimiter under-count in sigils and interpolated strings.**
   Sourceror computes a sigil's end column from the **stored** content length
@@ -82,8 +88,9 @@ defmodule Mutare.Transform.NodeRange do
   def get(node) do
     # A call written as a pipe stands where the whole `left |> stage` stood, and so does every
     # such call down the node's spines (`Mutare.Transform.WrittenPipe`); read as the call, each
-    # would range from its head, leaving the `left |>` out.
-    node = Mutare.Transform.WrittenPipe.resugar(node)
+    # would range from its head, leaving the `left |>` out. The same walk gives an empty
+    # charlist a form Sourceror ranges (`rangeable/1`).
+    node = Macro.prewalk(node, &rangeable(Mutare.Transform.WrittenPipe.written(&1) || &1))
 
     node
     |> own_range()
@@ -91,6 +98,20 @@ defmodule Mutare.Transform.NodeRange do
     |> to_trailing_parenthesis(node)
     |> correct(node)
   end
+
+  @doc false
+  # An empty single-quoted charlist: `''`, or a `'''` heredoc with no line. Sourceror ranges
+  # a quoted charlist as the string of its characters between the same quotes, and leaves out
+  # the one with no characters. It answers `nil` for that node and for every node that begins
+  # or ends with it (`x == ''`), and raises for a clause whose body it is (`_ -> ''`). So the
+  # node is ranged as the empty string between its quotes, which is Sourceror's own rule.
+  # `Mutare.Manifest` parses the metamutant's through here too.
+  @spec rangeable(Macro.t()) :: Macro.t()
+  def rangeable({:__block__, meta, [[]]} = node) do
+    if meta[:delimiter] in ["'", "'''"], do: {:__block__, meta, [""]}, else: node
+  end
+
+  def rangeable(node), do: node
 
   # The node's range inside the parentheses written around it (`unparenthesized/1`).
   # Dropping the `:parens` meta is not enough for a call that is a statement: Sourceror ends

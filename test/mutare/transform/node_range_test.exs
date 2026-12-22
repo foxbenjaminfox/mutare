@@ -242,6 +242,69 @@ defmodule Mutare.Transform.NodeRangeTest do
     end
   end
 
+  # Sourceror has no range for `''`, nor for a node that begins or ends with it.
+  describe "an empty single-quoted charlist" do
+    test "spans its quotes" do
+      assert NodeRange.get(arg_node("''")) == %Sourceror.Range{
+               start: [line: 1, column: 5],
+               end: [line: 1, column: 7]
+             }
+
+      {:=, _, [_a, heredoc]} = Sourceror.parse_string!("  a = '''\n  '''")
+      assert NodeRange.get(heredoc).start == [line: 1, column: 7]
+      assert NodeRange.get(heredoc).end == [line: 2, column: 6]
+    end
+
+    test "ends the nodes it is the last operand of" do
+      for prefix <- ["x == ", "x == y ++ ", "f ", "Map.get x, ", "f v: ", "a = "],
+          expression = prefix <> "''" do
+        assert literal_end_col(expression) == String.length(expression) + 1
+      end
+    end
+
+    test "begins the nodes it is the first operand of" do
+      for expression <- ["'' ++ x", "'' == x and y", "'' |> f()"] do
+        assert %{start: [line: 1, column: 1], end: [line: 1, column: column]} =
+                 NodeRange.get(Sourceror.parse_string!(expression))
+
+        assert column == String.length(expression) + 1
+      end
+    end
+
+    test "is the body of a clause" do
+      {:fn, _, [clause]} = Sourceror.parse_string!("fn x -> '' end")
+      assert NodeRange.get(clause).end == [line: 1, column: 11]
+    end
+
+    # `run/1` begins with a statement that ends in the charlist, so its clean copy has a span
+    # only if the manifest can range that too (the invariant checks `assert_patches/4` runs).
+    test "a patch covers the charlist and each node around it" do
+      source = ~S'''
+      defmodule Fixture do
+        def run(x) do
+          empty = ''
+          last = fn _ -> '' end
+          {x == empty, x == '', '' ++ x, x ++ '', last.(x)}
+        end
+
+        def other(x), do: x + 1
+      end
+      '''
+
+      sites =
+        SourcePatch.assert_patches(
+          source,
+          [:charlist, :relational, :list, :operand_swap, :arithmetic],
+          run: [~c""],
+          run: [~c"a"],
+          other: [1]
+        )
+
+      assert Enum.count(sites, &(&1.mutator == :charlist)) == 5
+      assert Enum.count(sites, &(&1.mutator == :relational)) == 2
+    end
+  end
+
   describe "sigil closing-delimiter under-count" do
     test "a regex with one escaped delimiter spans its full written width" do
       # `~r/a\/b/u` is 9 chars (1..9), so the corrected end is column 10 — one wider
