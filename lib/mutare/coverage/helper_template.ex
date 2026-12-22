@@ -47,6 +47,7 @@ defmodule Mutare.Coverage.HelperTemplate do
     test_table: :mutare_cov_test,
     wholefile_table: :mutare_cov_wholefile,
     suites_table: :mutare_cov_suites,
+    times_table: :mutare_cov_times,
     seen_key: :mutare_cov_seen,
     label_key: :mutare_cov_label,
     anchor_key: :mutare_cov_anchor,
@@ -80,6 +81,7 @@ defmodule Mutare.Coverage.HelperTemplate do
   @test_table @runtime.test_table
   @wholefile_table @runtime.wholefile_table
   @suites_table @runtime.suites_table
+  @times_table @runtime.times_table
   @seen_key @runtime.seen_key
   @label_key @runtime.label_key
   @anchor_key @runtime.anchor_key
@@ -114,6 +116,7 @@ defmodule Mutare.Coverage.HelperTemplate do
   def test_table, do: @test_table
   def wholefile_table, do: @wholefile_table
   def suites_table, do: @suites_table
+  def times_table, do: @times_table
   def unrecorded_key, do: @unrecorded_key
   def filters_key, do: @filters_key
   def inherited_marker, do: @inherited_marker
@@ -501,10 +504,72 @@ defmodule Mutare.Coverage.HelperTemplate do
         miscounted: :persistent_term.get(@excluded_key, @none_excluded).miscounted,
         unrecorded: unrecorded,
         suites: Map.new(suites, fn {app, suite} -> {app, suite.dirs} end),
+        times: times(),
         unnarrowable:
           for({app, suite} <- suites, suite.reason, into: %{}, do: {app, suite.reason})
       }
     end
+  end
+
+  # How long the suite's test modules took, by the file that defines each, and how long
+  # ExUnit spent running tests in all: what a mutant's cap is scaled from when its run names
+  # files (`Mutare.Runner.Caps`). `%{}` where no suite's formatters included this module —
+  # `mix test --formatter` replaces the list the helper configured — and a file is absent
+  # where its suite's did not: either way nothing is known, and nothing is made up.
+  defp times do
+    rows = if :ets.whereis(@times_table) == :undefined, do: [], else: :ets.tab2list(@times_table)
+
+    case List.keyfind(rows, :run, 0) do
+      {:run, run} ->
+        files =
+          for {{:module, mod}, ms} <- rows, file = source_file(mod), reduce: %{} do
+            files -> Map.update(files, file, ms, &(&1 + ms))
+          end
+
+        %{files: files, run_ms: run}
+
+      nil ->
+        %{}
+    end
+  end
+
+  @doc false
+  # An ExUnit formatter, in the probe only (`Mutare.Coverage.Recorder.after_suite_ast/0`): the
+  # one way to be told when a test module starts and finishes. It times each module from
+  # the one event to the other — its `setup_all` and every test, under whatever else the
+  # suite ran beside it — and keeps the sum by module, since a parameterized module runs
+  # once per parameter, possibly at once: whichever start a finish is paired with, the sum
+  # is the same. Events are casts, so a time is when this process read them; nothing here
+  # needs better. The table outlives the formatter, which ExUnit stops before `dump/1` runs.
+  def init(_opts), do: {:ok, %{}}
+
+  @doc false
+  def handle_cast({:module_started, %{name: mod}}, started) do
+    now = System.monotonic_time(:millisecond)
+    {:noreply, Map.update(started, mod, [now], &[now | &1])}
+  end
+
+  def handle_cast({:module_finished, %{name: mod}}, started) do
+    case started do
+      %{^mod => [at | rest]} ->
+        add_time({:module, mod}, System.monotonic_time(:millisecond) - at)
+        {:noreply, Map.put(started, mod, rest)}
+
+      _not_started ->
+        {:noreply, started}
+    end
+  end
+
+  def handle_cast({:suite_finished, %{run: micros}}, started) when is_integer(micros) do
+    add_time(:run, div(micros, 1000))
+    {:noreply, started}
+  end
+
+  def handle_cast(_event, started), do: {:noreply, started}
+
+  defp add_time(key, ms) do
+    if :ets.whereis(@times_table) != :undefined,
+      do: :ets.update_counter(@times_table, key, {2, ms}, {key, 0})
   end
 
   defp grouped_names(tests, entry) do

@@ -49,6 +49,7 @@ defmodule Mutare.MixProject do
     Mutare.Transform.CoverageEmit
     Mutare.Transform.Invariants
     Mutare.Runner.Hydrate
+    Mutare.Runner.Caps
     Mutare.Runner.Compile
     Mutare.Runner.MutantRun
     Mutare.Sandbox.Seed

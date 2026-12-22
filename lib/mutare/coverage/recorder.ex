@@ -499,7 +499,8 @@ defmodule Mutare.Coverage.Recorder do
             :unlabeled_table,
             :test_table,
             :wholefile_table,
-            :suites_table
+            :suites_table,
+            :times_table
           ],
           do: Map.fetch!(runtime, key)
 
@@ -597,7 +598,10 @@ defmodule Mutare.Coverage.Recorder do
   excluded (`HelperTemplate.suite_finished/2`). The same point marks what the helper loaded: a case module's script loaded by
   then is no test file of the suite's census. And there the helper's compiler tracer
   starts, before Mix requires the test files, to identify each file Mix hands a compiler
-  worker, and the app whose suite it is loading (`HelperTemplate.trace/2`).
+  worker, and the app whose suite it is loading (`HelperTemplate.trace/2`). Last, the
+  helper joins the suite's formatters, to time its test modules (`HelperTemplate.init/1`):
+  the one thing here a `mix test --formatter` can displace, which costs the run its
+  per-selection caps (`Mutare.Runner.Caps`) and nothing else.
   """
   @spec after_suite_ast() :: Macro.t()
   def after_suite_ast do
@@ -626,6 +630,12 @@ defmodule Mutare.Coverage.Recorder do
 
           ExUnit.after_suite(&unquote(helper).suite_finished/1)
         end
+
+        # Each app's helper leaves its own formatter list, so each adds the helper to it.
+        ExUnit.configure(
+          formatters:
+            Enum.uniq(Keyword.get(ExUnit.configuration(), :formatters, []) ++ [unquote(helper)])
+        )
       end
     end
   end

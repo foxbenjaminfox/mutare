@@ -83,6 +83,141 @@ defmodule Mutare.TimeoutTest do
     refute Enum.any?(run.results, &(&1.status == :survived and &1.site.original_form == :-))
   end
 
+  # The suite takes seconds; the tests that cover the loop, milliseconds. The run's cap is
+  # scaled from the suite, the hang's from its own selection (`Mutare.Runner.Caps`).
+  test "a hang is called under its selection's cap, not the whole suite's" do
+    %{project: project, sandbox: sandbox} =
+      Project.build(:selection_cap, %{
+        "lib/loop.ex" => """
+        defmodule Loop do
+          def count_down(0), do: :done
+          def count_down(n), do: count_down(n - 1)
+        end
+        """,
+        "test/loop_test.exs" => """
+        defmodule LoopTest do
+          use ExUnit.Case
+          test "counts down to done", do: assert(Loop.count_down(5) == :done)
+        end
+        """,
+        "test/unrelated_test.exs" => """
+        defmodule UnrelatedTest do
+          use ExUnit.Case
+          test "slow", do: Process.sleep(4_000)
+        end
+        """
+      })
+
+    owner = self()
+
+    assert {:ok, run} =
+             Mutare.run(project,
+               sandbox: sandbox,
+               min_timeout: 1_000,
+               mutators: [Mutare.Mutators.Arithmetic],
+               on_phase: &send(owner, {:phase, &1})
+             )
+
+    assert_received {:phase, {:coverage_done, %{cap_ms: run_cap}}}
+    # Three times a suite that sleeps four seconds.
+    assert run_cap >= 12_000
+
+    assert [%Result{status: :timeout} = hang] = run.results
+    # The selection's cap is twelve seconds of sleep short of the run's.
+    assert hang.duration_ms < run_cap - 6_000
+  end
+
+  # An estimate can be short: here the covering test is fast beside the suite's other file
+  # and slow alone, as a test is whose file pays first for what another's paid for in the
+  # suite. The mutant's run overruns its selection's cap, and so does the same run with no
+  # mutant: the selection does not fit, and the run's cap decides, as it always did.
+  test "a selection that overruns its own cap with no mutant is decided under the run's" do
+    %{project: project, sandbox: sandbox} =
+      Project.build(:loose_selection, %{
+        "lib/adder.ex" => """
+        defmodule Adder do
+          def add(a, b), do: a + b
+        end
+        """,
+        "test/adder_test.exs" => """
+        defmodule AdderTest do
+          use ExUnit.Case
+
+          test "adds" do
+            unless Code.ensure_loaded?(WarmTest), do: Process.sleep(7_000)
+            assert Adder.add(2, 2) == 4
+          end
+        end
+        """,
+        "test/warm_test.exs" => """
+        defmodule WarmTest do
+          use ExUnit.Case
+          test "slow", do: Process.sleep(5_000)
+        end
+        """
+      })
+
+    assert {:ok, run} =
+             Mutare.run(project,
+               sandbox: sandbox,
+               min_timeout: 1_000,
+               workers: 1,
+               mutators: [Mutare.Mutators.Arithmetic]
+             )
+
+    # `add(2, 2) == 0` fails once the seven seconds are up: a kill, and no timeout.
+    assert [%Result{status: :killed} = kill] = run.results
+    assert kill.duration_ms >= 7_000
+  end
+
+  # The control that is asked whether a selection fits its cap can itself break: here the
+  # covering test, run alone, halts the VM where no mutant is active, and under the mutant
+  # is slow and then fails. A run that reached no verdict has not shown the selection to
+  # finish under its cap, so the mutant's overrun is not believed on its word.
+  test "a control that reaches no verdict does not make a selection's cap stand" do
+    %{project: project, sandbox: sandbox} =
+      Project.build(:broken_control, %{
+        "lib/adder.ex" => """
+        defmodule Adder do
+          def add(a, b), do: a + b
+        end
+        """,
+        "test/adder_test.exs" => """
+        defmodule AdderTest do
+          use ExUnit.Case
+
+          test "adds" do
+            unless Code.ensure_loaded?(WarmTest) do
+              if Adder.add(2, 2) == 4, do: System.halt(70)
+              Process.sleep(7_000)
+            end
+
+            assert Adder.add(2, 2) == 4
+          end
+        end
+        """,
+        "test/warm_test.exs" => """
+        defmodule WarmTest do
+          use ExUnit.Case
+          test "slow", do: Process.sleep(5_000)
+        end
+        """
+      })
+
+    assert {:ok, run} =
+             Mutare.run(project,
+               sandbox: sandbox,
+               min_timeout: 1_000,
+               workers: 1,
+               harness_retries: 0,
+               mutators: [Mutare.Mutators.Arithmetic]
+             )
+
+    # Under the run's cap the mutant gets through its seven seconds and fails.
+    assert [%Result{status: :killed} = kill] = run.results
+    assert kill.duration_ms >= 7_000
+  end
+
   # The false-timeout side of the contract: the baseline runs alone, but mutant runs
   # share memory bandwidth, disk and any database with their siblings even when the
   # scheduler trim keeps them off each other's cores, so a slow-but-finite run can

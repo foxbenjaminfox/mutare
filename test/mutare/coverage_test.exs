@@ -161,6 +161,38 @@ defmodule Mutare.CoverageTest do
     end
 
     @tag :tmp_dir
+    test "the probe's times are read where it timed a suite, and are nil where it did not", %{
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "dump.terms")
+      times = %{files: %{"test/a_test.exs" => 12}, run_ms: 40}
+
+      File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :times, times)))
+      assert {:ok, %Coverage{times: ^times}} = Coverage.read_dump(path)
+
+      # No suite kept the helper among its formatters, or a helper older than the times.
+      for untimed <- [Map.put(empty_dump(), :times, %{}), Map.delete(empty_dump(), :times)] do
+        File.write!(path, :erlang.term_to_binary(untimed))
+        assert {:ok, %Coverage{times: nil}} = Coverage.read_dump(path)
+      end
+
+      for bad <- [
+            %{files: %{"test/a_test.exs" => -1}, run_ms: 40},
+            %{files: %{a: 1}, run_ms: 40},
+            %{files: %{}, run_ms: nil},
+            %{files: %{}},
+            %{files: %{}, run_ms: 1, more: 1},
+            :none
+          ] do
+        File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :times, bad)))
+
+        assert capture_log(fn ->
+                 assert {:error, :bad_shape} = Coverage.read_dump(path)
+               end) =~ "unexpected shape"
+      end
+    end
+
+    @tag :tmp_dir
     test "a file of a suite whose excluded tests did not add up is marked, not listed", %{
       tmp_dir: dir
     } do

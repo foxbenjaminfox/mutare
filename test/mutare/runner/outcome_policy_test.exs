@@ -53,6 +53,11 @@ defmodule Mutare.Runner.OutcomePolicyTest do
              ])
   end
 
+  test "the verdicts are the pass and the kills" do
+    assert Enum.sort(Enum.filter(OutcomePolicy.outcomes(), &OutcomePolicy.verdict?/1)) ==
+             Enum.sort([:passed | Enum.filter(OutcomePolicy.outcomes(), &OutcomePolicy.kill?/1)])
+  end
+
   test "the warnings" do
     assert Map.new(OutcomePolicy.outcomes(), &{&1, OutcomePolicy.warning(&1)}) == %{
              passed: :none,

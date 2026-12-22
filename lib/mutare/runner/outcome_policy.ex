@@ -15,6 +15,7 @@ defmodule Mutare.Runner.OutcomePolicy do
   # the remaining decisions, with the outcome-specific exceptions called out below:
   #
   #   * `kill?/1` — the status is a kill (`Mutare.Result.kill?/1`).
+  #   * `verdict?/1` — the status is a pass or a kill: anything but `:harness_error`.
   #   * `broaden?/1` — whether a broader run may follow a run that ended so: a survival, which
   #     the broader run may overturn, or a harness error with a retry budget, which a fresh run
   #     may get past. `:no_test_ran` and `:selection_unrun` also broaden: changing selection
@@ -132,6 +133,13 @@ defmodule Mutare.Runner.OutcomePolicy do
   def kill?(outcome), do: Result.kill?(status(outcome))
 
   @doc """
+  Whether a run that ended in `outcome` reached a verdict, a pass or a kill. One that did
+  not says nothing of the tests it selected, what they take included.
+  """
+  @spec verdict?(Command.outcome()) :: boolean()
+  def verdict?(outcome), do: status(outcome) != :harness_error
+
+  @doc """
   Whether a broader run of the same mutant may follow a run that ended in `outcome` — a
   staged selection's broad stage after its first (`Mutare.TestSelection`): after a
   survival, a harness error a retry is allowed to get past, or `:no_test_ran` or
@@ -152,7 +160,7 @@ defmodule Mutare.Runner.OutcomePolicy do
   def warning(outcome) do
     cond do
       outcome == :failed_then_crashed -> :crashed_after_kill
-      status(outcome) == :harness_error -> :no_verdict
+      not verdict?(outcome) -> :no_verdict
       kill?(outcome) and retry(outcome) == :boot_contention -> :contended_kill
       true -> :none
     end

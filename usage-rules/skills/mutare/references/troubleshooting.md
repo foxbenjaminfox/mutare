@@ -216,12 +216,14 @@ suppressing the mutant.
   a test that awaits it (`render_async/1`, or asserting on its result) lets its
   mutants narrow to that test. Narrowing the scope with `--only` helps; `--per-file`
   does not.
-- **Timeouts.** The per-mutant cap defaults to 3 × the baseline's duration, and each
-  timeout is confirmed by an uncontended re-run before it counts as a kill. With many
-  timeouts, that confirmation dominates. A tighter `--timeout` (in ms) shortens both,
-  if the suite's real runtime allows it. The derived cap never drops below 10 s, which
-  sets it for a suite that runs in a few seconds; `--min-timeout` (in ms) lowers that
-  floor while keeping the cap scaled from the baseline.
+- **Timeouts.** The per-mutant cap defaults to 3 × the baseline's duration, or, for a
+  mutant that runs only its covering test files, 3 × what a run of those files is
+  estimated to take. Each timeout is confirmed by an uncontended re-run before it
+  counts as a kill, so a hang costs two caps. With many timeouts, that dominates. The
+  derived cap never drops below 10 s, which sets it for a suite, or a selection, that
+  runs in a few seconds; `--min-timeout` (in ms) lowers that floor while keeping the
+  cap scaled. A fixed `--timeout` (in ms) replaces all of it with one cap for every
+  run, which has to allow for the slowest of them.
 - **More mutants than the job needs.** Scope first (`--only`, `--since`,
   `--mutators`), and bound the per-mutant phase with `--time-budget`. `--verbose`
   prints per-phase timing and a line per mutant with its duration.

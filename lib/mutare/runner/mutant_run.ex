@@ -12,7 +12,7 @@ defmodule Mutare.Runner.MutantRun do
   # collector accepts its verdict, after timeout confirmation if needed.
 
   alias Mutare.{Result, Selector, Site, TestSelection}
-  alias Mutare.Runner.{Hydrate, OutcomePolicy, Partitions, RunCtx, StageCheck}
+  alias Mutare.Runner.{Caps, Hydrate, OutcomePolicy, Partitions, RunCtx, StageCheck}
   alias Mutare.Runner.MutantRun.Attempts
   alias Mutare.Sandbox.Command
   alias Mutare.Sandbox.Command.Output
@@ -97,10 +97,16 @@ defmodule Mutare.Runner.MutantRun do
     if MapSet.size(failed) == 0 do
       MapSet.new()
     else
+      # A kill was decided under its selection's cap, or under the run's where the
+      # selection did not fit its own: which, the result does not say, and a selection
+      # found not to fit since then answers for neither. A stage that fails alone under
+      # either cap fails alone.
       for result <- results,
           Result.kill?(result.status),
-          invocation = TestSelection.invocation_key(deciding_tests(ctx, result)),
-          MapSet.member?(failed, {invocation, ctx.cap, result.partition}),
+          selection = deciding_tests(ctx, result),
+          invocation = TestSelection.invocation_key(selection),
+          cap <- possible_caps(ctx, selection),
+          MapSet.member?(failed, {invocation, cap, result.partition}),
           into: MapSet.new(),
           do: result.site.id
     end
@@ -141,47 +147,104 @@ defmodule Mutare.Runner.MutantRun do
   # nothing, and is skipped.
   # Returns the deciding result, charged with both stages' time, and its stage.
   defp run_stages(ctx, id, {:staged, first, broad}, partition) do
-    stage = {first, ctx.cap, partition}
-
-    if StageCheck.failed?(ctx.stage_checks, stage),
+    if StageCheck.failed?(ctx.stage_checks, {first, cap(ctx, first), partition}),
       do: run_stages(ctx, id, broad, partition),
-      else: try_first(ctx, id, stage, broad)
+      else: try_first(ctx, id, first, broad, partition)
   end
 
-  defp run_stages(ctx, id, selection, partition),
-    do: {run_attempts(ctx, id, selection, partition), selection}
+  defp run_stages(ctx, id, selection, partition) do
+    {result, _cap} = run_capped(ctx, id, selection, partition)
+    {result, selection}
+  end
 
-  defp try_first(ctx, id, {first, _cap, partition} = stage, broad) do
-    first_result = run_attempts(ctx, id, first, partition)
+  defp try_first(ctx, id, first, broad, partition) do
+    {first_result, cap} = run_capped(ctx, id, first, partition)
 
     if OutcomePolicy.broaden?(first_result.outcome) or
-         (OutcomePolicy.kill?(first_result.outcome) and not passes_alone?(ctx, stage)) do
-      result = run_attempts(ctx, id, broad, partition)
+         (OutcomePolicy.kill?(first_result.outcome) and
+            not passes_alone?(ctx, {first, cap, partition})) do
+      {result, _cap} = run_capped(ctx, id, broad, partition)
       {%{result | duration_ms: first_result.duration_ms + result.duration_ms}, broad}
     else
       {first_result, first}
     end
   end
 
-  # Run as `unmutated/3` runs a selection, on the mutant's own partition slot, and under the
-  # mutant's cap: the answer holds for that cap and that partition.
-  defp passes_alone?(ctx, {selection, _cap, partition} = stage) do
+  # Run as `unmutated/3` runs a selection, on the mutant's own partition slot: the answer
+  # holds for that partition, and for the cap that decided the mutant's kill. The control
+  # is capped as any run is (`run_capped/4`), so one that overruns the selection's own cap
+  # says only that the estimate was short: the selection is loose, and the control made
+  # again under the run's cap is the answer. A stage that is slow alone does not fail
+  # alone, and a kill that did not need the cap stands under either. That answer is also
+  # the one later kills of the stage ask for, decided as they are under the run's cap.
+  defp passes_alone?(ctx, {selection, cap, partition} = stage) do
     StageCheck.green?(ctx.stage_checks, stage, fn ->
-      run_attempts(ctx, Selector.baseline(), selection, partition).outcome == :passed
+      {control, control_cap} = run_capped(ctx, Selector.baseline(), selection, partition)
+      passed? = control.outcome == :passed
+
+      if control_cap != cap,
+        do:
+          StageCheck.green?(ctx.stage_checks, {selection, control_cap, partition}, fn ->
+            passed?
+          end)
+
+      passed?
     end)
+  end
+
+  # The cap `selection` runs under now: its own (`Mutare.Runner.Caps`), or the run's.
+  defp cap(%RunCtx{caps: nil, cap: cap}, _selection), do: cap
+  defp cap(%RunCtx{caps: caps}, selection), do: Caps.cap(caps, selection)
+
+  # Every cap `selection` may have run under: its own and the run's.
+  defp possible_caps(%RunCtx{caps: nil, cap: cap}, _selection), do: [cap]
+  defp possible_caps(%RunCtx{caps: caps}, selection), do: Caps.possible(caps, selection)
+
+  # One selection's run under its cap, and the cap that decided it. A selection's own cap
+  # is scaled from an estimate, so an overrun of it is believed only where the selection
+  # fits that cap with no mutant active (`Caps.fits?/3`: one such run per invocation, made
+  # here, on this run's partition slot). Where it does not, the estimate was short: the
+  # selection is loose from then on, and this run is made again under the run's cap, as
+  # every run was before selections had caps. A run with no mutant that overruns is itself
+  # that answer. A control that reaches no verdict has shown no fit either: what the
+  # selection takes is still unknown, and loose is the answer that costs only time.
+  defp run_capped(%RunCtx{} = ctx, id, selection, partition) do
+    cap = cap(ctx, selection)
+    result = run_attempts(ctx, id, selection, partition, cap)
+
+    if cap < ctx.cap and overran?(result) and not fits?(ctx, id, selection, partition, cap) do
+      again = run_attempts(ctx, id, selection, partition, ctx.cap)
+      {%{again | duration_ms: result.duration_ms + again.duration_ms}, ctx.cap}
+    else
+      {result, cap}
+    end
+  end
+
+  defp overran?(result), do: result.outcome == :timeout or result.earlier_timeout?
+
+  defp fits?(ctx, id, selection, partition, cap) do
+    if id == Selector.baseline() do
+      Caps.loosen(ctx.caps, selection)
+      false
+    else
+      Caps.fits?(ctx.caps, selection, fn ->
+        control = run_attempts(ctx, Selector.baseline(), selection, partition, cap)
+        OutcomePolicy.verdict?(control.outcome) and not overran?(control)
+      end)
+    end
   end
 
   # One selected run, including infrastructure retries and kill confirmations. Only
   # retry/confirmation decisions supply a next state; a terminal decision carries its result.
-  defp run_attempts(%RunCtx{} = ctx, id, selection, partition) do
+  defp run_attempts(%RunCtx{} = ctx, id, selection, partition, cap) do
     attempts = Attempts.new(ctx.options.harness_retries, ctx.options.kill_runs)
-    run_attempt(ctx, id, selection, partition, attempts)
+    run_attempt(ctx, id, selection, partition, cap, attempts)
   end
 
-  defp run_attempt(%RunCtx{} = ctx, id, selection, partition, attempts) do
+  defp run_attempt(%RunCtx{} = ctx, id, selection, partition, cap, attempts) do
     result =
       Command.timed_test(ctx.sandbox, selection, id, ctx.test_paths,
-        cap: ctx.cap,
+        cap: cap,
         max_heap_mb: ctx.options.max_heap_mb,
         schedulers: ctx.options.schedulers,
         project_root: ctx.project_root,
@@ -193,10 +256,10 @@ defmodule Mutare.Runner.MutantRun do
     case Attempts.next(attempts, result) do
       {:retry, delay, next} ->
         if delay == :backoff, do: Process.sleep(boot_backoff_ms())
-        run_attempt(ctx, id, selection, partition, next)
+        run_attempt(ctx, id, selection, partition, cap, next)
 
       {:confirm, next} ->
-        run_attempt(ctx, id, selection, partition, next)
+        run_attempt(ctx, id, selection, partition, cap, next)
 
       {:done, result} ->
         result
@@ -205,7 +268,7 @@ defmodule Mutare.Runner.MutantRun do
 
   @doc """
   Run `selection` with no mutant active on partition `slot`, outside the pool, announcing
-  and recording nothing. It runs as a mutant does — under the mutants' cap, with the same
+  and recording nothing. It runs as a mutant does — under the selection's cap, with the same
   boot and harness retries — and a failure, like a kill, must repeat on every one of the
   `:kill_runs` attempts, so a suite the user has called flaky is not believed broken on
   one failure. It asks whether partition `slot` itself works
@@ -214,9 +277,8 @@ defmodule Mutare.Runner.MutantRun do
   """
   @spec unmutated(RunCtx.t(), TestSelection.runnable(), pos_integer()) :: Command.Result.t()
   def unmutated(%RunCtx{} = ctx, selection, slot) do
-    id = Selector.baseline()
-
-    run_attempts(ctx, id, selection, slot)
+    {result, _cap} = run_capped(ctx, Selector.baseline(), selection, slot)
+    result
   end
 
   defp record(%Site{} = site, result, selection, partition) do

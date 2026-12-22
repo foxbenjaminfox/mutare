@@ -22,7 +22,7 @@ defmodule Mutare.Runner do
 
   The per-mutant phase runs `:workers` mutants concurrently, each its own OS process — a full `mix test` BEAM — in the shared sandbox. Left alone, every such BEAM would start a scheduler thread per core, and the phase would oversubscribe the CPU by the worker count; so each is trimmed to `:schedulers` threads (`+S`, see `Mutare.Sandbox.Command.Invocation.emulator_flags_env/1`), and the two options divide `System.schedulers_online/0` between them. Whichever is omitted is derived from the other so that `workers × schedulers` fits the machine, derived workers never above the default's clamp; with neither, workers are half the schedulers, capped at 4 — more of them buy little (what a worker fills is the serial stretch of another's run: boot, app start, `async: false` tests, IO waits) and each costs a BEAM's memory. `schedulers: :all` trims nothing. Whatever the suite derives from the scheduler count follows the trim — ExUnit's default `max_cases` above all.
 
-  The baseline runs under the same trim, so it checks the suite is green at the concurrency a mutant run gets and measures what such a run takes. Each run then has a wall-clock cap: an explicit `:timeout` in ms, or `baseline × :timeout_multiplier` (default 3.0), floored at `:min_timeout` (default 10 s). (A configuration that does oversubscribe — `schedulers: :all`, or explicit counts whose product exceeds the machine — scales the cap by half the oversubscription, since wall time then legitimately inflates past the baseline.) A mutation can turn a terminating loop infinite, so the run is capped; a capped run counts as `:timeout` — a kill, since the hang is observable misbehavior. The coverage probe runs under the same trim, so what it records is what a mutant run executes; only the one compile runs alone and keeps every scheduler.
+  The baseline runs under the same trim, so it checks the suite is green at the concurrency a mutant run gets and measures what such a run takes. Each run then has a wall-clock cap: an explicit `:timeout` in ms, or `baseline × :timeout_multiplier` (default 3.0), floored at `:min_timeout` (default 10 s). (A configuration that does oversubscribe — `schedulers: :all`, or explicit counts whose product exceeds the machine — scales the cap by half the oversubscription, since wall time then legitimately inflates past the baseline.) A mutation can turn a terminating loop infinite, so the run is capped; a capped run counts as `:timeout` — a kill, since the hang is observable misbehavior. A mutant that runs only its covering test files is a part of the suite, and is capped as one: where the probe timed those files, its cap is scaled, by the same multiplier and above the same floor, from the time a run of them alone is estimated to take (what the probe spent outside its tests, plus the files' test modules), and is never above the run's cap. An overrun of such a cap stands only where the same selection finishes under it with no mutant active, which is asked once per selection; a selection that does not is capped as the run is. An explicit `:timeout` is the cap of every run. The coverage probe runs under the same trim, so what it records is what a mutant run executes; only the one compile runs alone and keeps every scheduler.
 
   The cap can still be overrun by a slow-but-finite run — concurrent runs share memory bandwidth, disk and any database even when they do not share cores — and survivors are the most exposed (a kill exits at its first failing test; a survivor must run its entire selected set). A false `:timeout` is a false kill hiding a true survivor, so by default (`:confirm_timeouts`) a streamed `:timeout` is *provisional*: after the stream drains, each timed-out mutant is re-run sequentially — no contention — with the same cap, and that verdict is recorded instead. Only a repeat overrun records `:timeout`; a genuine hang pays one extra cap. `confirm_timeouts: false` (`--no-confirm-timeouts`) records the first overrun as-is. A wall-clock `:time_budget` covers this confirmation pass too: confirmations already launched are allowed to finish, but no new confirmation run starts after the deadline.
 
@@ -74,6 +74,7 @@ defmodule Mutare.Runner do
 
   alias Mutare.Runner.{
     Baseline,
+    Caps,
     Compile,
     CoverageProbe,
     Hydrate,
@@ -169,8 +170,8 @@ defmodule Mutare.Runner do
     * `{:coverage_done, summary}` — the probe's per-mutant selection, once the umbrella
       scopes are known: `Mutare.Runner.CoverageProbe.summarize/1`'s counts (`tests`,
       `files`, `suite`, `staged` — the whole-suite runs that try covering tests first —,
-      `no_coverage`, `run_all?`, `degrade`) plus `cap_ms` (the derived
-      per-mutant cap), `mode` (the `:test_selection`), `umbrella?` (which shape of
+      `no_coverage`, `run_all?`, `degrade`) plus `cap_ms` (the run's
+      cap, which no mutant's own exceeds), `mode` (the `:test_selection`), `umbrella?` (which shape of
       `test_paths:` to suggest), `app_scoped?` (an umbrella narrows
       whole-suite runs to the owning app and its dependents), `unscoped_ids` (the mutant
       ids whose whole-suite run it could not narrow, and which run the whole umbrella:
@@ -421,6 +422,10 @@ defmodule Mutare.Runner do
       # Owned here like the two above.
       stage_checks = StageCheck.new()
 
+      # Each selection's own cap, and whether it fits it, asked once per selection. Owned
+      # here like the three above.
+      caps = Caps.new(prepared.cap, prepared.estimate)
+
       try do
         # Per owning app, the test dirs a whole-suite run may be narrowed to (the app +
         # its declared dependents). Empty for a single project, when nothing broad will
@@ -488,6 +493,7 @@ defmodule Mutare.Runner do
           test_paths: layout.paths,
           selection: selection,
           cap: cap,
+          caps: caps,
           scopes: scopes,
           partitions: partitions,
           # Read here, as the per-mutant phase begins, so compile/baseline/probe are not
@@ -526,6 +532,7 @@ defmodule Mutare.Runner do
         Partitions.stop(partitions)
         Hydrate.stop(hydrate)
         StageCheck.stop(stage_checks)
+        Caps.stop(caps)
       end
     end
   end
@@ -628,9 +635,25 @@ defmodule Mutare.Runner do
       test_modules: found.test_modules,
       unknown_exclusions: found.unknown_exclusions,
       cap: timeout_cap(baseline_ms, schema, options),
+      estimate: selection_estimate(found, schema, options),
       baseline_ms: baseline_ms
     }
   end
+
+  # What a selection's own cap is scaled from (`Mutare.Runner.Caps`): the probe's time and
+  # what it timed, by the factor and above the floor of `timeout_cap/3`. `nil` — every run
+  # then has the run's cap — under an explicit `:timeout`, which is the user's for every
+  # run, and where no probe both ran green and was timed.
+  defp selection_estimate(_found, _schema, %Options{timeout: ms}) when is_integer(ms) and ms > 0,
+    do: nil
+
+  defp selection_estimate(%{probe_ms: probe_ms, times: times}, schema, %Options{} = options)
+       when is_integer(probe_ms) do
+    contention = contention(options, length(schema.sites), System.schedulers_online())
+    Caps.estimate(probe_ms, times, options.timeout_multiplier * contention, options.min_timeout)
+  end
+
+  defp selection_estimate(_found, _schema, _options), do: nil
 
   # `:baseline_runs` above 1 asks for a flakiness check of the whole suite before anything
   # else; `nil` when it does not.
@@ -702,6 +725,7 @@ defmodule Mutare.Runner do
       tests_ran: tests_ran,
       unroutable: unroutable,
       test_modules: if(coverage, do: coverage.test_modules, else: %{}),
+      times: coverage && coverage.times,
       unknown_exclusions: CoverageProbe.unknown_exclusions(coverage),
       probe_ms: probe_ms,
       plain_ms: plain_ms
