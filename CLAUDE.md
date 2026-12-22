@@ -240,7 +240,9 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
 - **Config surface** — `Mutare.Transform.Inputs` (the per-pass transform option boundary) +
   `Mutare.Options` (validated user config) + `Options.Registry` (the single
   source of every option's default/CLI-switch/validator) + `Options.Parallelism` (how `:workers` ×
-  `:schedulers` divide the machine — NOTES "Parallel workers") + `Mutare.Run.Context` (runtime wiring:
+  `:schedulers` divide the machine — NOTES "Parallel workers" — and when the runner tries a
+  wider default against the timed suite, NOTES "The default division is tried against a wider
+  one") + `Mutare.Run.Context` (runtime wiring:
   the resolved project + the four live-progress hooks). `Mutare.Config`/`Changes` +
   `Mix.Tasks.Mutare` resolve `.mutare.exs` + CLI flags + `git diff` for `--since`.
 - **Extension surface** — `Mutare.Mutator` (+ capability behaviours `Mutator.Structural` /

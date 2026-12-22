@@ -178,6 +178,7 @@ defmodule Mutare.Report.EventsTest do
              "elapsed_ms" => 0
            }
 
+    assert %{"phase" => "worker_trial"} = decode(Events.phase(:worker_trial))
     assert %{"phase" => "running", "mutants" => 7} = decode(Events.phase({:running, 7}))
 
     assert %{"phase" => "confirming_timeouts", "mutants" => 2} =

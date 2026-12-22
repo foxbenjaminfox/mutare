@@ -9,8 +9,9 @@ if System.get_env("MUTARE_ACTIVE_MUTANT"),
 # time, so at most three drive subprocesses at once, beside the in-process tests; the groups are
 # balanced by measured wall time. Run serially they left the machine idle (a full run averaged
 # one core), and run freely they would start dozens of `mix` processes at once. The ones whose
-# verdicts hang on wall-clock timing (`timeout_test`, `heap_cap_test`, `compile_timeout_test`)
-# and `mix_task_test` (the global `:stderr` device and `Mix.shell`) stay `async: false`, as does
+# verdicts hang on wall-clock timing (`timeout_test`, `heap_cap_test`, `compile_timeout_test`,
+# and `worker_split_runner_test`, which also lowers the VM's online schedulers) and
+# `mix_task_test` (the global `:stderr` device and `Mix.shell`) stay `async: false`, as does
 # `project_mix_target_env_test` (the VM-wide `MIX_TARGET`).
 
 # Skip the compiler's "redefining module" check. For every `defmodule` it runs

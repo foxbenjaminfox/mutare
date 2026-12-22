@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On a machine of two to seven schedulers, a suite that spends most of its time outside
+  its tests gets more workers. The default division is half the schedulers as workers,
+  each with the other half's worth of scheduler threads, which a run that is mostly boot
+  leaves idle. Where the coverage probe's times predict at least a quarter more
+  throughput, Mutare probes the suite once more with no mutant under the narrower trim, and
+  if that is green and fast enough takes up to a worker per scheduler (still at most 4),
+  selecting each mutant's tests from that probe.
+  Setting `--workers`, `--schedulers` or `--partition-env` keeps the division as given.
+  From eight schedulers the default already has four workers and nothing changes. The
+  event log (`--events`) records the extra probe as a `worker_trial` phase.
 - A mutant that runs only its covering test files is capped by what those files take, not
   by the whole suite. The cap was three times the baseline for every mutant, so in a suite
   of a minute a mutant that hangs in a one-second selection waited three minutes, and three

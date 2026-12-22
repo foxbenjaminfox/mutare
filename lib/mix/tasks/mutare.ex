@@ -242,7 +242,11 @@ defmodule Mix.Tasks.Mutare do
 
       mix mutare --workers 8              # run 8 mutants concurrently (default: half
                                           #   your schedulers, capped at 4 — each worker
-                                          #   is a full `mix test` BEAM)
+                                          #   is a full `mix test` BEAM; with neither
+                                          #   this nor --schedulers, a suite that is
+                                          #   mostly boot gets up to a worker per
+                                          #   scheduler, still capped at 4, once one
+                                          #   more run of the suite shows it is faster)
       mix mutare --schedulers 2           # scheduler threads per worker (default:
                                           #   your schedulers ÷ workers, so the workers
                                           #   share the machine instead of each taking
@@ -494,7 +498,9 @@ defmodule Mix.Tasks.Mutare do
         # runs the whole suite for every covered mutant
         test_selection: :tests,
         # concurrent mutant runs; default: half the schedulers, capped at 4 (each
-        # worker is a full `mix test` BEAM)
+        # worker is a full `mix test` BEAM). With neither this nor `schedulers:` set,
+        # a suite that is mostly boot gets up to a worker per scheduler instead, still
+        # capped at 4. Setting either one fixes the division.
         workers: 4,
         # scheduler threads per worker (`+S`), so that workers × schedulers fits the
         # machine; default: the schedulers ÷ workers (if only this is set, workers are

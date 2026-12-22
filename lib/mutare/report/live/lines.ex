@@ -30,7 +30,8 @@ defmodule Mutare.Report.Live.Lines do
     compiling: "compiling metamutant (once)…",
     test_setup: "running the test alias's setup tasks…",
     baseline: "running baseline suite…",
-    coverage_probe: "probing coverage…"
+    coverage_probe: "probing coverage…",
+    worker_trial: "timing the suite for more workers…"
   }
 
   # Which result statuses leave a permanent line behind, and how each is styled —
@@ -56,7 +57,7 @@ defmodule Mutare.Report.Live.Lines do
 
   @doc """
   The label of a pre-mutant phase (`:scanning`, `:compiling`, `:test_setup`, `:baseline`,
-  `:coverage_probe`), or `nil` for anything else.
+  `:coverage_probe`, `:worker_trial`), or `nil` for anything else.
   """
   @spec phase_label(term()) :: String.t() | nil
   def phase_label(phase), do: Map.get(@phase_labels, phase)
