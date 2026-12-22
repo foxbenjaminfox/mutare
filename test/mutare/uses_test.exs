@@ -132,6 +132,19 @@ defmodule Mutare.UsesTest do
   end
 
   describe "the static-args gate and graceful degradation" do
+    test "a single-quoted use argument stays a literal list" do
+      source = """
+      defmodule UsesLiteral do
+        use Mutare.Test.ControllerUsing, 'abc'
+      end
+      """
+
+      assert "import Enum, only: [reject: 2]" in Enum.map(
+               directives_at(source),
+               &Macro.to_string/1
+             )
+    end
+
     test "a `use` with a non-literal argument is skipped" do
       source = """
       defmodule UsesDynamic do

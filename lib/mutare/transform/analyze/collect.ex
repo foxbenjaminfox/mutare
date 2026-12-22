@@ -53,6 +53,13 @@ defmodule Mutare.Transform.Analyze.Collect do
   #     its Target `:mutants` (preserving each mutation's attribution and `producer` spec), and the ordinary hosted
   #     pipeline claims ids and records Sites when the Target flows through `HostedEmit`.
   #
+  # **A rebuild keeps the function its capture made.** An expression capture's arity is the
+  # placeholders its body mentions, and a replacement can take one away: `&{&1, 5}` with the
+  # tuple emptied is `&{}`, which is no capture at all. An in-place selector cannot lose one,
+  # because its other branch still mentions them. So a rebuild whose capture no longer
+  # mentions the placeholders the written one does has that capture written out as the `fn`
+  # it abbreviates, of the written arity (`keep_capture/3`).
+  #
   # Two knowingly-accepted fidelity notes, both cosmetic-only (the rebuild is always
   # compile-equivalent): a bitstring construction's binary-valued literal segments come back
   # `::binary`-pinned (the annotate walk pins them unconditionally), and candidates the analyze
@@ -100,7 +107,11 @@ defmodule Mutare.Transform.Analyze.Collect do
         {stripped, collected} = walk(annotated, [], [])
 
         for {rev_path, mutation} <- collected do
-          Mutation.map_node(mutation, &replace_at(stripped, Enum.reverse(rev_path), &1))
+          path = Enum.reverse(rev_path)
+
+          Mutation.map_node(mutation, fn mutated ->
+            stripped |> replace_at(path, mutated) |> keep_capture(stripped, path)
+          end)
         end
     end
   end
@@ -216,22 +227,104 @@ defmodule Mutare.Transform.Analyze.Collect do
 
   # --- rebuild: substitute one node by index path ------------------------------
 
-  defp replace_at(_node, [], replacement), do: replacement
+  defp replace_at(node, path, replacement), do: update_at(node, path, fn _node -> replacement end)
 
-  defp replace_at({form, meta, args}, [0 | rest], replacement),
-    do: {replace_at(form, rest, replacement), meta, args}
+  defp update_at(node, [], update), do: update.(node)
 
-  defp replace_at({form, meta, args}, [index | rest], replacement) when is_list(args),
-    do: {form, meta, List.update_at(args, index - 1, &replace_at(&1, rest, replacement))}
+  defp update_at({form, meta, args}, [0 | rest], update),
+    do: {update_at(form, rest, update), meta, args}
 
-  defp replace_at({left, right}, [0 | rest], replacement),
-    do: {replace_at(left, rest, replacement), right}
+  defp update_at({form, meta, args}, [index | rest], update) when is_list(args),
+    do: {form, meta, List.update_at(args, index - 1, &update_at(&1, rest, update))}
 
-  defp replace_at({left, right}, [1 | rest], replacement),
-    do: {left, replace_at(right, rest, replacement)}
+  defp update_at({left, right}, [0 | rest], update), do: {update_at(left, rest, update), right}
+  defp update_at({left, right}, [1 | rest], update), do: {left, update_at(right, rest, update)}
 
-  defp replace_at(list, [index | rest], replacement) when is_list(list),
-    do: List.update_at(list, index, &replace_at(&1, rest, replacement))
+  defp update_at(list, [index | rest], update) when is_list(list),
+    do: List.update_at(list, index, &update_at(&1, rest, update))
+
+  # --- captures: a rebuild keeps the function its capture made -----------------
+
+  # `path` leads to the replaced node. Where it passes through an expression capture, and
+  # the rebuilt capture mentions other placeholders than the written one, write the capture
+  # as a `fn` (see the moduledoc). Captures do not nest, so the first one met is the only one.
+  defp keep_capture(rebuilt, written, path) do
+    case capture_above(written, path, []) do
+      nil ->
+        rebuilt
+
+      {capture_path, written_capture} ->
+        written_placeholders = placeholders(written_capture)
+
+        update_at(rebuilt, capture_path, fn capture ->
+          if placeholders(capture) == written_placeholders,
+            do: capture,
+            else: as_fn(capture, Enum.max(written_placeholders))
+        end)
+    end
+  end
+
+  # The capture the replaced node lies strictly beneath, with the path to it. A replacement
+  # of the whole `&` node is the mutator's own capture, and a body with no placeholder is a
+  # reference (`&Mod.fun/2`), which has no arity to lose.
+  defp capture_above(_node, [], _above), do: nil
+
+  defp capture_above({:&, _meta, [_body]} = capture, [1 | _] = path, above) do
+    if placeholders(capture) == [],
+      do: capture_above(child(capture, 1), tl(path), [1 | above]),
+      else: {Enum.reverse(above), capture}
+  end
+
+  defp capture_above(node, [index | rest], above),
+    do: capture_above(child(node, index), rest, [index | above])
+
+  defp child({form, _meta, _args}, 0), do: form
+  defp child({_form, _meta, args}, index) when is_list(args), do: Enum.at(args, index - 1)
+  defp child({left, _right}, 0), do: left
+  defp child({_left, right}, 1), do: right
+  defp child(list, index) when is_list(list), do: Enum.at(list, index)
+
+  defp placeholders(node) do
+    {_node, numbers} =
+      Macro.prewalk(node, [], fn node, numbers ->
+        case placeholder(node) do
+          {:ok, number} -> {node, [number | numbers]}
+          :error -> {node, numbers}
+        end
+      end)
+
+    numbers |> Enum.uniq() |> Enum.sort()
+  end
+
+  # `&1`, whose number Sourceror wraps in a block.
+  defp placeholder({:&, _meta, [number]}) when is_integer(number), do: {:ok, number}
+
+  defp placeholder({:&, _meta, [{:__block__, _block_meta, [number]}]}) when is_integer(number),
+    do: {:ok, number}
+
+  defp placeholder(_node), do: :error
+
+  # `&body` is `fn a1, …, an -> body end` with each `&i` read as `ai`. A parameter the body
+  # no longer reads is underscored, so the rebuild compiles without an unused-variable warning.
+  defp as_fn({:&, _meta, [body]} = capture, arity) do
+    read = placeholders(capture)
+
+    parameters =
+      for number <- 1..arity do
+        prefix = if number in read, do: "", else: "_"
+        {:"#{prefix}mutare_capture#{number}", [], nil}
+      end
+
+    body =
+      Macro.prewalk(body, fn node ->
+        case placeholder(node) do
+          {:ok, number} when number <= arity -> Enum.at(parameters, number - 1)
+          _other -> node
+        end
+      end)
+
+    {:fn, [], [{:->, [], [parameters, body]}]}
+  end
 
   # The mutant's variant label(s), resolved *now* at the node level — the same
   # `Dispatch.variant/3` call `Mutare.Site` makes (production-time tag first, else the family's

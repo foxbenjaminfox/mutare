@@ -1,6 +1,7 @@
 defmodule Mutare.Transform.NodeRangeTest do
   use ExUnit.Case, async: true
 
+  alias Mutare.Test.SourcePatch
   alias Mutare.Transform.NodeRange
 
   # The first arg's literal node from `foo(<literal>)`, so each atom is followed by
@@ -190,6 +191,13 @@ defmodule Mutare.Transform.NodeRangeTest do
       end
     end
 
+    test "a quoted keyword key ends just past its colon, before the following space" do
+      for spelling <- [~S|"Elixir.Post":|, ~S|"a\"b":|] do
+        {:f, _, [[{key, _value}]]} = Sourceror.parse_string!("f(#{spelling} 1)")
+        assert NodeRange.get(key).end == [line: 1, column: 3 + String.length(spelling)]
+      end
+    end
+
     test "a quoted keyword key that spans lines keeps its colon" do
       {:f, _, [[{key, _value}]]} = Sourceror.parse_string!(~s|f("ab\nc\\"d": 1)|)
       assert NodeRange.get(key).end == [line: 2, column: 7]
@@ -207,6 +215,30 @@ defmodule Mutare.Transform.NodeRangeTest do
 
       range = NodeRange.get(first_statement("((abs x))"))
       assert {range.start, range.end} == {[line: 1, column: 3], [line: 1, column: 8]}
+    end
+  end
+
+  describe "quoted literal boundaries" do
+    test "a patch covers a whole atom, keyword key or enclosing comparison" do
+      source = ~S"""
+      defmodule Fixture do
+        def run(x) do
+          {x == :"a\"b", x == ((:"c\"d")), %{"k\"a": x}, [{:"a\"b", x}]}
+        end
+      end
+      """
+
+      sites = SourcePatch.assert_patches(source, [:atom, :relational], run: [:"a\"b"])
+      assert Enum.count(sites, &(&1.mutator == :atom)) == 4
+      assert Enum.count(sites, &(&1.mutator == :relational)) == 2
+    end
+
+    test "operators and unparenthesized calls end with their last written operand" do
+      for literal <- [~S|:"a\"b"|, ~S|:'a\'b'|, ~S|"a#{x}\"b"|, ~S|~r/a\/b/u|],
+          prefix <- ["x == ", "x == y + ", "f ", "Map.get x, ", "f v: "],
+          expression = prefix <> literal do
+        assert literal_end_col(expression) == String.length(expression) + 1
+      end
     end
   end
 

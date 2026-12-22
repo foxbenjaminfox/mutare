@@ -64,7 +64,12 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :skipped_pipe,
       :displaced_if,
       :displaced_pipe,
-      :injected_pipe
+      :injected_pipe,
+      :negated,
+      :alias_key,
+      :charlist,
+      :repeated_do,
+      :anonymous_block
     ]
 
   def spellings, do: [:direct, :piped, :grouped]
@@ -310,6 +315,41 @@ defmodule Mutare.Test.SourcePatchGenerators do
   defp operand(:injected_pipe),
     do: {"injected(n)", [], [call_routes: [{:*, :|>, 2, [:expression, :interior]}]]}
 
+  # The five below are spellings the formatter rereads once a selector stands inside them,
+  # or the metamutant's renderer used to re-spell: each changes what the program means, so
+  # the baseline already diverges from the source. NOTES "Keyword-`do:` normalization" and
+  # "A unary operator over a selector".
+  #
+  # A negation whose operand alone gets a selector, with an operator after it. `:relational`
+  # runs in every recipe and no enabled family mutates `!`, so `!case … end and n < 0` would
+  # be read as `!(case … end and n < 0)` and pick the other element.
+  defp operand(:negated),
+    do: {"Enum.at([F.tick(n, :left), 0], if(!(n > 99) and n < 0, do: 1, else: 0))", [], []}
+
+  # A key that is a module's name, beside an alias of that name (`scope/1`): written as the
+  # alias, it would name the aliased module.
+  defp operand(:alias_key),
+    do:
+      {~S|Post.identity(Keyword.get(["Elixir.Post": left = F.tick(n, :left)], :"Elixir.Post"))|,
+       ["left"], []}
+
+  # A single-quoted charlist where `~c` is someone else's sigil (`scope/1`): written as the
+  # sigil, the lookup would miss.
+  defp operand(:charlist),
+    do: {"Map.get(%{[97, 98] => left = F.tick(n, :left)}, 'ab')", ["left"], []}
+
+  # Options led by `do:` that are not a block: a second `do:`, and a call on a function
+  # value, which block syntax would turn into a remote call with no parentheses.
+  defp operand(:repeated_do),
+    do:
+      {"List.last(Keyword.get_values(Function.identity(do: 0, do: left = F.tick(n, :left)), :do))",
+       ["left"], []}
+
+  defp operand(:anonymous_block),
+    do:
+      {"((fn value, _block -> value end).(left = F.tick(n, :left)) do\n            :unused\n          end)",
+       ["left"], []}
+
   defp operand(:lazy_twice),
     do:
       {"F.twice(F.tick(n, :left))", [],
@@ -367,6 +407,11 @@ defmodule Mutare.Test.SourcePatchGenerators do
        end
      """}
   end
+
+  defp scope(:alias_key), do: {"alias Mutare.Test.SourcePatchFixtures, as: Post", ""}
+
+  defp scope(:charlist),
+    do: {"import Kernel, except: [sigil_c: 2]\n      import Mutare.Test.ForeignCharlistSigil", ""}
 
   defp scope(_operand), do: {"", ""}
 end

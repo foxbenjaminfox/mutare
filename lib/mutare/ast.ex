@@ -48,8 +48,12 @@ defmodule Mutare.AST do
   the same code, and the metamutant only has to compile.
   """
   @spec to_string(Macro.t(), keyword()) :: String.t()
-  def to_string(ast, opts \\ []),
-    do: ast |> strip_comments() |> Sourceror.to_string(render_opts(opts))
+  def to_string(ast, opts \\ []) do
+    ast
+    |> strip_comments()
+    |> Mutare.AST.Formatter.prepare(:snippet)
+    |> Sourceror.to_string(render_opts(opts))
+  end
 
   @doc """
   `Sourceror.to_string/2` options with the formatter lookup pinned off — `to_string/2`'s
@@ -86,15 +90,21 @@ defmodule Mutare.AST do
   end
 
   @doc """
-  Builds a scalar-literal node with fresh metadata.
+  Builds a literal node with fresh metadata.
 
   Sourceror parses a literal as `{:__block__, meta, [value]}` and may render it
   from cached token metadata. Reusing metadata from a parsed literal can therefore
   render the original source text after the value has changed. This helper builds a
   fresh literal node for replacement values.
 
-  String values include a double-quote delimiter. Without it, Sourceror may render a
-  printable binary as a charlist.
+  A string, and an atom that needs quotes, hold the value itself and are marked
+  `unescaped: true`. A string parsed from source holds its source spelling instead,
+  escapes and all, and is printed as it stands. The mark is how Mutare's renderers
+  (`to_string/2`, and the metamutant's) tell the two apart: they escape a marked value
+  once, so a backslash or an interpolation marker in a replacement stays data.
+  `Sourceror.to_string/2` does not read the mark and prints the value unescaped. An atom
+  that names a module (`:"Elixir.Post"`) carries a quote delimiter, so that it is written as
+  an atom and no alias in the target can capture it.
 
   Numbers carry a `:token` derived from the new value. The formatter fetches token
   metadata for every numeric literal and can raise when it cannot synthesize one in
@@ -106,24 +116,63 @@ defmodule Mutare.AST do
   nested negative-number mutations renderable and parseable, for example when a
   mutation inside `-0.5` would otherwise format as an invalid `--0.5`.
 
+  A list or a two-element tuple is built from its elements, down through any lists and
+  pairs inside it: each string, and each atom that needs quotes or names a module,
+  becomes its literal node. A tuple of three or more elements is taken to be a node
+  already and is kept as it is, as is anything else, so a list of nodes can still be
+  wrapped into a list literal.
+
       iex> Mutare.AST.literal(0)
       {:__block__, [token: "0"], [0]}
       iex> Mutare.AST.literal("mutare")
-      {:__block__, [delimiter: ~s(")], ["mutare"]}
+      {:__block__, [delimiter: ~s("), unescaped: true], ["mutare"]}
       iex> Mutare.AST.literal(-1)
       {:-, [], [{:__block__, [token: "1"], [1]}]}
+      iex> Mutare.AST.literal(ok: "done")
+      {:__block__, [], [[ok: {:__block__, [delimiter: ~s("), unescaped: true], ["done"]}]]}
   """
   @spec literal(term()) :: Macro.t()
-  def literal(value) when is_binary(value), do: {:__block__, [delimiter: ~s(")], [value]}
-  def literal(value) when is_number(value) and value < 0, do: {:-, [], [literal(-value)]}
+  def literal(value) when is_binary(value),
+    do: {:__block__, [delimiter: ~s("), unescaped: true], [value]}
+
+  def literal(value) when is_integer(value) and value < 0, do: {:-, [], [literal(-value)]}
 
   def literal(value) when is_integer(value),
     do: {:__block__, [token: Integer.to_string(value)], [value]}
 
-  def literal(value) when is_float(value),
-    do: {:__block__, [token: Float.to_string(value)], [value]}
+  # -0.0 compares equal to zero but still needs a separate unary minus.
+  def literal(value) when is_float(value) do
+    case Float.to_string(value) do
+      "-" <> magnitude -> {:-, [], [{:__block__, [token: magnitude], [-value]}]}
+      token -> {:__block__, [token: token], [value]}
+    end
+  end
 
+  def literal(value) when is_atom(value) do
+    case Macro.classify_atom(value) do
+      :alias -> {:__block__, [delimiter: ~s(")], [value]}
+      :quoted -> {:__block__, [delimiter: ~s("), unescaped: true], [value]}
+      _ -> {:__block__, [], [value]}
+    end
+  end
+
+  def literal(value) when is_list(value), do: {:__block__, [], [Enum.map(value, &element/1)]}
+  def literal({_left, _right} = pair), do: {:__block__, [], [element(pair)]}
   def literal(value), do: {:__block__, [], [value]}
+
+  # An element of a list or pair. A nested list gets its own wrapper, without which the
+  # formatter may read a list of integers as a charlist. An atom that is the first element
+  # of a pair stays bare: the renderers quote a key themselves, and a wrapped one would no
+  # longer be written `key: value`. Other atoms and numbers render as they stand.
+  defp element(value) when is_binary(value) or is_list(value), do: literal(value)
+  defp element({key, value}) when is_atom(key), do: {key, element(value)}
+  defp element({left, right}), do: {element(left), element(right)}
+
+  defp element(value) when is_atom(value) do
+    if Macro.classify_atom(value) in [:alias, :quoted], do: literal(value), else: value
+  end
+
+  defp element(value), do: value
 
   @doc """
   Reads the scalar value from a literal node.
@@ -135,6 +184,11 @@ defmodule Mutare.AST do
 
   Booleans and `nil` are atoms and are returned as values; filter them separately
   when a mutator does not handle them.
+
+  A string or quoted atom parsed from source comes back as its source spelling, with
+  escapes unresolved: `"a\\nb"` reads as the four characters `a\\nb`. `literal/1` takes
+  a value, so resolve them (`Macro.unescape_string/1`) before building a replacement
+  from what was read.
 
       iex> Mutare.AST.literal_value({:__block__, [], [0]})
       {:ok, 0}
@@ -284,7 +338,10 @@ defmodule Mutare.AST do
       {:__block__, [format: :keyword], [:limit]}
   """
   @spec keyword_key(atom()) :: Macro.t()
-  def keyword_key(atom) when is_atom(atom), do: {:__block__, [format: :keyword], [atom]}
+  def keyword_key(atom) when is_atom(atom) do
+    {:__block__, meta, [^atom]} = literal(atom)
+    {:__block__, [format: :keyword] ++ meta, [atom]}
+  end
 
   @doc """
   Returns the value bound to `key` in a Sourceror-form keyword list.

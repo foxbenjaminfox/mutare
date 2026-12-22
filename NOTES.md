@@ -1940,8 +1940,8 @@ are rebuilt. Regressions cover displaced parents, linked record paths, unchanged
 a helper whose executable bit enables a test that kills a previously uncovered mutant.
 
 ### Keyword-`do:` normalization (formatter workaround) `[done, watch Elixir]`
-`Mutare.Transform.Render` flips every block-wrapped pair key back to a plain atom
-before rendering, because of how the stdlib normalizer reads a wrapped key.
+`Mutare.AST.Formatter` usually unwraps atom keys before rendering the metamutant
+because of how the stdlib normalizer reads a wrapped key.
 `Code.Normalizer.normalize_kw_args/3` takes a block-wrapped atom key as the mark
 of a pair already in formatter shape and returns it without descending into the
 value. Emission splices un-normalized nodes under exactly those keys — in
@@ -1955,19 +1955,49 @@ entry used to blame "multi-line" wrongly. (`block_wrap/1` is a separate
 workaround; its doc carries the reason.) Metamutant only; the report is
 unaffected.
 
-The unwrap costs one shape. `normalize_call/2` formats any call whose final
+Unwrapping `:"Elixir.Post"` made a named binding in `mutare_ecto` an alias.
+Ecto inspects the syntax, so the query broke even without a shadowing alias.
+A second block around the literal key lets the normalizer descend into the
+value while retaining the delimiter. The same distinction matters for a
+quoted backslash, which otherwise becomes the two-character operator.
+
+There are two kinds of input text at this boundary. Sourceror keeps the
+source's escapes. A mutator supplies actual values to `AST.literal/1`.
+Escaping both doubles the source's backslashes, and escaping neither can
+turn a fresh string into executable interpolation. So the constructor marks
+its node (`unescaped: true`) and the formatter boundary spells a marked value
+as source. The first version cached the escaped spelling in the node beside
+the value; a value replaced on that metadata then rendered the old text. A
+mark has nothing to go stale. `Sourceror.to_string/2` does not read it, which
+is why a fresh string is rendered through `AST.to_string/2`.
+
+The spelling is decided a character at a time, because neither of Elixir's
+own escapers reads back. `inspect/2` and `Code.Identifier.escape/2` (private,
+and the same code) write a C1 control character, U+0080 to U+009F, as `\xNN`,
+which the tokenizer reads as that one byte. And the tokenizer itself cannot
+read a character that forms a grapheme with what follows it (Unicode's
+"prepend" characters: U+0600 to U+0605, U+06DD and some twenty more) when it
+stands before the closing quote: the quote is swallowed and the string never
+ends. Both were found by the round-trip property in `ast_test.exs`, which also
+puts every code point to the running tokenizer, since the second set follows
+the Unicode tables of the Elixir in use.
+
+`literal/1` builds a list or a pair from its elements, so a string inside
+`literal(["\#{x}"])` is as much data as one passed alone. A tuple of three or
+more elements is kept as it is: it cannot be told from a node, and
+`literal(nodes)` is how a caller brackets a list of nodes it built
+(`mutare_ecto` does, for a binding list). The cost is that a larger tuple of
+plain data is not a value `literal/1` can build.
+
+`normalize_call/2` formats any call whose final
 argument is a plain keyword list *led by* `:do` as a do-block (it stamps
 `do:`/`end:` meta), so `for x <- xs, do: x, into: %{}` re-renders in block form
 with `into` stranded inside the body — source that still parses and fails only
-at compile. `normalize_for_options/1` moves `do:` to the end of the option list,
-which keeps that branch from firing. The same branch fires for any call whose
-final keyword list is led by `do:` and holds an ordinary key too —
-`value(do: n = 8, other: 0)`, a function taking options — stranding `other 0`
-in the body, which does not compile. Reordering would change a function's
-argument, so `normalize_mixed_blocks/1` (2026-09-22) wraps such a list as a
-literal instead: the formatter brackets it and still normalizes into it, so a
-selector under `do:` renders as anywhere. A list of block keys alone is a
-correct do-block and is left to the formatter.
+at compile. Moving `do:` to the end fixed that one comprehension but changed
+the list a `quote` could see. Keeping the list as a literal argument preserves
+the order and lets normalization reach selectors inside it. This also covers
+ordinary options, a second `do:`, and anonymous calls where block syntax could
+turn `f.(x)` into `f. x`.
 
 **Dead end: exempting keyword-format keys (2026-09-18, Elixir 1.19.5).** Only a
 block key *lacking* `format: :keyword` renders as invalid `[:key => value]`, and a
@@ -5506,8 +5536,9 @@ ids land on `\`/`"`/control chars, so it stayed hidden until a real target
 (`plug`) accrued ids in that range. `Recorder.record_ast/1` now wraps each id in a
 `{:__block__, [], [id]}` node (`ids_literal/1`), which keeps them ordinary integers
 at compile time but forces a list rendering. Any future hand-built integer-list
-literal spliced into generated code has the same trap — wrap, don't pass a bare
-list. (Note `inspect/1` charlists too, so tests assert against
+literal spliced into generated code has the same trap. The shared formatter now
+wraps the integers in a list built with `AST.literal/1` too. A bare list without
+the literal wrapper can still be read as a charlist. (Note `inspect/1` charlists too, so tests assert against
 `inspect(ids, charlists: :as_lists)`.)
 
 ### Empty coverage is a valid focused-run result `[fixed]`
@@ -9274,17 +9305,15 @@ altered literal, a dropped hook) would have become the sandbox's entry point. A 
 also still report `hooked?`, which `Seed` trusts. Now Elixir's parse of the render must equal the
 bootstrap followed by Elixir's parse of the original, hooked by the same walk. The walk runs
 unchanged on both AST dialects, because `AST.key_atom/1` reads either keyword encoding and
-normalisation unwraps the hook's literal block. Normalisation erases only what a render
-legitimately re-spells:
+normalisation unwraps the hook's literal block. The comparison ignores metadata and
+flattens nested blocks because Sourceror can parenthesise the module body. It treats
+an empty block as the `nil` that Sourceror prints for it.
 
-  - metadata;
-  - block nesting (Sourceror parenthesises a hooked module body into its own block);
-  - an empty block, which Sourceror renders as `nil`;
-  - a `~c` sigil without interpolation or modifiers, which Sourceror emits for a single-quoted
-    charlist in call arguments and statements (it keeps the quotes inside a keyword value).
-
-Each normalised form evaluates exactly as what it replaces, so no change of meaning can pass
-through them. An interpolated charlist is not normalised, so a render that re-spells one declines.
+The comparison used to accept a static `~c` sigil in place of a single-quoted
+charlist. A module can define its own `sigil_c/2`, and a macro sees a call where
+it previously saw a list. Even `use M, 'abc'` lost the directives from `M` when
+the static-argument check saw a sigil. The shared formatter preserves the quoted
+literal, so the sandbox can now reject this change.
 
 Measured over every `mix.exs` under `~/dev` (5,053 files, 982 distinct): 971 hooked and 11
 declined as unparseable. The 11 are Phoenix installer EEx templates, which the old guard declined
@@ -9776,8 +9805,7 @@ closing delimiter, and that collapse applies to plain interpolated strings too (
 after the last interpolation by stored `String.length`, so the range ends one column short
 per trailing `\"` and `Sourceror.patch_string` leaves the original closing quote in place.
 
-Only the *interpolated* form is affected: a non-interpolated string parses as a single
-`__block__` literal whose stored content keeps the backslash (Sourceror's count is right),
+Sourceror already counts escaped quotes in a plain string or charlist,
 and an escape *before* the last interpolation is absorbed by the interpolation's absolute
 `closing` metadata (same subtlety (c) as the sigil entry). The collapse was confirmed for
 all three interpolated containers — string (`<<>>` + `delimiter` meta), charlist
@@ -13216,9 +13244,9 @@ inside the edit. Every line ending outside it survives byte for byte.
 - `Parenthesize` models a binary operator with spaces around it, as `mix format` writes it:
   `a-0` → `a--1` in unformatted source is not caught.
 
-### A unary operator over a selector `[upstream]` (2026-09-20)
+### A unary operator over a selector `[fixed]` (2026-09-20)
 
-Not a report defect: a **baseline** one. `Code.format_string!/1` and `Macro.to_string/1`
+This affects the **baseline** as well as the report. `Code.format_string!/1` and `Macro.to_string/1`
 (Elixir 1.19.6) render `-(case x do … end) + a` as `-case x do … end + a`, which parses as
 `-(case … end + a)`; Sourceror renders through the same algebra. So when a unary operator's
 operand gets a selector and the unary node gets none of its own, and that node is the left
@@ -13226,11 +13254,13 @@ operand of a binary operator, the *unmutated* metamutant computes something else
 `--mutators integer`, `-3 + a` ran as `-(3 + a)`. The default set hides it — `arithmetic` and
 `logical` give nearly every unary node a selector, which moves the `case` outward — but a
 restricted `--mutators`, a `# mutare:ignore[arithmetic]`, or a poison-dropped mutant exposes it.
-`PipeEmit.pipe_into/3` works around the same misrendering for one shape (`^case … end |> f()`).
-
-Deliberately not worked around: reported upstream as elixir-lang/elixir#15849 and fixed on the
-development branch (2e9ce85), unreleased as of this entry. `source_patch_parens_test.exs`
-steers its one affected fixture around it and says so.
+See elixir-lang/elixir#15849. Both renderers now group the block operand
+when another operator follows. Wrapping the whole unary changes the tree a
+macro sees for `!` and `not`. Spelling the call with keyword arguments can
+turn an empty `receive do` into `receive(do: nil, …)`. A formatter-only call
+with an empty name prints the parentheses around the operand without either
+change. `source_patch_parens_test.exs` compares both the baseline and each
+mutant with the source patched independently.
 
 ### Calls are ordinary; routes are the only exception `[done]` (2026-09-20)
 
@@ -17729,3 +17759,19 @@ with another. Checked with `taskset` on an i7-1360P, the per-mutant phase of the
 project, three pairs of runs each, beside other load: on two P-cores' four threads,
 20–34 s at 4 × 1 against 31–65 s at 2 × 2; on four P-cores, 16–24 s against 21–37 s. The
 wider division was ahead in every pair, by no less on shared cores.
+
+### A collected rebuild keeps its capture's arity (2026-12-22)
+
+Collect mode returns each mutant as the whole subtree with one node replaced. Inside an
+expression capture that is not always a capture any more: the tuple family empties
+`&{&1, 5}` to `&{}`, which the compiler rejects ("invalid args for &"), and a mutant that
+drops only `&2` would name a function of another arity. `mutare_ecto` met it as a metamutant
+that did not compile, for a pinned `Enum.map(fields, &{&1, 5})`. In-place delivery has no such
+case, because the selector stands inside the `&` and its other branch mentions every
+placeholder.
+
+So `Collect.keep_capture/3` compares the placeholders of the written capture with those of
+the rebuilt one and, where they differ, writes the capture as the `fn` it abbreviates, of the
+written arity. Dropping the mutant instead would have made collect mutate less than core does
+on the same code outside a DSL, which is the one thing its parity contract forbids. The
+parameters are named `mutare_capture1…`, underscored where the body no longer reads them.

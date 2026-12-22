@@ -427,6 +427,40 @@ defmodule Mutare.AnalyzeTest do
       end
     end
 
+    test "a rebuild that takes a placeholder from a capture keeps the capture's function" do
+      # `&{&1, 5}` with the tuple emptied would be `&{}`, which names no function; a selector
+      # in place keeps the placeholder in its other branch, so core delivers that mutant.
+      for {source, arity} <- [
+            {"&{&1, 5}", 1},
+            {"&[&1 | &2]", 2},
+            {"&{&1, &2 + 1}", 2},
+            {"&(&1 + 1)", 1},
+            {"&Enum.at([&2], &1 - 1)", 2}
+          ] do
+        rebuilds = collect("wrap(#{source})", specs([:tuple, :arithmetic, :integer, :list]))
+        assert rebuilds != []
+
+        for {_spec, {:wrap, _meta, [function]}, _note, _variant} <- rebuilds do
+          {value, _binding} = function |> Mutare.AST.to_string() |> Code.eval_string()
+          assert is_function(value, arity), Mutare.AST.to_string(function)
+        end
+      end
+
+      emptied =
+        for {_spec, rebuilt, _note, _variant} <- collect("wrap(&{&1, 5})", specs([:tuple])),
+            do: Mutare.AST.to_string(rebuilt)
+
+      assert emptied == ["wrap(fn _mutare_capture1 -> {} end)"]
+    end
+
+    test "a rebuild that keeps every placeholder keeps the capture as written" do
+      rebuilds = collect("wrap(&{&1, &1 + 1})", specs([:arithmetic, :integer]))
+      assert rebuilds != []
+
+      for {_spec, rebuilt, _note, _variant} <- rebuilds,
+          do: assert(Mutare.AST.to_string(rebuilt) =~ "wrap(&{&1, &1")
+    end
+
     test "an empty or node-level-free mutator list collects nothing" do
       assert collect("a + 1", []) == []
       assert collect("a + 1", specs([:return_value])) == []

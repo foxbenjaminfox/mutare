@@ -79,6 +79,13 @@ defmodule Mutare.Test.SourcePatchFixtures do
   end
 end
 
+defmodule Mutare.Test.ForeignCharlistSigil do
+  @moduledoc false
+  # A `~c` that is not Kernel's. Nothing in a generated fixture writes the sigil, so it is
+  # invoked only if a renderer spells a single-quoted charlist as one.
+  defmacro sigil_c(_text, _modifiers), do: :foreign
+end
+
 defmodule Mutare.Test.SourcePatchDynamicMutator do
   @moduledoc """
   Supply retained-, moved- and dropped-operand candidates on a dynamic `div/2` call, which

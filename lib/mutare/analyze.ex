@@ -40,6 +40,10 @@ defmodule Mutare.Analyze do
   A source patch at the preserved attribution must have the same behavior as the delivered
   mutant; adapters remain responsible for that contract when rebuilding foreign syntax.
 
+  A rebuild keeps the function a capture made. Where a mutant takes a placeholder out of an
+  expression capture (`&{&1, 5}` with the tuple emptied), the rebuild has that capture written
+  as the `fn` it abbreviates, of the same arity. Every other rebuild keeps the capture.
+
   This function uses the core analyzer's traversal of runtime expressions, with the same
   mutation rules as for code outside the DSL: call-routing stamps apply (a `:raw` or
   `:pattern` argument stays raw, an `:expression` argument is traversed), pattern positions are

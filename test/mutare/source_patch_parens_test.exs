@@ -338,17 +338,48 @@ defmodule Mutare.SourcePatchParensTest do
     test "a negative literal under a written minus" do
       source = """
       defmodule Fixture do
-        def run(a), do: {-0.75 * a, a - 0.75, -3 + a}
+        def run(a), do: {-0.75 * a, a - 0.75}
       end
       """
 
-      # `:arithmetic` gives each unary minus a selector of its own; without one the metamutant
-      # renders `-case … end + a`, a baseline defect of its own (NOTES "A unary operator over a
-      # selector").
-      sites = assert_patches(source, [:float, :integer, :arithmetic], run: [2])
+      sites = assert_patches(source, [:float], run: [2])
 
       under_minus = Enum.filter(sites, &(&1.mutated_code =~ "-0.25"))
       assert Enum.map(under_minus, & &1.mutated_code) == ["(-0.25)", "-0.25"]
+    end
+
+    test "a unary minus applies to the selector alone, leaving the addition outside" do
+      source = """
+      defmodule Fixture do
+        def run(a), do: -3 + a
+      end
+      """
+
+      assert [_ | _] = assert_patches(source, [:integer], run: [2])
+    end
+
+    test "negating a selector keeps the following connective outside the negation" do
+      source = """
+      defmodule Fixture do
+        def run(flag), do: {!false and flag, not false and flag}
+      end
+      """
+
+      assert [_, _] = assert_patches(source, [:boolean], run: [false], run: [true])
+    end
+
+    test "an arithmetic replacement preserves a unary minus over a written case" do
+      source = """
+      defmodule Fixture do
+        def run(a), do: -(case a do 1 -> 1; _ -> 3 end) + a
+      end
+      """
+
+      sites = assert_patches(source, [:arithmetic], run: [1], run: [2])
+      # Both renderers can agree on the wrong grouping. The replacement must compute
+      # (-3) - 2, even when read outside the surrounding function.
+      swap = Enum.find(sites, &("-" in &1.variant))
+      assert {-5, _bindings} = Code.eval_string(swap.mutated_code, a: 2)
     end
 
     test "and nothing else does: an operand under a unary operator that reads the same" do

@@ -381,7 +381,10 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   every `Mutare.Test` helper) reports an unrecognised branch as a mutant with no branch.
 - **Two renderers, on purpose.** The metamutant is a build artifact (AST rewrite via
   `Sourceror.to_string`, only needs to compile); the report patches the original source. Don't try
-  to make one serve both.
+  to make one serve both. Both hand their tree to `Mutare.AST.Formatter.prepare/2` first, the one
+  place a tree is adapted to what Elixir's formatter would otherwise reread or re-spell (pair
+  keys, `do:`-led options, a unary operator over a block, a fresh literal's escapes) — NOTES
+  "Keyword-`do:` normalization", "A unary operator over a selector".
 - **A Site's text is patched into the source, so it must read there as it reads alone.**
   `mutated_code` is rendered from the node by itself and spliced over `site.range`. Both halves
   have to hold: the range is the node's exact footprint (`Mutare.Transform.NodeRange` corrects
@@ -417,8 +420,10 @@ These span modules, so no single moduledoc holds them. Internalize them before s
 Implement `Mutare.Mutator`: `name/0` plus at least one producing callback. **Placement is
 positional** — you never decide in-place vs lifted. Build literal replacements with
 **`Mutare.AST.literal/1`** (it encodes the Sourceror clean-meta rule; building them by hand silently
-re-renders the original). Register a built-in by adding one `family: Module` entry to the
-`Mutare.Mutators` `@registry`; users add custom modules under `:mutators` in `.mutare.exs`.
+re-renders the original) and render one with `Mutare.AST.to_string/1`, which escapes a fresh
+string where `Sourceror.to_string/1` prints it raw. Register a built-in by adding one
+`family: Module` entry to the `Mutare.Mutators` `@registry`; users add custom modules under
+`:mutators` in `.mutare.exs`.
 
 Pick the callback by what you're mutating — each has a working fixture under `test/support/` and full
 contract docs on the behaviour. Capability behaviours are declared alongside `Mutare.Mutator`:

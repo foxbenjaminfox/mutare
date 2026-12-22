@@ -316,7 +316,10 @@ defmodule Mutare.Transform.NodeRange do
     with quote when quote in ["\"", "'"] <- meta[:delimiter],
          text = literal_text(literal),
          true <- is_atom(literal) or String.contains?(text, "\n") do
-      range |> closing_end(text, quote, 0) |> keyword_colon(meta)
+      # Sourceror already counts a static key's colon on one line. Only the
+      # last column rebuilt after a line break needs to include it again.
+      suffix = if meta[:format] == :keyword, do: 1, else: 0
+      closing_end(range, text, quote, suffix)
     else
       _ -> range
     end
@@ -376,7 +379,7 @@ defmodule Mutare.Transform.NodeRange do
   end
 
   # Where a literal ends, given its `tail/1`, the character that closes it and how many
-  # characters follow that (a sigil's modifiers).
+  # characters follow that (a sigil's modifiers or a static keyword key's colon).
   #
   # The tokenizer stores the tail raw, except that it collapses an escaped closing delimiter
   # (`\"` → `"`, `\/` → `/`, `\}` → `}`), one character for two in the source. In a

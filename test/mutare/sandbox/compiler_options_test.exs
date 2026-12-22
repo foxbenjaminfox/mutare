@@ -197,7 +197,7 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
 
     test "accepts a render that changes only layout" do
       # Sourceror re-spells much of this (the heredoc's indentation, a module body wrapped in a
-      # block of its own, an empty body as `nil`, the charlist in `clean/0` as a `~c` sigil),
+      # block of its own, an empty body as `nil`),
       # yet each reads back as the same program, so every module is hooked.
       source = ~S'''
       defmodule Example.MixProject do
@@ -220,7 +220,6 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
 
         defp deps, do: [{:dep, "~> 1.0", only: [:dev, :test]}]
 
-        # Outside a keyword value, Sourceror spells this charlist as `~c"clean"`.
         defp clean do
           System.cmd("make", ['clean'], stderr_to_stdout: true)
         end
@@ -231,6 +230,7 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
       '''
 
       assert {:hooked, rendered} = CompilerOptions.project_source(source)
+      assert rendered =~ "['clean']"
 
       assert length(Regex.scan(~r/@before_compile :mutare_sandbox_compiler_options/, rendered)) ==
                2
@@ -274,6 +274,14 @@ defmodule Mutare.Sandbox.CompilerOptionsTest do
 
       assert {:declined, ^source, "rewriting it would change its meaning"} =
                CompilerOptions.project_source(source, {[~S(cmd echo a\b)], "test"})
+    end
+
+    test "declines a rewrite that replaces a literal list with a potentially shadowed sigil" do
+      source = mix_project() <> "\n'abc'\n"
+      render = fn ast -> ast |> Mutare.AST.to_string() |> String.replace("'abc'", ~S|~c"abc"|) end
+
+      assert {:declined, ^source, "rewriting it would change its meaning"} =
+               CompilerOptions.project_source(source, nil, render)
     end
 
     test "declines a render that parses but reads back as a different program" do

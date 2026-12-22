@@ -28,6 +28,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A timeout under the tighter cap counts only if the same tests finish under it with no
   mutant active; otherwise the mutant is decided under the old cap.
 
+### Fixed
+
+- A literal atom such as `:"Elixir.Post"` stays an atom in a pair. Rendering it as
+  `Post` could let a local alias change the value or cause Ecto to reject a named
+  binding. Fresh strings and atoms built by mutators also keep literal backslashes
+  and interpolation markers, including inside a list or pair given to
+  `Mutare.AST.literal/1`, and a character Elixir cannot read back unescaped is
+  written as an escape. A fresh string node is now marked `unescaped: true`.
+- A unary operator over a selector keeps its operand. With just the integer family
+  enabled, the baseline for `-3 + a` used to compute `-(3 + a)`. A replacement of
+  `-0.0` under another minus also keeps its sign and renders as valid code.
+- Calls keep the order of options following `do:`, including repeated keys and
+  quoted comprehensions. Anonymous calls with a block keep their arguments.
+- Single-quoted charlists keep their literal form, even in `use` arguments and
+  the sandbox's `mix.exs`. Rendering non-ASCII charlists could raise, while
+  converting a literal to `~c` could invoke a custom sigil.
+- A survivor diff that replaces a quoted keyword key preserves the space after
+  the colon. Counting the colon twice could make the patched source invalid.
+- `Mutare.Analyze.collect_expression/3` returns a compiling rebuild for a mutant
+  that takes a placeholder out of a capture. `&{&1, 5}` with the tuple emptied
+  came back as `&{}`; it is now the `fn` the capture abbreviates,
+  `fn _mutare_capture1 -> {} end`, of the capture's arity.
+
 ## [0.6.1] - 2026-12-21
 
 ### Fixed

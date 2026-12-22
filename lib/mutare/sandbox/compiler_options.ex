@@ -237,8 +237,8 @@ defmodule Mutare.Sandbox.CompilerOptions do
     * the rewritten file does not parse, or Elixir reads it back as anything other than
       the bootstrap followed by the original with each module body hooked.
       The two are compared as parsed programs, ignoring only spellings that evaluate
-      alike (metadata, block nesting, an empty block as `nil`, a charlist as a `~c`
-      sigil), so a render that still parses but moved an expression, altered a literal,
+      alike (metadata, block nesting, an empty block as `nil`), so a render that
+      still parses but moved an expression, altered a literal,
       or lost a hook is caught instead of becoming the sandbox's entry point;
     * the rewrite raises, throws, or exits.
 
@@ -294,7 +294,11 @@ defmodule Mutare.Sandbox.CompilerOptions do
     kind, reason -> {:declined, source, "the rewrite aborted (#{kind} #{inspect(reason)})"}
   end
 
-  defp render(ast), do: Sourceror.to_string(ast, Mutare.AST.render_opts())
+  defp render(ast) do
+    ast
+    |> Mutare.AST.Formatter.prepare(:snippet)
+    |> Sourceror.to_string(Mutare.AST.render_opts())
+  end
 
   # Renders are not guaranteed to round-trip, and this file is the sandbox's entry point, so
   # parsing is not enough: a render that still parses but moved an expression, altered a
@@ -328,19 +332,14 @@ defmodule Mutare.Sandbox.CompilerOptions do
   # Two readings of one program may differ in metadata and in how a few things are spelled, and
   # in nothing else that evaluation can see. A render may parenthesise a module body into a
   # block of its own, whose statements run exactly as they would inline, the last still giving
-  # the value; it spells an empty body as the `nil` that body evaluates to; and it may spell a
-  # single-quoted charlist as the `~c` sigil that expands to the same list at compile time
-  # (seen in call arguments and statements, not inside a keyword value). So blocks splice into
+  # the value. It spells an empty body as the `nil` that body evaluates to. So blocks splice into
   # their parent, a one-statement block is its statement (which also unwraps the hook's literal
-  # encoding), an empty block is `nil`, and a `~c` sigil without interpolation or modifiers is
-  # its charlist. An interpolated one stays a sigil, so a render that re-spells it declines.
+  # encoding), and an empty block is `nil`. A sigil may be shadowed, so keep it distinct from
+  # a single-quoted literal, even for a static charlist.
   defp normalize(ast) do
     Macro.postwalk(ast, fn
       {:__block__, _meta, exprs} ->
         exprs |> Enum.flat_map(&statements/1) |> block()
-
-      {:sigil_c, _meta, [{:<<>>, _, [chars]}, []]} when is_binary(chars) ->
-        chars |> Macro.unescape_string() |> String.to_charlist()
 
       {form, _meta, args} ->
         {form, [], args}
