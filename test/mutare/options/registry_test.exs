@@ -8,15 +8,18 @@ defmodule Mutare.Options.RegistryTest do
     options = Options.new([])
 
     # Each validator is identity on its own default. `:workers` and `:schedulers` default to
-    # `nil` and are then computed together from the scheduler count; `:paths` defaults to `nil`
-    # and is then computed from `:lines`.
-    for {key, default} <- Registry.defaults(), key not in [:workers, :schedulers, :paths] do
+    # `nil` and are then computed together from the scheduler count, which
+    # `:default_parallelism` records; `:paths` defaults to `nil` and is then computed from
+    # `:lines`.
+    for {key, default} <- Registry.defaults(),
+        key not in [:workers, :schedulers, :default_parallelism, :paths] do
       assert Map.fetch!(options, key) == default
     end
 
     assert options.paths == ["lib"]
     assert is_integer(options.workers) and options.workers > 0
     assert is_integer(options.schedulers) and options.schedulers > 0
+    assert options.default_parallelism
   end
 
   test "the runtime-wiring keys are NOT registry options (they live on Run.Context)" do

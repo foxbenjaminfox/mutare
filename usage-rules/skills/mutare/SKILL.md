@@ -212,7 +212,8 @@ have routes.
   `--sandbox PATH` makes a parallel run possible, at the cost of another full copy
   and compile.)
 - **Budget the machine.** Each worker is a full `mix test` BEAM; the default is half
-  the schedulers, at most 4. In a constrained container, lower `--workers`.
+  the schedulers, at most 4 (up to a worker per scheduler, still at most 4, for a suite
+  that is mostly boot). In a constrained container, lower `--workers`.
   `--max-heap-mb` turns a mutant that allocates without bound into an ordinary test
   failure instead of a host OOM.
 - **Run `mix test` first.** Mutare needs a green baseline, and checking it yourself

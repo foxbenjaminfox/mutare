@@ -20,7 +20,7 @@ defmodule Mutare.Runner do
 
   ## Parallel workers and timeouts
 
-  The per-mutant phase runs `:workers` mutants concurrently, each its own OS process — a full `mix test` BEAM — in the shared sandbox. Left alone, every such BEAM would start a scheduler thread per core, and the phase would oversubscribe the CPU by the worker count; so each is trimmed to `:schedulers` threads (`+S`, see `Mutare.Sandbox.Command.Invocation.emulator_flags_env/1`), and the two options divide `System.schedulers_online/0` between them. Whichever is omitted is derived from the other so that `workers × schedulers` fits the machine, derived workers never above the default's clamp; with neither, workers are half the schedulers, capped at 4 — more of them buy little (what a worker fills is the serial stretch of another's run: boot, app start, `async: false` tests, IO waits) and each costs a BEAM's memory. `schedulers: :all` trims nothing. Whatever the suite derives from the scheduler count follows the trim — ExUnit's default `max_cases` above all.
+  The per-mutant phase runs `:workers` mutants concurrently, each its own OS process — a full `mix test` BEAM — in the shared sandbox. Left alone, every such BEAM would start a scheduler thread per core, and the phase would oversubscribe the CPU by the worker count; so each is trimmed to `:schedulers` threads (`+S`, see `Mutare.Sandbox.Command.Invocation.emulator_flags_env/1`), and the two options divide `System.schedulers_online/0` between them. Whichever is omitted is derived from the other so that `workers × schedulers` fits the machine, derived workers never above the default's clamp; with neither, workers are half the schedulers, capped at 4 — more of them buy little (what a worker fills is the serial stretch of another's run: boot, app start, `async: false` tests, IO waits) and each costs a BEAM's memory. `schedulers: :all` trims nothing. A division left wholly to Mutare (neither option given, no `:partition_env`) is reconsidered once the probe has timed the suite. Where the suite spends most of its time outside its tests, the schedulers a worker is left stand idle, so the run takes as many workers as the clamp allows, each trimmed to match — if the coverage probe, run once more with no mutant under that trim, is green and fast enough to show the gain (the `:worker_trial` phase). That probe then decides each mutant's tests, and the caps are scaled from the slower of it and the baseline. Whatever the suite derives from the scheduler count follows the trim — ExUnit's default `max_cases` above all.
 
   The baseline runs under the same trim, so it checks the suite is green at the concurrency a mutant run gets and measures what such a run takes. Each run then has a wall-clock cap: an explicit `:timeout` in ms, or `baseline × :timeout_multiplier` (default 3.0), floored at `:min_timeout` (default 10 s). (A configuration that does oversubscribe — `schedulers: :all`, or explicit counts whose product exceeds the machine — scales the cap by half the oversubscription, since wall time then legitimately inflates past the baseline.) A mutation can turn a terminating loop infinite, so the run is capped; a capped run counts as `:timeout` — a kill, since the hang is observable misbehavior. A mutant that runs only its covering test files is a part of the suite, and is capped as one: where the probe timed those files, its cap is scaled, by the same multiplier and above the same floor, from the time a run of them alone is estimated to take (what the probe spent outside its tests, plus the files' test modules), and is never above the run's cap. An overrun of such a cap stands only where the same selection finishes under it with no mutant active, which is asked once per selection; a selection that does not is capped as the run is. An explicit `:timeout` is the cap of every run. The coverage probe runs under the same trim, so what it records is what a mutant run executes; only the one compile runs alone and keeps every scheduler.
 
@@ -142,8 +142,9 @@ defmodule Mutare.Runner do
       run is later discarded by an early stop still announces its start.
     * `:on_phase` — called as the run enters `:compiling`, `:test_setup` (only when
       the project's `test` alias has tasks before `test`: `Mutare.Project.TestAlias`),
-      `:baseline`, `:coverage_probe`, and `{:running, total}`. The baseline runs only when
-      the probe cannot stand for it.
+      `:baseline`, `:coverage_probe`, `:worker_trial` and `{:running, total}`. The baseline
+      runs only when the probe cannot stand for it, and the worker trial only where the
+      probe's times promise a faster division of the machine.
 
   `:on_phase` may also receive detail events:
 
@@ -406,6 +407,7 @@ defmodule Mutare.Runner do
     with :ok <- run_setup(on_phase, sandbox, layout.test_alias, options, fixed_opts),
          {:ok, prepared} <- prepare(schema, sandbox, context, layout.test_alias, fixed_opts) do
       options = partition_options(options, layout.test_alias)
+      {options, prepared} = widen(options, prepared, schema, sandbox, context, fixed_opts)
 
       # Per-worker partition pool (e.g. `MIX_TEST_PARTITION`) for DB isolation across
       # the concurrent runs; `:disabled` (the default) when `:partition_env` is unset.
@@ -636,9 +638,52 @@ defmodule Mutare.Runner do
       unknown_exclusions: found.unknown_exclusions,
       cap: timeout_cap(baseline_ms, schema, options),
       estimate: selection_estimate(found, schema, options),
-      baseline_ms: baseline_ms
+      baseline_ms: baseline_ms,
+      probe_ms: found.probe_ms,
+      times: found.times
     }
   end
+
+  # The default division of the machine suits a suite whose tests use the schedulers a
+  # worker is left. Where the probe timed a suite that mostly does not, more workers with
+  # fewer schedulers each get through more runs (`Parallelism.wider/5`). Everything this
+  # phase learned of the suite, it learned under the trim it meant the mutants to have:
+  # that it is green, what it takes, and what it executes. So the trial of another trim
+  # is the probe again, with no mutant, under that trim, and the division is taken only
+  # where that probe is green inside the time that shows the gain. What the mutants then
+  # run by is the trial's — its coverage, its selection, its times — with the run's cap
+  # scaled from the slower of the two timings. Only a division the user left to Mutare is
+  # changed, and never under `:partition_env`, whose databases were made for the workers
+  # named.
+  defp widen(
+         %Options{default_parallelism: true, partition_env: nil} = options,
+         %{probe_ms: probe_ms, times: %{run_ms: run_ms}} = prepared,
+         schema,
+         sandbox,
+         %Context{} = context,
+         opts
+       )
+       when is_integer(probe_ms) do
+    measured = %{fixed_ms: max(probe_ms - run_ms, 0), run_ms: run_ms}
+    runs = length(schema.sites) - CoverageProbe.summarize(prepared.selection).no_coverage
+    machine = System.schedulers_online()
+
+    with %{workers: workers, schedulers: schedulers, cap_ms: cap} <-
+           Parallelism.wider(options.workers, options.schedulers, machine, measured, runs),
+         Context.hook(context, :on_phase).(:worker_trial),
+         trial = [{:cap, cap} | Keyword.put(opts, :schedulers, schedulers)],
+         {:ok, ms, coverage} <- CoverageProbe.run_green(sandbox, schema, trial) do
+      options = %{options | workers: workers, schedulers: schedulers}
+      selection = CoverageProbe.select(options.test_selection, schema, coverage)
+      found = found(selection, coverage, ms, nil, context.project)
+
+      {options, prepared(found, max(prepared.baseline_ms, ms), schema, options)}
+    else
+      _kept -> {options, prepared}
+    end
+  end
+
+  defp widen(options, prepared, _schema, _sandbox, _context, _opts), do: {options, prepared}
 
   # What a selection's own cap is scaled from (`Mutare.Runner.Caps`): the probe's time and
   # what it timed, by the factor and above the floor of `timeout_cap/3`. `nil` — every run

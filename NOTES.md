@@ -4802,7 +4802,8 @@ derives keep the clamp: `--schedulers 2` on a 64-core box is read as "trim each
 worker to two", not as a request for 32 BEAMs (and 32 databases under
 `:partition_env`); naming both is how to ask for that. Unmeasured:
 whether the clamp should now rise on many-core machines, since oversubscription no
-longer argues against it. The lock contention itself is measured and negligible — per-worker
+longer argues against it. Below the clamp the halving is now provisional: "The default
+division is tried against a wider one". The lock contention itself is measured and negligible — per-worker
 isolation (`MIX_BUILD_PATH` or full source copies) was not pursued; see
 "Per-worker `MIX_BUILD_PATH` vs the shared sandbox build" above. (Disabling the
 lock outright was tried and abandoned — see "Bypassing Mix's build lock per
@@ -17663,3 +17664,68 @@ runs, and the mutant overran it twice, the second time alone.
 already the floor gains nothing; lowering the default is a separate decision (the floor
 was set for contention the scheduler trim has since reduced, "Timeouts"). An explicit
 `:timeout` is one cap for every run. The live `cap` figure is the run's.
+
+### The default division is tried against a wider one (2026-12-22)
+
+The default gives half the schedulers to workers and the other half's worth to each
+worker's `+S`. The halving predates the trim; with it, what the second half buys is the
+suite's own parallelism. A mutant run on `examples/auth` is about 560 ms, of which the
+tests are 30: `erl` 140 ms, Elixir 70 more, Mix and the project some 250, all of it
+serial. On four cores the default (2 × 2) ran 24 such runs in 12.6 s and 4 × 1 in 6.2 s.
+
+If a run is `fixed + tests` and the tests lose all they can to a narrower trim, the runs
+per second of `w` workers over a budget `b` are `b / (fixed × b/w + tests × s₀)`: more
+workers of fewer schedulers never lose throughput in that model, and gain whatever
+`fixed` is. So the model argues for one scheduler everywhere, and what argues against is
+outside it: the probe and the baseline run alone under the same trim, so a suite that
+does use its schedulers pays for a narrow one there with the machine idle; and each
+worker is a BEAM's memory and a booting application. Hence a choice made from the
+measurement, and the clamp left where it is.
+
+**The choice** (`Parallelism.wider/5`, the runner's `widen/6`). After the probe, for a
+division left wholly to Mutare: predict a run under the widest division the clamp allows
+as `fixed + tests × s₀/s₁`, with `fixed` and `tests` from the probe's times ("A run's
+cap is its selection's"). Try it only where that predicts 1.25 times the runs, and where
+what the mutant runs would save on `fixed` alone exceeds one such suite run. The trial
+is the coverage probe again, with no mutant, under the new trim, capped at the time past
+which the gain is not shown. Green in time: the division is taken, the selection and the
+times are the trial's, and the run's cap is scaled from the slower of trial and baseline.
+Anything else: the default stands, with what the first probe found.
+
+**Why a trial and not the prediction alone.** "Parallel workers" round four has the
+baseline pay the mutants' trim so that a suite which minds it fails there, before any
+verdict, and so that the cap's yardstick is a mutant run's; and the probe pay it so that
+what it records is what a mutant run executes. Changing the trim after them would break
+all three. The trial restores them for the new trim, and it is cheap exactly where it is
+made: the suites that qualify are the ones whose run is short of tests.
+
+**Why the trial is a probe.** It was first a plain run of the suite, which restores the
+first two and leaves the selection made under another scheduler count. A function that
+branches on `System.schedulers_online() == 1` showed what that costs, on four schedulers:
+the arm every mutant run took (`+S 1`) was filed `:no_coverage`, because the probe
+(`+S 2`) never ran it, and the two mutants of the other arm survived runs that never
+reached them. Code whose executed lines follow the scheduler count is rare; the wrong
+answers it gets are silent ones. A probe costs these suites next to nothing over a plain
+run (the capture is paid in the tests, which they are short of), it makes the comparison
+one of probe with probe, and the selection caps (`Caps`) then come from times taken under
+the mutants' trim too.
+
+**What it does not do.** From eight schedulers the default already has the clamp's four
+workers, so nothing changes; a boot-bound suite on sixteen cores still runs 4 × 4 with
+most of the machine idle. Raising the clamp for such a suite is the same argument, but
+its costs (memory per BEAM, the boot stampede) were not measurable on the four-core
+machine this was built on. At six and seven schedulers the offer is one more worker for
+half the schedulers, which the prediction takes only when the tests are under a
+fourteenth of the rest. Under `:partition_env` the databases were made for the workers
+named, and partition 1 alone was checked: no change. A division the user named in any
+part is theirs (`Options`' `:default_parallelism` records that neither was).
+
+Measured, `mix mutare examples/auth` end to end on four cores: 23.6 s at 2 × 2, 17.7 s
+with the trial and 4 × 1, the same 41 killed and 8 survived.
+
+The trial runs alone, so it cannot see what the workers cost one another, and four
+schedulers online may be two cores' hyperthreads, where a worker per thread shares a core
+with another. Checked with `taskset` on an i7-1360P, the per-mutant phase of the same
+project, three pairs of runs each, beside other load: on two P-cores' four threads,
+20–34 s at 4 × 1 against 31–65 s at 2 × 2; on four P-cores, 16–24 s against 21–37 s. The
+wider division was ahead in every pair, by no less on shared cores.

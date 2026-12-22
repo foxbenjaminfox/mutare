@@ -36,6 +36,7 @@ defmodule Mutare.Options do
           test_alias: nil | :keep | [String.t()],
           workers: pos_integer(),
           schedulers: pos_integer() | :all,
+          default_parallelism: boolean(),
           partition_env: String.t() | nil,
           timeout: pos_integer() | nil,
           timeout_multiplier: number(),
@@ -118,7 +119,9 @@ defmodule Mutare.Options do
   never above the default's clamp; with neither, workers are half the schedulers
   capped at 4. `schedulers: :all` leaves
   every run every scheduler. Both are resolved here, so the struct carries
-  concrete values.
+  concrete values. `:default_parallelism` records that neither was given: the
+  runner may then give a suite that is mostly boot more workers of fewer
+  schedulers each (`Mutare.Runner`, "Parallel workers and timeouts").
 
   `:paths` (whole files) and `:lines` (lines and positions) are the two
   selections, and a run tests what either selects. `:paths` defaults to
@@ -192,10 +195,20 @@ defmodule Mutare.Options do
   # `:workers` and `:schedulers` share one budget, so they are defaulted together rather than
   # by their own validators — the one computed default.
   defp resolve_parallelism(%__MODULE__{workers: workers, schedulers: schedulers} = options) do
-    {workers, schedulers} =
-      Parallelism.resolve(workers, schedulers, System.schedulers_online())
+    budget = System.schedulers_online()
+    default = Parallelism.resolve(nil, nil, budget)
+    {workers, schedulers} = resolved = Parallelism.resolve(workers, schedulers, budget)
 
-    %{options | workers: workers, schedulers: schedulers}
+    # Whether the user left the division to Mutare, which may then widen it once the suite
+    # is timed (`Parallelism.wider/5`). A struct built again holds a concrete pair, so the
+    # first build's answer is kept; it stands only beside the default pair.
+    default? =
+      case options.default_parallelism do
+        nil -> is_nil(options.workers) and is_nil(options.schedulers)
+        given -> given and resolved == default
+      end
+
+    %{options | workers: workers, schedulers: schedulers, default_parallelism: default?}
   end
 
   # A cross-field check: a configured `argument_marks:` label must be one some mutator

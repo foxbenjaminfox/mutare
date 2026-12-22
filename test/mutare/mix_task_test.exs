@@ -1426,13 +1426,15 @@ defmodule Mix.Tasks.MutareTest do
 
     # The events tell the same run: every phase, a line per mutant, and a `finish` — written
     # before the gate fired — whose counts are the report's. The green probe stands for the
-    # baseline, so no `baseline` phase runs.
+    # baseline, so no `baseline` phase runs. Whether a `worker_trial` does is the machine's
+    # to say (`Mutare.Options.Parallelism.wider/5`).
     lines = event_lines(events)
     assert [%{"event" => "start"}, %{"event" => "scanned", "mutants" => total} | _] = lines
 
     assert lines
            |> Enum.filter(&(&1["event"] == "phase"))
            |> Enum.map(& &1["phase"])
+           |> Enum.reject(&(&1 == "worker_trial"))
            |> Enum.take(3) ==
              ~w(compiling coverage_probe running)
 

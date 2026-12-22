@@ -15,7 +15,8 @@ defmodule Mutare.Report.Events do
     * `scanned` — the scan is done: `mutants` will be tested, from `files` files.
     * `phase` — the run entered `phase`: `compiling`; `coverage_probe` and `baseline`, in
       either order, the baseline only when the probe could not stand for it (a probe that
-      passes is also the green check); `running` (with `mutants`, the number it will test), `confirming_timeouts` (with `mutants`, the
+      passes is also the green check); `worker_trial`, where the run probes the suite once
+      more to try a wider default division of the machine between its workers; `running` (with `mutants`, the number it will test), `confirming_timeouts` (with `mutants`, the
       number of provisional timeouts to re-run one at a time), and, under `--partition-env`,
       `checking_partitions` (with `partitions`, the number whose environment it re-runs one
       kill's tests in with no mutant active).
@@ -102,7 +103,7 @@ defmodule Mutare.Report.Events do
   # record (the detail events `--verbose` renders).
   @doc false
   @spec phase(term()) :: map() | nil
-  def phase(phase) when phase in [:compiling, :baseline, :coverage_probe],
+  def phase(phase) when phase in [:compiling, :baseline, :coverage_probe, :worker_trial],
     do: %{event: "phase", phase: Atom.to_string(phase)}
 
   def phase({:running, total}), do: %{event: "phase", phase: "running", mutants: total}

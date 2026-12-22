@@ -372,6 +372,17 @@ defmodule Mutare.Options.Registry do
         ":schedulers must be a positive integer or :all"
       )
 
+  # `:default_parallelism` records that neither `:workers` nor `:schedulers` was given, so the
+  # division is Mutare's to choose: `Mutare.Options` sets it when it resolves the pair, and the
+  # runner may widen such a division once the suite is timed. `nil` until then.
+  defp validate_default_parallelism!(value),
+    do:
+      validate_nullable!(
+        value,
+        &is_boolean/1,
+        ":default_parallelism must be a boolean"
+      )
+
   # `:partition_env` (default `nil` = off) names an env var each concurrent worker
   # is given a distinct partition id under (e.g. `MIX_TEST_PARTITION`), so a
   # stateful suite can pick a per-worker database. A non-empty string enables it;
@@ -939,6 +950,12 @@ defmodule Mutare.Options.Registry do
         default: nil,
         show: &show_schedulers/1,
         validate: &validate_schedulers!/1
+      ),
+      spec(
+        key: :default_parallelism,
+        default: nil,
+        visible: false,
+        validate: &validate_default_parallelism!/1
       ),
       spec(
         key: :partition_env,

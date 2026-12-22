@@ -404,6 +404,23 @@ defmodule Mutare.OptionsTest do
       assert default.schedulers == max(1, div(budget, default.workers))
     end
 
+    test "a division left to Mutare is marked, and stays marked when built again" do
+      default = Options.new([])
+      assert default.default_parallelism
+      assert Options.new(default).default_parallelism
+
+      for given <- [[workers: default.workers], [schedulers: default.schedulers]] do
+        named = Options.new(given)
+        assert {named.workers, named.schedulers} == {default.workers, default.schedulers}
+        refute named.default_parallelism
+        refute Options.new(named).default_parallelism
+      end
+
+      # The mark stands only beside the default pair.
+      refute Options.new(default_parallelism: true, workers: 64, schedulers: 1).default_parallelism
+      refute Options.new(%{default | workers: 64, schedulers: 1}).default_parallelism
+    end
+
     test "both given are taken as given; :all is accepted and trims nothing" do
       assert %{workers: 64, schedulers: 64} = Options.new(workers: 64, schedulers: 64)
       assert %{workers: 3, schedulers: :all} = Options.new(workers: 3, schedulers: :all)

@@ -77,6 +77,45 @@ defmodule Mutare.Options.ParallelismTest do
     assert Parallelism.resolve(nil, nil, 32) == {4, 8}
   end
 
+  describe "wider/5" do
+    @boot %{fixed_ms: 500, run_ms: 50}
+
+    test "offers every worker the clamp allows where the run is mostly outside its tests" do
+      assert %{workers: 2, schedulers: 1} = Parallelism.wider(1, 2, 2, @boot, 100)
+      assert %{workers: 3, schedulers: 1} = Parallelism.wider(1, 3, 3, @boot, 100)
+      assert %{workers: 4, schedulers: 1} = Parallelism.wider(2, 2, 5, @boot, 100)
+      # One more worker for half the schedulers: only where the tests are next to nothing.
+      assert Parallelism.wider(3, 2, 6, @boot, 100) == nil
+      assert %{workers: 4, schedulers: 1} = Parallelism.wider(3, 2, 6, %{@boot | run_ms: 20}, 100)
+    end
+
+    test "has nothing to offer where the default already has the clamp's workers" do
+      for budget <- [1, 8, 16, 64] do
+        {workers, schedulers} = Parallelism.resolve(nil, nil, budget)
+        assert Parallelism.wider(workers, schedulers, budget, @boot, 1_000) == nil
+      end
+    end
+
+    test "charges the tests for every scheduler they lose" do
+      # Twice the workers at half the schedulers: tests up to 1.5 times the rest still gain
+      # a quarter.
+      assert Parallelism.wider(2, 2, 4, %{fixed_ms: 1_000, run_ms: 1_500}, 1_000)
+      assert Parallelism.wider(2, 2, 4, %{fixed_ms: 1_000, run_ms: 1_600}, 1_000) == nil
+    end
+
+    test "the trial's cap is the time past which the gain is not shown" do
+      # Twice the workers gain a quarter up to 1.6 times the time.
+      assert %{cap_ms: 880} = Parallelism.wider(2, 2, 4, @boot, 100)
+    end
+
+    test "needs enough runs to pay for the trial" do
+      assert Parallelism.wider(2, 2, 4, @boot, 6)
+      assert Parallelism.wider(2, 2, 4, @boot, 5) == nil
+      assert Parallelism.wider(2, 2, 4, @boot, 0) == nil
+      assert Parallelism.wider(2, 2, 4, %{fixed_ms: 0, run_ms: 0}, 100) == nil
+    end
+  end
+
   test "untrimmed runs oversubscribe by their count; more workers than cores, by the excess" do
     assert Parallelism.oversubscription(8, :all, 16) == 8.0
     assert Parallelism.oversubscription(32, 1, 16) == 2.0
