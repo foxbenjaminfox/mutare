@@ -6,7 +6,7 @@ defmodule Mutare.Mutators.IfCondition do
 
   Literal `true`, `false`, and `nil` conditions are also excluded.
 
-  A binding condition requires special handling because its bindings may be used in the branch body. Bindings in `if` and `unless` conditions are hoisted before the condition is mutated. A binding condition in `cond` is not mutated.
+  A binding condition requires special handling because its bindings may be used in the branch body. Bindings in `if` and `unless` conditions are hoisted before the condition is mutated, and the reported replacement keeps them: `if user = fetch(id)` forced to `true` is reported as `(user = fetch(id); true)`. A binding condition in `cond` is not mutated.
 
   This family is enabled by default and uses the `if_condition` ignore name.
   """

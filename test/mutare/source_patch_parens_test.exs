@@ -355,7 +355,7 @@ defmodule Mutare.SourcePatchParensTest do
       """
 
       sites = assert_patches(source, [:logical], run: [true, false], run: [false, true])
-      assert Enum.any?(sites, &(&1.mutated_code == "(t = b\nb)"))
+      assert Enum.any?(sites, &(&1.mutated_code == "(t = b; b)"))
     end
 
     test "a negative literal under a written minus" do

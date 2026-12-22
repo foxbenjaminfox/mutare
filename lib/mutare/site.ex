@@ -260,11 +260,20 @@ defmodule Mutare.Site do
   # Every renderer spells a call written as a pipe as that pipe again
   # (`Mutare.Transform.WrittenPipe`): a Site shows the user's source, whichever constructor
   # built it and however deep in the node the call sits.
+  #
+  # A statement sequence (`(a; b)`) has no rendering of its own short of one statement a line,
+  # so on a one-line range its statements are joined with `;`, as the line would write them.
   defp code_renderer(range) do
     if range.start[:line] == range.end[:line],
-      do: &(&1 |> WrittenPipe.resugar() |> AST.to_string(line_length: :infinity)),
+      do: &render_line/1,
       else: &(&1 |> WrittenPipe.resugar() |> AST.to_string())
   end
+
+  defp render_line({:__block__, _meta, [_first, _second | _rest] = statements}),
+    do: Enum.map_join(statements, "; ", &render_line/1)
+
+  defp render_line(node),
+    do: node |> WrittenPipe.resugar() |> AST.to_string(line_length: :infinity)
 
   # Render a clause-shaped node to a one-line source fragment with the given `renderer`
   # (`Sourceror.to_string/1` for the report diff, `Macro.to_string/1` for the live summary). A

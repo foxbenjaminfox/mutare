@@ -74,7 +74,8 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :marked_string,
       :repeated_do,
       :anonymous_block,
-      :capture
+      :capture,
+      :hoisted_if
     ]
 
   def spellings, do: [:direct, :piped, :grouped]
@@ -174,6 +175,7 @@ defmodule Mutare.Test.SourcePatchGenerators do
         :hosted -> [HostMutator]
         :block -> [SourcePatchUnwrapMutator]
         :capture -> [:conditional]
+        :hoisted_if -> [:if_condition]
         _other -> []
       end
 
@@ -384,6 +386,11 @@ defmodule Mutare.Test.SourcePatchGenerators do
   # restates the whole capture as a `fn`.
   defp operand(:capture),
     do: {"(&(if &1 > 1 and &3, do: F.tick(&2, :left), else: 0)).(divisor, n, enabled)", [], []}
+
+  # Kernel's `if`, its condition binding a name the branch reads: the binding is lifted
+  # ahead of the `if`, and the patch of each forced decision has to keep it.
+  defp operand(:hoisted_if),
+    do: {"if(left = F.tick(n, :left), do: left, else: 0)", ["left"], []}
 
   defp operand(:lazy_twice),
     do:

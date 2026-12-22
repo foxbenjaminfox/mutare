@@ -18386,16 +18386,60 @@ mode, where no text is rendered.
 It has one now (`:capture`, with `conditional` enabled so placeholders are dropped), crossed
 with every other dimension; `capture_form_test.exs` holds the named shapes.
 
-**Found beside it, and left.** Both are older than this change and neither is about
-placeholders:
+**Found beside it.** Both are older than this change and neither is about placeholders:
 
-- A hoisted `if` condition's decision mutant is reported as the condition replaced by
-  `true` (`if v = f(x), do: v` → `if true, do: v`), which does not compile where the body
-  reads the binding: the metamutant keeps the hoisted `v = f(x)`, the report drops it.
-  `Conditions`' comment calls that diff faithful. Inside a capture the restated `fn`
-  inherits the same body.
-- A guarded `with` clause as the *direct* argument of a capture
+- A hoisted `if` condition's decision mutant was reported as the condition replaced by
+  `true` (`if v = f(x), do: v` → `if true, do: v`), without the binding the metamutant
+  keeps. Fixed after this change: NOTES "A hoisted condition's patch keeps what the hoist
+  lifted".
+- Left: a guarded `with` clause as the *direct* argument of a capture
   (`&with({:ok, v} when v > &2 <- &1, do: v)`) is emitted with its coverage record before
   it, a block under `&`, which the compiler rejects. `Analyze`'s capture clause folds the
   one block analysis manufactures there (the condition hoist); this one is emission's
   (`ClauseGuardEmit`).
+
+### A hoisted condition's patch keeps what the hoist lifted `[fixed]` (2026-12-22)
+
+`if v = f(x), do: v, else: 1` with the condition forced was reported as `v = f(x)` → `true`.
+The metamutant runs `v = f(x)` ahead of the `if` whichever way the decision goes; the patch
+`if true, do: v, else: 1` does not compile (`v` is unbound), and where the body does not
+read the name it compiles into a program that never calls `f(x)`. The hoist's comment said
+the Site "references the original condition, so the report diff stays faithful": it took
+the constant for the whole mutant, when the mutant is the constant *after* the bindings.
+No test had patched one. The hoist tests compared `mutated_code` with `"true"`, and the
+source-patch vocabulary had no binding `if`.
+
+Taken: the candidate's report writes the lifted bindings ahead of the replacement, over
+the same range — `(v = f(x); true)`, `(name = get(o)) != nil` → `(name = get(o); true)` —
+which is the form `fold_hoist_into_condition/1` already delivers under a capture, so the
+equivalence with the statement hoist is one already relied on. The bindings are read off
+the raw condition by `spine_bindings/1`, in the order `spine_rewrite/2` lifts them
+(`Conditions.report_hoists/3`); `Candidate.Report.preceded_by/2` changes the edit and
+leaves the classification, so a family's `variant/2` still sees the constant. A refutable
+match is written bare (`({:ok, v} = f(x); true)`) unless the replacement reads the temp
+its value was captured in, which only a custom condition mutator's can; then the temp is
+written as delivered, salted name and all, because the alternative is substituting the
+match back for each read of it, and a replacement may read it twice or under a branch.
+
+Not taken: widening the range to the whole `if` and writing the statement hoist as the
+metamutant has it. The mutant is of the condition; a range that covers the branches would
+key `# mutare:ignore` and `--line` on text the mutant does not touch, and nest every body
+mutant's range inside it.
+
+Under a capture the bindings carry placeholders, which is why the text matters twice.
+`CaptureForm` decided from the pair an in-place candidate *executes*, here `v = f(&1)` →
+`true`, counted `&1` as dropped, and restated the mutant as `fn _ -> if(true, …) end`, the
+binding lost again. It now reads the report's own replacement wherever the report names
+the offered node, and falls back to the executed pair only where the report names a
+narrower clause. `&if(v = f(&1), …)` keeps its narrow diff; `&if((v = f(&1)) != &2, …)`
+is still restated, with the binding inside the `fn`'s condition.
+
+A statement sequence had no one-line rendering: Sourceror writes one statement a line, so
+the text was `(v = f(x)\ntrue)` spliced into a one-line condition. On a one-line range a
+top-level sequence is now joined with `;` (`Site`'s `code_renderer/1`), which also changes
+the existing unwrapped-block case (`!(t = b; b)` → `(t = b; b)`). A sequence nested in a
+larger node is still Sourceror's.
+
+Tests: `transform_binding_hoist_test.exs`, describe "a hoisted condition's source patch
+keeps what the hoist lifted" (every site patched and run, the binding's call counted), and
+the `:hoisted_if` operand of `SourcePatchGenerators`.

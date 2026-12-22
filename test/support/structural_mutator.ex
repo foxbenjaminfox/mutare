@@ -44,6 +44,26 @@ defmodule Mutare.Test.ConditionMutator do
   def condition_replacements(_condition), do: [AST.literal(true)]
 end
 
+defmodule Mutare.Test.NegatingConditionMutator do
+  @moduledoc """
+  A structural condition mutator whose replacement **keeps** the condition it was offered:
+  `c` → `!c`. Unlike a constant, it reads whatever the transform put in the condition's
+  place — after an `if` hoist, the lifted variable or the temp a refutable match was
+  captured in.
+  """
+  @behaviour Mutare.Mutator
+  @behaviour Mutare.Mutator.Structural
+
+  @impl Mutare.Mutator
+  def name, do: :negated_condition
+
+  @impl Mutare.Mutator
+  def mutate(_node), do: :skip
+
+  @impl Mutare.Mutator.Structural
+  def condition_replacements(condition), do: [{:!, [], [condition]}]
+end
+
 defmodule Mutare.Test.ConfigurableReturnMutator do
   @moduledoc """
   A configurable structural return-position mutator, used to prove that `{module, opts}`

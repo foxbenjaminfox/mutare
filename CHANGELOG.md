@@ -155,6 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A survivor's diff is whole where a parenthesized `not in` begins at a parenthesized
   receiver (`((m || %{})[:k] not in xs) == y`). Elixir's parser records no position for
   the outer parentheses there, so the patch started inside them and did not compile.
+- A forced `if` or `unless` condition that binds a variable is reported with the binding.
+  `if v = f(x), do: v, else: 1` was shown as `v = f(x)` → `true`, a change that does not
+  compile (`v` is unbound) and is not the mutant that ran, which still evaluates
+  `v = f(x)`. The site now reads `v = f(x)` → `(v = f(x); true)`, in the terminal diff and
+  in the JSON, HTML and SARIF reports.
+- A replacement that is a statement sequence on one line is written with `;` between its
+  statements, not one statement a line.
 
 ## [0.6.1] - 2026-12-21
 

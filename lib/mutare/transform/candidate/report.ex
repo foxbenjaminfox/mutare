@@ -114,6 +114,19 @@ defmodule Mutare.Transform.Candidate.Report do
   def noted(%__MODULE__{note: existing} = report, note),
     do: %{report | note: "#{existing}; #{note}"}
 
+  @doc """
+  `report`, its replacement written after `statements`, as one sequence over the same range.
+
+  For a delivery that runs part of the replaced node ahead of the mutated one — the bindings
+  an `if` condition's hoist lifts out — so the source edit keeps them where the replacement
+  alone would drop them. The mutant is still classified by the replacement itself.
+  """
+  @spec preceded_by(t(), [Macro.t()]) :: t()
+  def preceded_by(%__MODULE__{} = report, []), do: report
+
+  def preceded_by(%__MODULE__{edit: {:replace, original, mutated}} = report, statements),
+    do: %{report | edit: {:replace, original, {:__block__, [], statements ++ [mutated]}}}
+
   # Core derives a written stage's attribution from the node itself, so that edit is the
   # delivery too.
   defp standing_for(report, _mutated, true), do: report

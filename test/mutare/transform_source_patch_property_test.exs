@@ -33,7 +33,9 @@ defmodule Mutare.TransformSourcePatchProperty do
       # A silent loss of the targeted delivery must not make this property vacuous.
       delivered =
         sites
-        |> Enum.reject(&(&1.mutator in [:relational, :conditional, :host_filter, :unwrap]))
+        |> Enum.reject(
+          &(&1.mutator in [:relational, :conditional, :host_filter, :unwrap, :if_condition])
+        )
         |> Enum.map(& &1.mutator)
 
       # `:declaration_skipped` and `:declarations_skipped` skip `destructure/2` itself, the
@@ -88,6 +90,9 @@ defmodule Mutare.TransformSourcePatchProperty do
       # The capture's placeholder-dropping mutants are reported as the `fn` it stands for.
       assert Enum.count(sites, &String.starts_with?(&1.mutated_code, "fn ")) ==
                if(recipe.operand == :capture, do: 3, else: 0)
+
+      # The hoisted condition's decision pair.
+      assert Enum.any?(sites, &(&1.mutator == :if_condition)) == (recipe.operand == :hoisted_if)
 
       assert Enum.any?(sites, &(&1.mutator == :relational and &1.original_code == "n < 1"))
       true

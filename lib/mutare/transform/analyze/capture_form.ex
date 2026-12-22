@@ -139,6 +139,17 @@ defmodule Mutare.Transform.Analyze.CaptureForm do
       "the mutant ran as a function of #{arity} argument#{if arity == 1, do: "", else: "s"}"
   end
 
+  # What the report writes over the offered node is not always what executes there: a
+  # hoisted `if` condition's keeps the bindings the delivery lifted out
+  # (`Report.preceded_by/2`), `(v = f(&1); true)` where `true` runs, and with them their
+  # placeholders. Where the report names the offered node itself, its replacement is the
+  # source.
+  defp change(%Candidate.InPlace{
+         original: original,
+         report: %Report{delivered: nil, edit: {:replace, original, written}}
+       }),
+       do: {original, {:replace, written}}
+
   # An adapter's checked attribution supplies the source syntax (e.g. ^true
   # where the selected branch returns true). A relayed stage edit names
   # the stage in the host's written pipe. In a resolved capture the whole

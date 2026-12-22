@@ -397,7 +397,10 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   which placeholders the capture mentions has no such text in capture syntax, and is reported
   over the whole capture as a `fn` (`Mutare.Transform.Analyze.CaptureForm`, which drops no
   mutant — NOTES "A capture that loses a placeholder is reported as the `fn` it stands
-  for"). Patch through `Report.patch_range/3`, never
+  for"). A delivery that runs part of the replaced node outside the selector — the bindings an
+  `if` condition's hoist lifts — writes it into the text too (`Candidate.Report.preceded_by/2`,
+  NOTES "A hoisted condition's patch keeps what the hoist lifted"). Patch through
+  `Report.patch_range/3`, never
   `Sourceror.patch_string/2` itself, which misplaces a range in a CRLF source, indents the
   lines of a string inside a multi-line replacement, and slices a line by graphemes. A
   range's columns are not graphemes, nor one count: anything that reads source at a range

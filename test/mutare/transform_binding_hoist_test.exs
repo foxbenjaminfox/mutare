@@ -59,7 +59,7 @@ defmodule Mutare.TransformBindingHoistTest do
       # Unlike `cond` (above), an `if`/`unless` condition is evaluated once and
       # unconditionally, so the binding is *hoisted* out and the now-binding-free
       # condition carries the decision (see the dedicated hoist describe below). The
-      # decision diff still names the original condition.
+      # decision diff is ranged on the original condition and keeps its binding.
       source = """
       defmodule BindIf do
         def f(opts, env) do
@@ -78,8 +78,10 @@ defmodule Mutare.TransformBindingHoistTest do
       assert Enum.filter(sites, &(&1.mutator == :if_condition))
              |> Enum.map(&{&1.original_code, &1.mutated_code}) ==
                [
-                 {"(name = Keyword.get(opts, :n)) != nil", "true"},
-                 {"(name = Keyword.get(opts, :n)) != nil", "false"}
+                 {"(name = Keyword.get(opts, :n)) != nil",
+                  "(name = Keyword.get(opts, :n); true)"},
+                 {"(name = Keyword.get(opts, :n)) != nil",
+                  "(name = Keyword.get(opts, :n); false)"}
                ]
 
       assert Enum.any?(sites, &(&1.mutator == :map_keyword))
@@ -167,7 +169,10 @@ defmodule Mutare.TransformBindingHoistTest do
       assert meta =~ "x = Keyword.get(opts, :n)\n"
 
       assert Enum.map(sites, &{&1.original_code, &1.mutated_code}) ==
-               [{"x = Keyword.get(opts, :n)", "true"}, {"x = Keyword.get(opts, :n)", "false"}]
+               [
+                 {"x = Keyword.get(opts, :n)", "(x = Keyword.get(opts, :n); true)"},
+                 {"x = Keyword.get(opts, :n)", "(x = Keyword.get(opts, :n); false)"}
+               ]
 
       assert_compiles(meta)
     end
@@ -192,11 +197,17 @@ defmodule Mutare.TransformBindingHoistTest do
         )
 
       # The match lifts whole (so a non-match still raises MatchError exactly as the
-      # original `=` did) and its value is bound to a temp, which the condition reads. The decision diff still names the original condition.
+      # original `=` did) and its value is bound to a temp, which the condition reads. The
+      # decision diff keeps the match, and names no temp: a forced condition reads none.
       assert meta =~ "= fetch(opts)"
       assert meta =~ "{:ok, v} ="
 
-      assert sites |> Enum.map(& &1.original_code) |> Enum.uniq() == ["{:ok, v} = fetch(opts)"]
+      assert Enum.map(sites, &{&1.original_code, &1.mutated_code}) ==
+               [
+                 {"{:ok, v} = fetch(opts)", "({:ok, v} = fetch(opts); true)"},
+                 {"{:ok, v} = fetch(opts)", "({:ok, v} = fetch(opts); false)"}
+               ]
+
       assert_compiles(meta)
     end
 
@@ -225,8 +236,8 @@ defmodule Mutare.TransformBindingHoistTest do
 
       assert Enum.map(sites, &{&1.original_code, &1.mutated_code}) ==
                [
-                 {"(x = first(a)) != (y = first(b))", "true"},
-                 {"(x = first(a)) != (y = first(b))", "false"}
+                 {"(x = first(a)) != (y = first(b))", "(x = first(a); y = first(b); true)"},
+                 {"(x = first(a)) != (y = first(b))", "(x = first(a); y = first(b); false)"}
                ]
 
       assert_compiles(meta)
@@ -377,8 +388,8 @@ defmodule Mutare.TransformBindingHoistTest do
 
       [{mod, _}] = assert_compiles(meta)
 
-      true_id = Enum.find(sites, &(&1.mutated_code == "true")).id
-      false_id = Enum.find(sites, &(&1.mutated_code == "false")).id
+      true_id = Enum.find(sites, &(&1.mutated_code =~ "; true)")).id
+      false_id = Enum.find(sites, &(&1.mutated_code =~ "; false)")).id
 
       Selector.put(Selector.baseline())
       assert mod.classify(v: 7) == {:has, 7}
@@ -487,7 +498,8 @@ defmodule Mutare.TransformBindingHoistTest do
       # The gate is the hook, not `IfCondition`'s identity: a custom `condition_replacements/1`
       # mutator with IfCondition off still hoists, and is asked with the *rewritten*
       # (binding-free) condition — its replacement stands in for `x`, not for `x = get(o)` —
-      # while its Site diffs against the original condition like IfCondition's would.
+      # while its Site, like IfCondition's, is ranged on the original condition and writes
+      # the lifted binding ahead of the replacement.
       source = """
       defmodule HoistCustomGate do
         def f(o) do
@@ -509,7 +521,7 @@ defmodule Mutare.TransformBindingHoistTest do
       assert meta =~ "x = get(o)\n"
 
       assert Enum.map(sites, &{&1.mutator, &1.original_code, &1.mutated_code}) ==
-               [{:custom_condition, "x = get(o)", "true"}]
+               [{:custom_condition, "x = get(o)", "(x = get(o); true)"}]
 
       assert_compiles(meta)
     end
@@ -542,9 +554,9 @@ defmodule Mutare.TransformBindingHoistTest do
              |> Enum.map(&{&1.mutator, &1.original_code, &1.mutated_code})
              |> Enum.sort() ==
                [
-                 {:custom_condition, "(name = get(o)) != nil", "true"},
-                 {:if_condition, "(name = get(o)) != nil", "false"},
-                 {:if_condition, "(name = get(o)) != nil", "true"}
+                 {:custom_condition, "(name = get(o)) != nil", "(name = get(o); true)"},
+                 {:if_condition, "(name = get(o)) != nil", "(name = get(o); false)"},
+                 {:if_condition, "(name = get(o)) != nil", "(name = get(o); true)"}
                ]
 
       assert_compiles(meta)
@@ -653,8 +665,8 @@ defmodule Mutare.TransformBindingHoistTest do
 
       [{mod, _}] = assert_compiles(meta)
 
-      true_id = Enum.find(sites, &(&1.mutated_code == "true")).id
-      false_id = Enum.find(sites, &(&1.mutated_code == "false")).id
+      true_id = Enum.find(sites, &(&1.mutated_code =~ "; true)")).id
+      false_id = Enum.find(sites, &(&1.mutated_code =~ "; false)")).id
 
       Selector.put(Selector.baseline())
       assert mod.classify(7) == {:has, 7}
@@ -1127,5 +1139,123 @@ defmodule Mutare.TransformBindingHoistTest do
 
     assert [%Site{mutator: :arithmetic, original_form: :+}] = sites
     assert {:ok, _} = Code.string_to_quoted(meta)
+  end
+
+  describe "a hoisted condition's source patch keeps what the hoist lifted" do
+    # The metamutant runs the lifted binding whichever way the decision is forced, so the
+    # Site's text has to as well: `if v = g(x)` → `if true` leaves `v` unbound in the body
+    # (a patch that does not compile) and never calls `g(x)`. Each site's patch is compiled
+    # and compared with the metamutant under that mutant (`SourcePatch.assert_patches/4`).
+    import Mutare.Test.SourcePatch, only: [assert_patches: 3, patch: 2]
+
+    @values [run: [nil], run: [false], run: [3], run: [{:ok, 4}], run: [:error]]
+
+    defp hoisted_patches(body, mutators \\ [:if_condition]) do
+      source = """
+      defmodule Fixture do
+        def run(x) do
+          Process.put(:calls, 0)
+          result = (
+            #{body}
+          )
+          {result, Process.get(:calls)}
+        end
+
+        def g(x) do
+          Process.put(:calls, Process.get(:calls) + 1)
+          x
+        end
+      end
+      """
+
+      {source, assert_patches(source, mutators, @values)}
+    end
+
+    test "a bare binding, written with keyword branches" do
+      {source, [forced_true, forced_false]} = hoisted_patches("if v = g(x), do: v, else: 1")
+
+      assert {forced_true.original_code, forced_true.mutated_code} ==
+               {"v = g(x)", "(v = g(x); true)"}
+
+      assert patch(source, forced_true) =~ "if (v = g(x); true), do: v, else: 1"
+      assert patch(source, forced_false) =~ "if (v = g(x); false), do: v, else: 1"
+    end
+
+    test "a binding under an operator" do
+      {source, [forced_true, _false]} =
+        hoisted_patches(
+          "if (v = g(x)) != nil do\n        v\n      else\n        :none\n      end"
+        )
+
+      assert patch(source, forced_true) =~ "if (v = g(x); true) do"
+    end
+
+    test "a condition the user parenthesized keeps those parentheses, and gains none" do
+      {source, [forced_true, _false]} = hoisted_patches("if (v = g(x)), do: v, else: 1")
+      assert patch(source, forced_true) =~ "if (v = g(x); true), do: v, else: 1"
+    end
+
+    test "unless" do
+      assert {_source, [_true, _false]} = hoisted_patches("unless v = g(x), do: :none, else: v")
+    end
+
+    test "a refutable match raises as it did, and its patch names no temp" do
+      {_source, sites} = hoisted_patches("if {:ok, v} = g(x), do: v, else: :none")
+
+      assert Enum.map(sites, & &1.mutated_code) ==
+               ["({:ok, v} = g(x); true)", "({:ok, v} = g(x); false)"]
+    end
+
+    test "two bindings, in the order they run" do
+      {_source, [forced_true, _false]} =
+        hoisted_patches("if (v = g(x)) != (w = g(1)), do: {v, w}, else: {w, v}")
+
+      assert forced_true.mutated_code == "(v = g(x); w = g(1); true)"
+    end
+
+    test "a binding in a call argument, and one a pipe carries" do
+      assert {_source, [_true, _false]} = hoisted_patches("if is_nil(v = g(x)), do: v, else: 1")
+
+      assert {_source, [_true, _false]} =
+               hoisted_patches("if (v = g(x)) |> is_nil(), do: v, else: 1")
+    end
+
+    test "a condition written over several lines" do
+      body =
+        "if is_nil(\n        v = g(x)\n      ) do\n        v\n      else\n        1\n      end"
+
+      assert {_source, [_true, _false]} = hoisted_patches(body)
+    end
+
+    test "directly under a capture, where the hoist folds into the condition" do
+      body = "Enum.map([x, 1], &if(v = g(&1), do: v, else: 0))"
+      {source, [forced_true, _false]} = hoisted_patches(body)
+      assert patch(source, forced_true) =~ "&if((v = g(&1); true), do: v, else: 0)"
+    end
+
+    test "under a capture, a placeholder the forced condition drops is still restated" do
+      # The binding keeps `&1`; `&2` goes with the comparison, so the patch is the `fn` the
+      # capture stands for, the lifted binding inside its condition.
+      body = "(&if((v = g(&1)) != &2, do: v, else: 0)).(x, nil)"
+      {_source, [forced_true, _false]} = hoisted_patches(body)
+      assert forced_true.mutated_code =~ ~r/^fn arg1, _ ->/
+      assert forced_true.mutated_code =~ "v = g(arg1)"
+    end
+
+    test "a replacement that keeps the condition reads the lifted variable" do
+      {_source, [negated]} =
+        hoisted_patches("if v = g(x), do: v, else: 1", [Mutare.Test.NegatingConditionMutator])
+
+      assert negated.mutated_code == "(v = g(x); !v)"
+    end
+
+    test "a replacement that reads a refutable match's value is written with its temp" do
+      {_source, [negated]} =
+        hoisted_patches("if {:ok, v} = g(x), do: v, else: :none", [
+          Mutare.Test.NegatingConditionMutator
+        ])
+
+      assert negated.mutated_code =~ ~r/^\((mutare_cond\w*) = \{:ok, v\} = g\(x\); !\1\)$/
+    end
   end
 end

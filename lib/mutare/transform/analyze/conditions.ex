@@ -184,9 +184,11 @@ defmodule Mutare.Transform.Analyze.Conditions do
   #   * Gated on some `condition_replacements` implementer being enabled — `IfCondition` or a
   #     custom condition mutator — since the hoist exists only to deliver a condition offer;
   #     with none, the plain prune path is the same program with less rewriting.
-  # The decision `Site` references the **original** condition (range and code), so the
-  # report diff stays faithful (`(name = f()) != nil` → `true`), independent of the
-  # rewrite emit actually delivers.
+  # The decision `Site` is ranged on the **original** condition, and its replacement text
+  # holds what the delivery runs under that mutant: the lifted bindings, then the mutated
+  # condition — `(name = f()) != nil` → `(name = f(); true)`. A bare `true` there would be a
+  # different program from the one compiled: `name` unbound in the body, `f()` never called
+  # (`report_hoists/3`).
   def hoist_if?(analyzed_condition, env) do
     # A skipped condition is never hoisted: the rewrite would lift bindings out of an inert leaf.
     not Meta.skipped?(analyzed_condition) and
@@ -266,9 +268,41 @@ defmodule Mutare.Transform.Analyze.Conditions do
       end)
 
     case candidates do
-      [] -> rewritten_root
-      _ -> append_condition_candidates(rewritten_root, raw_condition, candidates)
+      [] ->
+        rewritten_root
+
+      _ ->
+        append_condition_candidates(rewritten_root, raw_condition, candidates, fn mutated ->
+          report_hoists(raw_condition, mutated, env.cond_var)
+        end)
     end
+  end
+
+  # The lifted bindings as a hoisted mutant's source edit writes them, ahead of `mutated`
+  # inside the condition's own range: the spine bindings as the user wrote them, in the order
+  # `spine_rewrite/2` lifts them. A refutable one is written as the bare match unless
+  # `mutated` reads the temp its value was captured in (a custom condition mutator's
+  # replacement may; `IfCondition`'s constants do not), and then with the temp, as delivered.
+  defp report_hoists(raw_condition, mutated, cond_var) do
+    reads_temp? = reads?(mutated, cond_var)
+
+    raw_condition
+    |> spine_bindings()
+    |> Enum.map(fn {:=, _meta, [lhs, _rhs] = match} ->
+      if bare_var?(lhs) or not reads_temp?,
+        do: {:=, [], match},
+        else: {:=, [], [{cond_var, [], nil}, {:=, [], match}]}
+    end)
+  end
+
+  defp reads?(node, name) do
+    {_node, found?} =
+      Macro.prewalk(node, false, fn
+        {^name, _meta, context} = var, _found? when is_atom(context) -> {var, true}
+        other, found? -> {other, found?}
+      end)
+
+    found?
   end
 
   # The enabled specs implementing the condition hook at either arity — the one discovery
@@ -834,8 +868,11 @@ defmodule Mutare.Transform.Analyze.Conditions do
       end)
 
     case candidates do
-      [] -> analyzed_condition
-      _ -> append_condition_candidates(analyzed_condition, raw_condition, candidates)
+      [] ->
+        analyzed_condition
+
+      _ ->
+        append_condition_candidates(analyzed_condition, raw_condition, candidates, fn _ -> [] end)
     end
   end
 
@@ -843,15 +880,20 @@ defmodule Mutare.Transform.Analyze.Conditions do
   # *spec* — `IfCondition` or a custom condition mutator — since `Site.in_place/6` reads
   # its `name`) to the condition node's metadata, preserving any candidates already there.
   # A condition we can't range or that is not a `{f, m, a}` node gets no mutant (handled by
-  # the shared `Attach.append_candidates/3`).
-  defp append_condition_candidates(node, raw_condition, candidates) do
+  # the shared `Attach.append_candidates/3`). `hoists.(mutated)` is what the delivery runs
+  # ahead of the condition under that mutant — the hoist path's lifted bindings, nothing on
+  # the plain path — which the source edit has to write for itself.
+  defp append_condition_candidates(node, raw_condition, candidates, hoists) do
     Attach.append_candidates(node, raw_condition, fn range ->
       Enum.map(candidates, fn {spec, mutated} ->
         %Candidate.InPlace{
           mutator: spec,
           original: raw_condition,
           mutated: mutated,
-          report: Candidate.Report.new(raw_condition, mutated, range)
+          report:
+            raw_condition
+            |> Candidate.Report.new(mutated, range)
+            |> Candidate.Report.preceded_by(hoists.(mutated))
         }
       end)
     end)

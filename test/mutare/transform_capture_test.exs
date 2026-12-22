@@ -386,9 +386,9 @@ defmodule Mutare.TransformCaptureTest do
           mutators: [Mutare.Mutators.IfCondition]
         )
 
-      # The decision pair is delivered, diffed against the original condition.
+      # The decision pair is delivered, ranged on the original condition, binding kept.
       assert Enum.map(sites, &{&1.original_code, &1.mutated_code}) ==
-               [{"v = pos(&1)", "true"}, {"v = pos(&1)", "false"}]
+               [{"v = pos(&1)", "(v = pos(&1); true)"}, {"v = pos(&1)", "(v = pos(&1); false)"}]
 
       # It compiles (the whole point), and the capture still works: the baseline keeps
       # the original semantics and flipping the forced-`false` mutant takes the else branch.
@@ -397,7 +397,7 @@ defmodule Mutare.TransformCaptureTest do
       Selector.put(Selector.baseline())
       assert mod.go([1, -5]) == [2, -4]
 
-      false_site = Enum.find(sites, &(&1.mutated_code == "false"))
+      false_site = Enum.find(sites, &(&1.mutated_code =~ "; false)"))
       Selector.put(false_site.id)
       assert mod.go([1, -5]) == [0, -6]
     after
@@ -419,10 +419,14 @@ defmodule Mutare.TransformCaptureTest do
           mutators: [Mutare.Mutators.IfCondition]
         )
 
-      # The condition holds the capture's only placeholder, so forcing it is reported over
-      # the capture, as a `fn` (`Mutare.Transform.Analyze.CaptureForm`).
-      assert sites |> Enum.map(& &1.original_code) |> Enum.uniq() ==
-               ["&if({:ok, v} = fetch(&1), do: v, else: :none)"]
+      # The condition holds the capture's only placeholder, and the reported replacement
+      # keeps it with the match, so the patch is still a capture: nothing is restated as a
+      # `fn` (`Mutare.Transform.Analyze.CaptureForm`).
+      assert Enum.map(sites, &{&1.original_code, &1.mutated_code}) ==
+               [
+                 {"{:ok, v} = fetch(&1)", "({:ok, v} = fetch(&1); true)"},
+                 {"{:ok, v} = fetch(&1)", "({:ok, v} = fetch(&1); false)"}
+               ]
 
       [{mod, _}] = assert_compiles(meta)
       Selector.put(Selector.baseline())
