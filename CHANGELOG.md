@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `pattern_swap` exchanges two variables only when they sit at most ten places apart among
+  the swappable variables of their tuple, list, map, keyword list or binary. Every pair
+  used to be swapped, so the mutants of one pattern grew with the square of its width: 496
+  for the 32 bytes of a UUID head, 35,245 for a 266-variable one, each a test run and a
+  copy of the clause. A pattern of up to eleven variables keeps every pair; a wider one
+  gets ten swaps per added variable (265 for the UUID head). The pairs left out are not
+  tested, and the scan names each pattern that has any. `{:pattern_swap, max_distance: n}`
+  sets another distance and `max_distance: :infinity` brings every pair back.
 - On a machine of two to seven schedulers, a suite that spends most of its time outside
   its tests gets more workers. The default division is half the schedulers as workers,
   each with the other half's worth of scheduler threads, which a run that is mostly boot

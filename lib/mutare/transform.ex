@@ -497,11 +497,15 @@ defmodule Mutare.Transform do
     # Validate in both sinks, even for zero-site files (which Schema counts but never renders).
     validate_ignore_qualifiers!(directives, ctx)
 
+    # A mutator's located warning (`Diagnostics.warn_at/3`) names this file and yields to its
+    # directives.
     {transformed, ctx} =
-      ConfigMatches.with_islands(ctx.claim.sink, inputs.call_routes, fn record ->
-        annotated = annotate_tree(parsed, inputs, record)
-        ctx = record_count_facts(ctx, annotated, inputs.call_routes)
-        transform_node(annotated, ctx)
+      Mutare.Transform.Diagnostics.in_source(config.file, directives, fn ->
+        ConfigMatches.with_islands(ctx.claim.sink, inputs.call_routes, fn record ->
+          annotated = annotate_tree(parsed, inputs, record)
+          ctx = record_count_facts(ctx, annotated, inputs.call_routes)
+          transform_node(annotated, ctx)
+        end)
       end)
 
     # Resolution environments are capabilities for analysis, not part of the emitted program.

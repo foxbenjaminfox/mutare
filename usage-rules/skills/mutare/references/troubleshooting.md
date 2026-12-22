@@ -227,6 +227,15 @@ suppressing the mutant.
 - **More mutants than the job needs.** Scope first (`--only`, `--since`,
   `--mutators`), and bound the per-mutant phase with `--time-budget`. `--verbose`
   prints per-phase timing and a line per mutant with its duration.
+- **A scan warning says `pattern_swap` exchanged only variables at most 10 places apart.**
+  A pattern binds twelve or more variables in one tuple, list, map or binary, and
+  swapping every pair of them would cost a run per pair. The pairs further apart were not
+  generated, so they are untested: kills among the near pairs say nothing about them.
+  Usually leave it. In a binary head of interchangeable bytes the distant pairs would
+  repeat what the near ones show. Where each field has its own role and the pattern
+  matters, `{:pattern_swap, max_distance: :infinity}` in `mutators:` (with
+  `{:builtins, except: [:pattern_swap]}`) generates every pair; any `max_distance:`
+  silences the warning.
 
 ## Umbrella projects
 

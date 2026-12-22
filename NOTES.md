@@ -17802,3 +17802,68 @@ recogniser reads a quoted literal's value, so the manifest's tree may hold the s
 
 `Mutare.Ignore` ranges with Sourceror directly and already treats a missing range as no
 hint, so it is left as it was.
+
+### Pattern swaps reach a bounded distance (2026-12-22)
+
+`PatternSwap` exchanged every pair of a container's variables: n(n−1)/2 mutants for n of
+them, each a test run and, in a `def` head, a lifted copy of a clause n variables wide.
+Testing 681b27c59 with a 266-variable pattern meant 35,245 of them. The transform alone,
+on a tuple head with every pair:
+
+| Variables | Mutants | Transform | Metamutant |
+| --- | --- | --- | --- |
+| 20 | 190 | 0.5 s | 64 KiB |
+| 36 | 630 | 1.0 s | 445 KiB |
+| 52 | 1,326 | 4.4 s | 1.3 MiB |
+
+Nobody writes 266 by hand, but the growth bites at widths people do write. In this repo's
+`lib/` (2,241 swaps) the widest tuples bind five variables and the tail is keyed, an 11-key
+map (55 swaps) and a 7-field struct (21). Binary heads go wider: `Ecto.UUID.cast/1` binds
+32 bytes, 496 swaps.
+
+**The rule.** Two siblings are exchanged when they sit at most `max_distance` places
+apart (default 10), counted among the container's swappable siblings in written order.
+A container of up to eleven gets every pair; beyond that the count is 10n − 55, so 265 for
+the UUID head and 2,605 for 266 variables (30 s of transform, 12 MiB).
+
+**What is lost.** Survival is not transitive: a `{a, b, c}` tested only with `{1, 2, 1}`
+kills (a b) and (b c) while (a c) survives. No result among the near pairs stands in for a
+distant one, so the withheld pairs are untested, and the moduledoc says so. Choosing by
+written distance is a proxy: related, same-typed fields tend to be written together
+(`width:, height:`), and those are the pairs likeliest to share a fixture value. In a
+keyed container the order means nothing else, which is one reason the default is wide
+enough to leave hand-written keyed matches whole.
+
+**Why ten.** A struct match of seven to eleven fields, where each field has its own role
+and a distant pair can show what a near one cannot, keeps every pair; nothing in this
+repo changes. The UUID head is the opposite case: `cast/1` treats every position alike,
+so a swap of positions i and j dies exactly when some asserted fixture differs at i and
+j, whatever their distance, and more pairs return more of the same coincidence. One
+random fixture leaves each pair alive with probability 1/16, about 17 of the 265. The
+pathological width only has to stop exploding, so the constant was set by the keyed case.
+
+**Shapes not taken.**
+- *All pairs up to a width, neighbours beyond.* The count drops when a variable is added.
+  With a distance, appending a sibling adds swaps and removes none (a property test).
+- *Wrapping the distance around the end.* It adds the pairs furthest apart, which the
+  proxy ranks last, and appending a variable would then remove swaps at the other end.
+  Its one gain, every pair up to 2d + 1 siblings, is bought more plainly with a larger d.
+- *Exempting structs*, whose width the definition bounds. Bounded is not small (an Ecto
+  schema over a wide table), the transform sees the pattern and not the definition, and
+  `%User{name: n}` and `%{name: n}` over one value would get different mutants. At ten the
+  exemption would add ten mutants to a 15-field match and 190 to a 30-field one.
+- *Sampling pairs by seed or hash*, an arbitrary set no report can explain; *choosing by
+  guessed type or name*, a heuristic in a walk; *one rotation or reversal for the pairs*,
+  killed if any one position matters, so its survival says far less.
+
+**The notice.** Where the default withholds pairs the scan pass logs one warning per
+container, with the counts and the setting, and a configured `max_distance` (the default's
+value included) is silent: the user decided. The callback is handed syntax, so
+`Diagnostics.in_source/3` puts the file and its directives in the pass's dynamic scope and
+`warn_at/3` names the one and yields to the other, since a pattern the family is told to
+ignore is the natural answer to a generated table. The directive is asked about the first
+sibling's line while the sites sit at the head's, so a line directive on a head whose
+container starts a line later still gets the notice; `ignore-file` and regions are exact.
+
+Not done: folding one container's survivors into one finding in the report. An untested
+11-key match still prints up to 55 diffs that say one thing.
