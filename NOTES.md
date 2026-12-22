@@ -4738,7 +4738,7 @@ confirmation pass at all: the derived cap scaled by half the concurrent lanes
 (`min(workers, sites)`; since narrowed to real oversubscription — "Parallel
 workers", round four), and the default `:workers` dropped to half the
 schedulers, later clamped at 4 (see "Parallel workers"). Per-covering-file caps
-would be tighter and more precise — still a refinement.
+are tighter and more precise: "A run's cap is its selection's".
 
 With multiple `:kill_runs`, an earlier timeout can make a later crash or startup
 failure provisional too. The worker returns a `MutantRun` with the deciding
@@ -17596,3 +17596,70 @@ out (2026-10-22) such a project could not resolve Mutare at all: `mix igniter.in
 failed in `deps.get`. The requirement is now `~> 1.12 and >= 1.12.3`, the floor alone within
 1.x. The full suite passed against 1.13.0 when the ceiling went; a later 1.x that moves a range
 or a rendering shows up in the range-fidelity and source-patch properties, as 1.12.3 did.
+
+### A run's cap is its selection's (2026-12-22)
+
+Every mutant run had one cap, three times the whole suite's time (floored at
+`:min_timeout`), whatever it ran. A hang pays the cap twice, once in the stream and once in
+the sequential confirmation, so the cost of a hang grew with the suite and not with the
+tests that cover the mutant. Measured on a fixture of two small recursive functions beside
+an unrelated test that sleeps seven seconds (baseline 7.8 s, cap 23.4 s, 44 mutants, 7 of
+them hangs, 4 workers): 232 s, nearly all of it waiting on the seven. The tests that cover
+those mutants take 32 ms.
+
+`Mutare.Runner.Caps` gives a run that names test files (`{:files, _}`, `{:tests, _, _}`, a
+staged selection's first stage) a cap scaled from an estimate of that run: what the probe
+spent outside its tests, plus the time of the selected files' test modules. Same
+multiplier, same contention factor, same floor, and never above the run's cap. The fixture
+above takes 113 s with the same verdicts, its hangs called at the 10 s floor.
+
+**Where the times come from.** The coverage helper joins the probe's formatters
+(`Recorder.after_suite_ast/0`) and times each test module from `:module_started` to
+`:module_finished`, and the suite's `run` time from `:suite_finished`; the dump carries the
+module times summed by the file that defines each (`Coverage`'s `times`). The helper has
+avoided being a formatter, because `mix test --formatter` displaces one, and what it
+needed (the excluded tests) could not be lost. Times can: a suite that displaced the helper
+is not timed, its files have no cap of their own, and the run's cap stands. Module
+granularity, since no event times a `setup_all` and a module's wall time includes it. A
+`:tests` selection is estimated as its files run whole. Per-test times would tighten a
+module of long tests one of which is selected; they would need the `setup_all` time from
+the difference, and nothing has shown the need.
+
+**Why the estimate errs long.** The fixed term keeps the loading of every test file, where
+a selection loads a few. A module is timed beside whatever the suite ran at once with it,
+under the probe's capture. The modules are summed as if run one after another.
+
+**Why it is not trusted anyway.** It can be short. A file's first test may pay alone for
+what another file's test paid for in the suite (a lazily started service, a cache), and a
+case module defined by a script its test file loads is timed under that script. A cap that
+is short calls a slow honest run a hang, and the confirmation, under the same cap, agrees:
+a false kill. So an overrun of a selection's own cap stands only where the selection fits
+that cap with no mutant active (`Caps.fits?/3`). `MutantRun.run_capped/4` makes that one
+run per invocation, when the first overrun asks, on the asking run's partition slot. To
+fit, the control has to reach a verdict under the cap: one the harness broke shows nothing
+of what the selection takes, and its answer would be kept for every later mutant. A
+selection that does not fit is loose for the rest of the run: it runs under the run's cap,
+and the mutant that asked is run again under it. This is `StageCheck`'s shape, for the
+same reason: a part of a green suite was never run alone. An estimate that is short
+therefore costs one control and the old cap, and no verdict. A run with no mutant that
+overruns (a stage check, a partition check) is its own control.
+
+For a stage check that is more than a saved run. A kill stops at its first failure and the
+run with no mutant goes on, so a short estimate usually shows first as a mutant that fails
+fast and a stage check that overruns. Read as the stage failing alone, that overrun sent
+the mutant, and every later mutant of the stage on that partition, to the broad stage:
+the cost staging exists to avoid, and no overrun of a mutant's own to loosen the
+selection. So the check's control is capped as any run is (`MutantRun.passes_alone?/2`):
+past the stage's own cap it is made again under the run's, and that answer is kept for
+both caps, since a kill that did not need the cap stands under either. A result does not
+record which cap decided it, so `contradicted_kills/2` holds a kill against a stage that
+failed alone under either (`Caps.possible/2`).
+
+The control runs in the stream, contended. That errs toward loose. What a recorded
+`:timeout` now says: the selection finished under the cap with no mutant, beside other
+runs, and the mutant overran it twice, the second time alone.
+
+**Left as they were.** `:min_timeout` still floors every cap, so a suite whose run cap is
+already the floor gains nothing; lowering the default is a separate decision (the floor
+was set for contention the scheduler trim has since reduced, "Timeouts"). An explicit
+`:timeout` is one cap for every run. The live `cap` figure is the run's.

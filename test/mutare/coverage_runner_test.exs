@@ -1354,6 +1354,67 @@ defmodule Mutare.CoverageRunnerTest do
       assert File.read!(Path.join(sandbox, "alone")) == "xx"
     end
 
+    test "a first stage that is only slow alone keeps its kills" do
+      # The covering test fails at once under a mutant, and with none goes on to pay alone
+      # for what another file's test paid for in the suite. The stage's own cap is scaled
+      # from the probe, which never saw that, so the stage with no mutant overruns it. That
+      # is a short estimate, not a stage that fails alone: the control is made again under
+      # the run's cap, passes, and the kills stand where they were made.
+      %{project: project, sandbox: sandbox} =
+        Project.build(:staged_slow_alone, %{
+          "lib/calc.ex" => """
+          defmodule Calc do
+            def add(a, b), do: a + b
+            def sub(a, b), do: a - b
+          end
+          """,
+          "test/calc_test.exs" => """
+          defmodule CalcTest do
+            use ExUnit.Case
+
+            test "detects, then pays alone for what the suite paid elsewhere" do
+              for covered <- [fn -> Calc.add(3, 4) end, fn -> Calc.sub(3, 4) end] do
+                {pid, ref} = spawn_monitor(covered)
+                assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+              end
+
+              assert {Calc.add(1, 2), Calc.sub(5, 2)} == {3, 3}
+
+              unless Code.ensure_loaded?(WarmTest) do
+                File.write!("alone", "x", [:append])
+                Process.sleep(7_000)
+              end
+            end
+          end
+          """,
+          "test/warm_test.exs" => """
+          defmodule WarmTest do
+            use ExUnit.Case
+            test "slow", do: Process.sleep(5_000)
+          end
+          """,
+          "test/idle_1_test.exs" => idle_test(1),
+          "test/idle_2_test.exs" => idle_test(2),
+          "test/idle_3_test.exs" => idle_test(3)
+        })
+
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 mutators: [:arithmetic],
+                 test_selection: :coverage,
+                 workers: 1,
+                 min_timeout: 1_000
+               )
+
+      assert [_, _] = run.results
+      assert Enum.all?(run.results, &match?(%Result{status: :killed, selection: :files}, &1))
+      assert MapSet.size(run.uncertain_kills) == 0
+      # The stage ran to its sleep twice, both times with no mutant: under its own cap, and
+      # under the run's. The second mutant's kill asked for neither again.
+      assert File.read!(Path.join(sandbox, "alone")) == "xx"
+    end
+
     test "a staged run preserves exclusions when two modules share a test name" do
       %{project: project, sandbox: sandbox} =
         Project.build(:staged_excluded_name, %{

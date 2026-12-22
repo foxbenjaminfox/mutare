@@ -18,7 +18,9 @@ defmodule Mutare.Runner.RunCtx do
   #     which tell a broken test script from a broken anything else
   #     (`Mutare.Sandbox.Command.outcome/6`).
   #   * `selection` — the coverage probe's test selection (`Mutare.Runner.CoverageProbe.run/4`).
-  #   * `cap` — the per-mutant wall-clock cap in ms.
+  #   * `cap` — the run's wall-clock cap in ms, scaled from the whole suite's time.
+  #   * `caps` — each selection's own cap, at most `cap` (`Mutare.Runner.Caps`), or `nil`:
+  #     every run then has `cap`.
   #   * `scopes` — the umbrella narrowing map (`Mutare.Project.app_test_scopes/5`), `%{}` otherwise.
   #   * `partitions` — the per-worker partition pool (`Mutare.Runner.Partitions`), `:disabled`
   #     when `:partition_env` is unset.
@@ -42,6 +44,7 @@ defmodule Mutare.Runner.RunCtx do
           test_paths: %{String.t() => [String.t()]},
           selection: Mutare.Runner.CoverageProbe.selection(),
           cap: pos_integer(),
+          caps: Mutare.Runner.Caps.t() | nil,
           scopes: %{optional(atom()) => [String.t()]},
           partitions: term(),
           deadline: integer() | nil,
@@ -70,5 +73,5 @@ defmodule Mutare.Runner.RunCtx do
     :reporter,
     :on_phase
   ]
-  defstruct @enforce_keys ++ [hydrate: nil]
+  defstruct @enforce_keys ++ [hydrate: nil, caps: nil]
 end

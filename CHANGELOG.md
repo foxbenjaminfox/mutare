@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A mutant that runs only its covering test files is capped by what those files take, not
+  by the whole suite. The cap was three times the baseline for every mutant, so in a suite
+  of a minute a mutant that hangs in a one-second selection waited three minutes, and three
+  more to be confirmed. Its cap is now scaled the same way from an estimate of its own run,
+  from times the coverage probe records, and is never above the old one. `--min-timeout`
+  still sets the least any cap can be, and `--timeout` still sets one cap for every run.
+  A timeout under the tighter cap counts only if the same tests finish under it with no
+  mutant active; otherwise the mutant is decided under the old cap.
+
 ## [0.6.1] - 2026-12-21
 
 ### Fixed

@@ -56,6 +56,54 @@ defmodule Mutare.Coverage.DumpTest do
     assert coverage.test_names == %{}
   end
 
+  describe "as a formatter of the suite" do
+    setup do
+      :ets.new(H.times_table(), [:named_table, :public, :set])
+      :ok
+    end
+
+    defp cast(event, state) do
+      assert {:noreply, state} = H.handle_cast(event, state)
+      state
+    end
+
+    test "the dump holds each test file's module times and the suite's run time", %{path: path} do
+      assert {:ok, state} = H.init([])
+
+      # A parameterized module runs once per parameter, possibly at once.
+      state = cast({:module_started, %{name: __MODULE__}}, state)
+      state = cast({:module_started, %{name: __MODULE__}}, state)
+      Process.sleep(20)
+      state = cast({:module_finished, %{name: __MODULE__}}, state)
+      state = cast({:module_finished, %{name: __MODULE__}}, state)
+      # One that never started, a module no file defines, and an event of no interest.
+      state = cast({:module_finished, %{name: Unstarted}}, state)
+      state = cast({:module_started, %{name: :no_such_module}}, state)
+      state = cast({:module_finished, %{name: :no_such_module}}, state)
+      state = cast({:test_started, %{}}, state)
+      # An umbrella runs one suite per app.
+      state = cast({:suite_finished, %{run: 30_000, async: nil, load: 5_000}}, state)
+      _state = cast({:suite_finished, %{run: 12_999, async: 1, load: nil}}, state)
+
+      assert :ok = H.dump(:ignored_suite_result)
+      assert {:ok, %Coverage{times: times}} = Coverage.read_dump(path, %{})
+      assert %{files: %{@this_file => ms}, run_ms: 42} = times
+      assert map_size(times.files) == 1
+      assert ms >= 40
+    end
+
+    test "a run whose formatters never included the helper is not timed", %{path: path} do
+      assert :ok = H.dump(:ignored_suite_result)
+      assert {:ok, %Coverage{times: nil}} = Coverage.read_dump(path, %{})
+    end
+  end
+
+  test "without the times table, an event is dropped and the dump is untimed", %{path: path} do
+    assert {:noreply, _} = H.handle_cast({:suite_finished, %{run: 1_000}}, %{})
+    assert :ok = H.dump(:ignored_suite_result)
+    assert {:ok, %Coverage{times: nil}} = Coverage.read_dump(path, %{})
+  end
+
   describe "with a census of the test files Mix loaded" do
     setup do
       # What the helper's tracer fills as Mix requires each test file.

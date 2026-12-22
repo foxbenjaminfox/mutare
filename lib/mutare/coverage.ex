@@ -61,6 +61,9 @@ defmodule Mutare.Coverage do
       the run saw cover something, which any run of that file starts. Every file of
       `:by_file` has at least one: a hit is placed in a file through its test module. A
       dump in which one has none is unusable.
+    * `:times` — `%{files: %{test_file => ms}, run_ms: ms}`: how long each file's test
+      modules took, and how long ExUnit ran tests in all; `%{}` where no suite of the run
+      kept the helper among its formatters, and a file is absent where its suite did not.
     * `:excluded` — `%{test_file => [test names]}`: the tests each suite's filters
       excluded, for every file of a suite where the helper's reading of those filters
       adds up to ExUnit's own count of excluded tests. A file of any other suite is
@@ -137,6 +140,9 @@ defmodule Mutare.Coverage do
       `counted`. `:tests` selection reads it, since naming a test re-includes every
       excluded test of that name in the files it runs.
     * `suites` — each app directory the probe saw → the test directories its suite used.
+    * `times` — how long each test file's modules took in the probe, and how long ExUnit ran
+      tests in all (`t:times/0`); `nil` where the probe timed no suite. A file it lacks
+      was not timed. `Mutare.Runner.Caps` scales a mutant's cap from it.
     * `unnarrowable` — the app directories among `suites` whose suite a narrowed run could
       not reproduce, each with why (`t:unnarrowable/0`).
   """
@@ -153,12 +159,20 @@ defmodule Mutare.Coverage do
           test_modules: %{String.t() => MapSet.t(String.t())},
           excluded: %{String.t() => excluded()},
           suites: %{String.t() => [String.t()]},
+          times: times() | nil,
           unnarrowable: %{String.t() => unnarrowable()}
         }
 
   @typedoc "What is known of the tests one test file's suite excluded (`t:t/0`'s `excluded`)."
   @type excluded ::
           MapSet.t(String.t()) | {:miscounted, non_neg_integer(), non_neg_integer() | nil}
+
+  @typedoc """
+  The probe's times, in ms: `files`, each test file → the time its test modules took, from
+  each module's start to its finish, summed; `run_ms`, the time ExUnit ran tests in, over
+  every suite of the run.
+  """
+  @type times :: %{files: %{String.t() => non_neg_integer()}, run_ms: non_neg_integer()}
 
   @typedoc """
   Why a narrowed umbrella run could not reproduce the suite the probe saw.
@@ -187,7 +201,7 @@ defmodule Mutare.Coverage do
     :suites,
     :unnarrowable
   ]
-  defstruct @enforce_keys ++ [excluded: %{}]
+  defstruct @enforce_keys ++ [excluded: %{}, times: nil]
 
   @doc """
   Read and decode the probe's coverage dump at `path`.
@@ -262,8 +276,16 @@ defmodule Mutare.Coverage do
            Map.new(decoded.test_modules, fn {file, modules} -> {file, MapSet.new(modules)} end),
          excluded: excluded(decoded),
          suites: decoded.suites,
+         times: times(decoded),
          unnarrowable: decoded.unnarrowable
        }}
+    end
+  end
+
+  defp times(decoded) do
+    case Map.get(decoded, :times, %{}) do
+      %{files: _, run_ms: _} = times -> times
+      _untimed -> nil
     end
   end
 
@@ -368,6 +390,7 @@ defmodule Mutare.Coverage do
     if grouped_ids?(aggregate) and
          map_of?(Map.get(dump, :excluded, %{}), &is_binary/1, &names?/1) and
          map_of?(Map.get(dump, :miscounted, %{}), &is_binary/1, &counts?/1) and
+         times?(Map.get(dump, :times, %{})) and
          map_of?(test_names, &is_binary/1, &grouped?(&1, fn tests -> test_ids?(tests) end)) and
          map_of?(loaded_files, &is_binary/1, &is_binary/1) and
          map_of?(test_modules, &is_binary/1, &names?/1) and
@@ -409,6 +432,13 @@ defmodule Mutare.Coverage do
     do: list_of?(list, &match?({mod, name} when is_binary(mod) and is_binary(name), &1))
 
   defp list_of?(list, element?), do: is_list(list) and Enum.all?(list, element?)
+
+  defp times?(%{files: files, run_ms: run_ms} = times) when map_size(times) == 2,
+    do: ms?(run_ms) and map_of?(files, &is_binary/1, &ms?/1)
+
+  defp times?(times), do: times == %{}
+
+  defp ms?(ms), do: is_integer(ms) and ms >= 0
 
   defp counts?({derived, counted}),
     do:

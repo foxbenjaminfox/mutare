@@ -260,7 +260,10 @@ defmodule Mix.Tasks.Mutare do
                                           #   .mutare.exs set test_selection: :full
                                           #   (--no-per-file likewise restores :tests)
       mix mutare --timeout 30000          # per-mutant wall-clock cap, in ms
-                                          #   (default: derived from the baseline run)
+                                          #   (default: derived from the baseline run,
+                                          #   and, for a mutant that runs only its
+                                          #   covering test files, from the time those
+                                          #   files took in it)
       mix mutare --timeout-multiplier 5   # ...or set the cap to baseline × this
                                           #   (default: 3.0; ignored if --timeout is set)
       mix mutare --min-timeout 2000       # the least that baseline × multiplier gives,

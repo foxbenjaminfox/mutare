@@ -177,7 +177,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   is the one env builder every sandbox `mix` goes through (named run options, no raw env passthrough),
   and `reserved_env_names/0` is *derived* from it.
 - **`Mutare.Runner`** (+ `Compile`, `Setup`, `Baseline`, `CoverageProbe`, `Stream`, `MutantRun`,
-  `StageCheck`, `OutcomePolicy`, `Partitions`, `PartitionCheck`, `RunCtx`) — the orchestrator, now thin: it sequences the phases and owns sandbox
+  `StageCheck`, `Caps`, `OutcomePolicy`, `Partitions`, `PartitionCheck`, `RunCtx`) — the orchestrator, now thin: it sequences the phases and owns sandbox
   lifecycle + the run-level harness-error abort guard, delegating the heavy concerns to submodules.
   `Compile` is the one compile + poison-recovery loop, whose every round `Compile.Recovery` decides
   as a pure function (abort, or a plan of what to drop); `Baseline` checks the suite is green;
@@ -202,8 +202,10 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   once per stage, whether a staged selection's first stage passes alone with no mutant, without
   which its kill does not stand (NOTES "A first stage's kill rests on the stage alone"); `PartitionCheck`, after
   the stream, reruns one kill per partition there with no mutant and warns where it fails
-  (NOTES "A partition's kills are checked by rerunning one with no mutant"). `RunCtx` is the
-  per-run invariant bundle threaded to `Stream`/`MutantRun`.
+  (NOTES "A partition's kills are checked by rerunning one with no mutant"). `Caps` gives a
+  run that names test files a cap scaled from what the probe timed those files at, believed
+  only where the selection fits it with no mutant (NOTES "A run's cap is its selection's").
+  `RunCtx` is the per-run invariant bundle threaded to `Stream`/`MutantRun`.
 - **`Mutare.Coverage` / `Mutare.Coverage.Recorder`** (+ `Transform.CoverageEmit`) — coverage is **self-recorded** by the
   metamutant at runtime (not `:cover`), keyed by mutant id and attributed per test process. Drives
   `:no_coverage` and test selection at three granularities (`:test_selection` — `:tests` (default,
