@@ -5621,8 +5621,8 @@ baseline is uncapped unless `:probe_timeout` is set — as the baseline itself a
 explicit `:timeout` does not cap it. That timeout may be sized for a mutant's covering tests:
 `timeout: 2500` over a 30 s suite capped the probe at 25 s, the probe overran, the run fell
 to run-all, and every mutant then timed out on the whole suite, a kill by verdict. For the
-same reason a probe that follows a baseline gets ten times the larger of the baseline's
-time and the per-mutant cap.
+same reason a probe that follows a baseline uses the whole suite's time. Its budget has
+since changed (see "Whether a run is the probe is part of its selection").
 
 ### What a run ran is its census, not its arguments `[done]` (2026-11-26)
 
@@ -17951,9 +17951,27 @@ lifted, in place and inline alike. The probe and the mutant runs moved within th
 (the probe by under 8% in both directions). These are mechanism measurements: a suite
 gains in proportion to the time its baseline spends at mutation sites.
 
-The runs that gain are the ones with no mutant and no probe: the baseline, the stage and
-partition checks, a selection's cap-fit check. A run whose probe is its baseline ("The
-probe is the baseline") has no plain one, and gains in the checks alone. A shorter baseline
-also tightens the cap scaled from it. That is sound for the reason the gain is confined: no
-mutant run ever made the read the baseline stopped making, and the baseline still executes
+The baseline, stage and partition checks and a selection's cap-fit check all gain. A run
+whose probe is its baseline ("The probe is the baseline") has no plain one, and gains in
+the checks alone. A shorter baseline also tightens the per-mutant cap scaled from it. That
+is sound because mutant runs already skipped this read, and the baseline still executes
 the instrumented code of every file where a mutant run executes one file's.
+
+**The probe still pays for every hit.** After a flakiness check (`:baseline_runs` above
+one) or on retry, the probe used to get ten times the larger of the per-mutant cap and
+the plain baseline's time. With `min_timeout: 1000`, two million calls through 100
+arithmetic sites took 1.14 s at idle and 44 s to record. At 34.2 s the watcher halted the
+probe and the runner sent every mutant to the whole suite, even one no test covered.
+
+`CoverageProbe.cap/2` now scales from the plain time alone, whatever the mutant timeout
+options say. The factor is an allowance, not a bound. 240× is the old default of 30×
+times the roughly eightfold drop in the hottest baseline above. It is six times the 39×
+that whole run took and above the largest ratio in the table (182×, lifted, 100 sites).
+The table's marginal cost per site, about 290 ns to record against 1.2 at idle in lifted
+code, puts a loop of nothing but sites near 250×, which a suite that also boots and
+asserts does not approach. The old default floor of 100 s stays.
+
+A cap this size halts a stuck probe late: eight hours after a two-minute baseline. That
+is the side to err on. A probe cut short sends every mutant to the whole suite, and a
+probe that runs first has no cap at all. `:probe_timeout` sets the bound directly, in
+either position.

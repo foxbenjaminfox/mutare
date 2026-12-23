@@ -104,10 +104,9 @@ defmodule Mutare.Runner.CoverageProbe do
   whole run's selection quality. The probe run is wall-clock capped for the same reason: a
   pathological interaction between the coverage capture and the target's hot loops must
   degrade to run-all, not hang the whole run at the probe stage. `:probe_timeout` sets the
-  cap; after a baseline it is by default ten times the larger of that baseline's time and
-  the per-mutant cap, since instrumentation adds overhead a plain baseline doesn't have. A
-  probe that stands for the baseline has no time to derive one from, and is uncapped unless
-  `:probe_timeout` is set, as a baseline is.
+  cap. By default `cap/2` scales it from a preceding plain baseline, independently of
+  the per-mutant timeouts. A probe that stands for the baseline has no time to derive
+  one from, and is uncapped unless `:probe_timeout` is set, as a baseline is.
 
   Every path into "run the whole suite" is loud. The selection's `summarize/1` counts
   whole-suite runs apart from narrowed ones and carries the run-all reason, and
@@ -195,6 +194,21 @@ defmodule Mutare.Runner.CoverageProbe do
             unnarrowable: %{Path.t() => Coverage.unnarrowable()}
           }
           | :unknown
+
+  @doc """
+  The probe's wall-clock cap in ms, given the plain baseline's time (if any) and
+  `:probe_timeout`. An explicit cap wins even before a baseline.
+
+  The probe runs the whole suite and records at every site. A mutant may run just
+  one test, and even the plain baseline skips the readiness read at each site.
+  Recording took up to 182× the idle time in a hot loop (NOTES "Whether a run is
+  the probe is part of its selection"). Allow 240× and keep the 100 s floor for
+  small suites.
+  """
+  @spec cap(non_neg_integer() | nil, pos_integer() | nil) :: pos_integer() | nil
+  def cap(_plain_ms, ms) when is_integer(ms) and ms > 0, do: ms
+  def cap(nil, nil), do: nil
+  def cap(plain_ms, nil), do: max(plain_ms * 240, 100_000)
 
   @doc """
   Build the per-mutant test selection (see `t:selection/0`), with the coverage it was

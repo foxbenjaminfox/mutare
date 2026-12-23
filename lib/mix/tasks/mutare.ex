@@ -273,13 +273,12 @@ defmodule Mix.Tasks.Mutare do
       mix mutare --min-timeout 2000       # the least that baseline × multiplier gives,
                                           #   in ms (default: 10000; ignored if --timeout
                                           #   is set) — lower it for a fast suite whose
-                                          #   hangs should be called sooner; the probe's
-                                          #   default cap (10× the per-mutant one) follows
+                                          #   hangs should be called sooner
       mix mutare --probe-timeout 600000   # wall-clock cap for the coverage probe run,
-                                          #   in ms (default, after a baseline: 10× the
-                                          #   per-mutant cap or 10× the baseline, the
-                                          #   larger; else uncapped); an overrun
-                                          #   degrades to run-all selection
+                                          #   in ms (default 240× a preceding baseline,
+                                          #   at least 100 s, uncapped before a baseline)
+                                          #   independent of mutant timeouts. An overrun
+                                          #   makes every mutant run the whole suite
       mix mutare --max-heap-mb 4096       # cap each BEAM process's heap (in MB) in the
                                           #   baseline/probe/mutant runs — a mutation can
                                           #   make code allocate without bound (faster

@@ -446,13 +446,8 @@ defmodule Mutare.Options.Registry do
         ":compile_timeout must be a positive integer (milliseconds) or nil"
       )
 
-  # `nil` (the default) derives the cap from the per-mutant cap (×10 — see
-  # `Mutare.Runner`); an explicit value overrides it, mirroring how `:timeout`
-  # overrides the baseline derivation. There is no "uncapped" setting on purpose:
-  # the cap exists so a pathological coverage capture degrades to run-all
-  # selection instead of hanging the run at the probe stage (see
-  # `Mutare.Runner.CoverageProbe`); a legitimately slow instrumented suite wants
-  # a bigger number, not no bound.
+  # `nil` lets `Mutare.Runner.CoverageProbe.cap/2` derive a cap when a plain
+  # baseline has already run. An explicit value also caps a probe that runs first.
   defp validate_probe_timeout!(ms),
     do:
       validate_nullable!(
@@ -812,7 +807,7 @@ defmodule Mutare.Options.Registry do
   defp show_compile_timeout(nil), do: "uncapped"
   defp show_compile_timeout(ms), do: to_string(ms)
 
-  defp show_probe_timeout(nil), do: "10× the per-mutant cap, after a baseline"
+  defp show_probe_timeout(nil), do: "240× baseline (at least 100 s), uncapped before a baseline"
   defp show_probe_timeout(ms), do: to_string(ms)
 
   defp show_schedulers(:all), do: "all (workers are not trimmed)"

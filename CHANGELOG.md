@@ -44,8 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is in the selection it stores at boot, so every other unmutated run stops where a mutant
   run already stopped. Measured on generated arithmetic, a call through 10 mutation sites
   costs a third of what it did at baseline and one through 100 a seventh; a suite gains by
-  the share of its baseline spent at mutation sites. The coverage probe and the mutant
-  runs execute what they did. Caps scaled from the baseline's time shorten with it.
+  the share of its baseline spent at mutation sites. Per-mutant timeouts scaled from the
+  baseline shorten with it. Recording coverage still costs as much as before, so a probe
+  that follows a plain baseline now gets 240 times that baseline's duration, at least 100
+  seconds, independent of the mutant timeout settings. `--probe-timeout` still sets an
+  explicit cap, and a probe that runs first still has none without it.
 
 ### Fixed
 

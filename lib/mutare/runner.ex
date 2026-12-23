@@ -196,9 +196,9 @@ defmodule Mutare.Runner do
   Custom hooks should ignore phase or detail events they do not recognise.
 
   The run uses the resolved `:test_selection`, `:workers`, `:schedulers`, `:timeout`,
-  `:timeout_multiplier`, `:min_timeout`, `:max_heap_mb`, `:baseline_runs`, `:baseline_retries`,
-  `:kill_runs`, `:confirm_timeouts`, `:harness_retries`, `:max_harness_error_rate`,
-  and `:max_survivors` options. When
+  `:timeout_multiplier`, `:min_timeout`, `:probe_timeout`, `:max_heap_mb`, `:baseline_runs`,
+  `:baseline_retries`, `:kill_runs`, `:confirm_timeouts`, `:harness_retries`,
+  `:max_harness_error_rate`, and `:max_survivors` options. When
   `:max_survivors` stops the run early, the returned run has
   `stopped_early: true`.
   """
@@ -713,7 +713,7 @@ defmodule Mutare.Runner do
   # green, and the plain baseline's when one had to decide (`not_green/7`).
   defp covered(schema, sandbox, %Context{options: options} = context, opts, plain_ms) do
     on_phase = Context.hook(context, :on_phase)
-    probe_cap = probe_cap(plain_ms, schema, options)
+    probe_cap = CoverageProbe.cap(plain_ms, options.probe_timeout)
     on_phase.(:coverage_probe)
 
     case CoverageProbe.run_green(sandbox, schema, [{:cap, probe_cap} | opts]) do
@@ -749,7 +749,7 @@ defmodule Mutare.Runner do
           on_phase.(:coverage_probe)
 
           CoverageProbe.run(sandbox, schema, options.test_selection, [
-            {:cap, probe_cap(plain_ms, schema, options)},
+            {:cap, CoverageProbe.cap(plain_ms, options.probe_timeout)},
             {:attempts, 1} | opts
           ])
         end
@@ -1023,25 +1023,6 @@ defmodule Mutare.Runner do
     lanes = min(workers, sites)
     max(1.0, Parallelism.oversubscription(lanes, schedulers, machine) / 2)
   end
-
-  # The coverage probe's wall-clock cap. An explicit `:probe_timeout` (ms) wins — the same
-  # explicit-beats-derived shape as `timeout_cap/3`; otherwise ten times the larger of the
-  # plain baseline's time and the per-mutant cap, since the instrumented run legitimately pays
-  # coverage-capture overhead a plain run doesn't. It exists only so a pathological capture
-  # slowdown degrades to run-all selection instead of hanging the whole run at the probe
-  # stage; a probe anywhere near the derived bound is already far outside normal overhead.
-  # The baseline's time counts beside the cap because an explicit `:timeout` may be sized
-  # for a mutant's covering tests, far below the whole suite the probe runs. With no time to
-  # derive it from — a probe that stands for the baseline — the probe is uncapped, as a
-  # baseline is, whatever `:timeout` says: capped by it, a suite longer than ten such
-  # timeouts loses its selection, and every mutant then times out on the whole suite.
-  defp probe_cap(_whole_ms, _schema, %Options{probe_timeout: ms}) when is_integer(ms) and ms > 0,
-    do: ms
-
-  defp probe_cap(nil, _schema, %Options{}), do: nil
-
-  defp probe_cap(whole_ms, schema, %Options{} = options),
-    do: max(whole_ms, timeout_cap(whole_ms, schema, options)) * 10
 
   # Remove an auto-generated fresh sandbox once the run is done with it, so
   # `--no-keep-sandbox` throwaway dirs don't accumulate in the temp dir across runs.

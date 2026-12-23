@@ -4,6 +4,21 @@ defmodule Mutare.Runner.CoverageProbeTest do
   alias Mutare.Runner.CoverageProbe
   alias Mutare.{Schema, Site}
 
+  describe "cap/2" do
+    test "allows for recording in a hot loop and floors the budget for small suites" do
+      # Two million calls through 100 sites took 44 s to record. The old default
+      # of 30× the 1.14 s idle baseline stopped the probe at 34.2 s.
+      assert CoverageProbe.cap(1_140, nil) == 273_600
+      assert CoverageProbe.cap(100, nil) == 100_000
+    end
+
+    test "only an explicit probe timeout caps a probe that runs first" do
+      assert CoverageProbe.cap(nil, nil) == nil
+      assert CoverageProbe.cap(nil, 500) == 500
+      assert CoverageProbe.cap(1_140, 500) == 500
+    end
+  end
+
   # A coverage dump shaped exactly as `Mutare.Coverage.read_dump/1` returns (MapSets throughout).
   defp coverage(fields) do
     names =

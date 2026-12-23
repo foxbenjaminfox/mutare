@@ -177,13 +177,35 @@ defmodule Mutare.Runner.BaselineRunnerTest do
 
     @tag :runner
     @tag timeout: 180_000
-    test "several baseline runs are plain runs ahead of the probe" do
+    test "a probe following several plain baselines gets its own cap" do
       %{project: project, sandbox: sandbox} = logging_project(:baseline_runs_first)
 
-      assert {:ok, _run} =
-               Mutare.run(project, sandbox: sandbox, baseline_runs: 2, mutators: [:arithmetic])
+      # Read the actual watcher budget without making this test wait for a timeout.
+      File.write!(Path.join(project, "test/test_helper.exs"), """
+      if System.get_env("MUTARE_COVERAGE") do
+        File.write!("probe_cap", System.fetch_env!("MUTARE_TIMEOUT"))
+      end
+      ExUnit.start()
+      """)
+
+      owner = self()
+
+      assert {:ok, run} =
+               Mutare.run(project,
+                 sandbox: sandbox,
+                 baseline_runs: 2,
+                 min_timeout: 1_000,
+                 workers: 1,
+                 mutators: [:arithmetic],
+                 on_phase: &send(owner, {:phase, &1})
+               )
 
       assert [@baseline, @baseline, @probe | _mutants] = runs(sandbox)
+      assert_received {:phase, {:coverage_done, %{cap_ms: mutant_cap, run_all?: false}}}
+      assert mutant_cap == max(3 * run.baseline_ms, 1_000)
+
+      assert File.read!(Path.join(sandbox, "probe_cap")) ==
+               to_string(Mutare.Runner.CoverageProbe.cap(run.baseline_ms, nil))
     end
   end
 end

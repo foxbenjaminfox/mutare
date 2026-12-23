@@ -223,7 +223,11 @@ suppressing the mutant.
   derived cap never drops below 10 s, which sets it for a suite, or a selection, that
   runs in a few seconds; `--min-timeout` (in ms) lowers that floor while keeping the
   cap scaled. A fixed `--timeout` (in ms) replaces all of it with one cap for every
-  run, which has to allow for the slowest of them.
+  mutant run, which has to allow for the slowest of them.
+- **The coverage probe overruns its cap.** Use `--probe-timeout` (in ms) to give it
+  more time. The probe runs the whole suite and records each hit, so its cap is
+  independent of mutant timeouts. By default it gets 240 times a preceding baseline's
+  duration, at least 100 s. A probe that runs first has no default cap.
 - **More mutants than the job needs.** Scope first (`--only`, `--since`,
   `--mutators`), and bound the per-mutant phase with `--time-budget`. `--verbose`
   prints per-phase timing and a line per mutant with its duration.
