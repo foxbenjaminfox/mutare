@@ -1434,9 +1434,15 @@ fed through the `:reporter` hook) keeps every accepted result and writes them tw
 - **SIGINT is not covered.** The VM does not let a program trap it: it opens the BREAK menu,
   which on a terminal waits for input and without one reads EOF and exits with status 0. Only
   the last checkpoint survives.
-- **Deferred: resume.** An append-only log of results would let a re-run skip mutants a killed
-  run already tested — the fix for runs too long for one CI job. It needs to know an old verdict
-  still holds (same source, same suite, same mutant ids), so it is a feature of its own.
+- **Deferred: resume.** `--rerun` continues from a run that completed or stopped itself (NOTES
+  "Reruns match edits within a source fragment"). Two things this entry wanted remain. A killed
+  run still records nothing: only a kill lets a rerun skip a mutant, and recording at the
+  interrupt would save kills ahead of the post-stream checks that can put one in doubt (timeout
+  confirmation, the stage and partition checks). And a run too long for one CI job cannot be
+  split into jobs that add up to one gated result: a rerun reports and scores its own results
+  alone, because an earlier kill may have gone stale with the suite. `--time-budget` under the
+  job limit, then `--rerun` in the same kept sandbox, divides the work but not the verdict. A
+  resume that carried old verdicts into a report would have to know the suite still holds them.
 
 ### The event log follows a run; the reports record it `[done]`
 `--events FILE` (`Mutare.CLI.EventLog`, format in `Mutare.Report.Events`) is for a reader
@@ -1476,8 +1482,9 @@ a time.
   and the text the patch puts there, so splicing `replacement` reproduces the human diff.
 - **It costs the deferred render.** Every `mutant` line needs its replacement, so `--events`
   turns off `defer_site_code`, as JSON and HTML do.
-- **Not the resume log the entry above defers.** Its lines record no fingerprint of the source or
-  suite, so they cannot tell a re-run which verdicts still hold.
+- **Not progress a later run can read.** Its lines record no fingerprint of the source or
+  suite, so they cannot tell a later run which verdicts still hold. `--rerun` keeps its own
+  record in the kept sandbox.
 
 ### Umbrella support `[M5, done; was in progress]`
 Following the cargo-mutants precedent: **copy the whole umbrella, mutate a scoped
