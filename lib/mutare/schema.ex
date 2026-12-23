@@ -7,9 +7,8 @@ defmodule Mutare.Schema do
   Files that have no mutation sites are left out of `:metamutants` (their
   originals are used as-is). A scanned file that does not parse as Elixir stops
   the build with `Mutare.Schema.UnparseableSourceError`, which names every such
-  file; `:exclude` leaves one out of the scan. A failure *after* a clean parse
-  (transform or render) is a bug in this tool, not bad input, and is left to
-  crash: see `render_one/3`.
+  file. A failure *after* a clean parse (transform or render) is a bug in this
+  tool, not bad input, and is left to crash: see `render_one/3`.
 
   ## Source snapshot
 
@@ -131,6 +130,18 @@ defmodule Mutare.Schema do
   defmodule Glob do
     @moduledoc false
 
+    def escape(path),
+      do: String.replace(path, ["\\", "*", "?", "[", "]", "{", "}"], &("\\" <> &1))
+
+    # OTP 27's `:filelib` reads a doubled backslash as `@e`. Compare such a path
+    # directly, but only if the whole pattern is the escaped spelling of a literal.
+    def literal_with_backslash(pattern) do
+      if String.contains?(pattern, "\\\\") do
+        path = String.replace(pattern, ~r/\\(.)/s, "\\1")
+        if escape(path) == pattern, do: path
+      end
+    end
+
     def read_link_info(file), do: :file.read_link_info(file)
     def read_file_info(file), do: :file.read_file_info(file)
 
@@ -232,7 +243,7 @@ defmodule Mutare.Schema do
     |> Enum.uniq()
     |> Enum.sort()
     |> Enum.map(&Path.join(root, &1))
-    |> scan(root, context, selection)
+    |> scan(root, context, selection, :build)
   end
 
   # In an umbrella the source roots live under each mutated app
@@ -315,7 +326,8 @@ defmodule Mutare.Schema do
   @doc """
   Build a schema from an explicit list of files (paths recorded relative to `root`).
 
-  Each file is selected whole. `:within_lines` and `:max_mutants` filter the
+  Each file is selected whole. `:exclude` applies only during discovery in `build/2`.
+  To omit a file here, remove it from the list. `:within_lines` and `:max_mutants` filter the
   selection as they do under `build/2`; `:lines`, a selection, is `build/2`'s to
   read, and passing it here raises. Duplicate file entries are collapsed by
   root-relative path so each source file has one stable id range.
@@ -369,7 +381,7 @@ defmodule Mutare.Schema do
     rels = Enum.map(files, &relative(&1, root))
     selection = Selection.new(rels, nil, context.options.within_lines)
 
-    scan(files, root, context, selection, skip_ids, skip_regions)
+    scan(files, root, context, selection, :from_files, skip_ids, skip_regions)
   end
 
   defp scan(
@@ -377,6 +389,7 @@ defmodule Mutare.Schema do
          root,
          %Context{} = context,
          %Selection{} = selection,
+         entry_point,
          skip_ids \\ MapSet.new(),
          skip_regions \\ MapSet.new()
        ) do
@@ -386,7 +399,7 @@ defmodule Mutare.Schema do
     # `Mutare.Report.Live` reads — mutants are discovered here, where they're counted; the
     # render-bound phase 2 shows the spinner). A tool bug raised here (e.g. a custom
     # mutator) is re-raised faithfully.
-    counted = count_files(files, root, context, selection, Context.hook(context, :on_scan))
+    counted = count_files(files, root, context, selection, entry_point)
 
     render_snapshot(Snapshot.new(counted, context, selection), skip_ids, skip_regions)
   end
@@ -540,7 +553,8 @@ defmodule Mutare.Schema do
   # holds every file selected whole and the options every line `--since` changed, so each
   # worker gets its own file's part of the selection (`Selection.by_file/2`), and the transform
   # options are resolved once, here.
-  defp count_files(files, root, context, selection, on_scan) do
+  defp count_files(files, root, context, selection, entry_point) do
+    on_scan = Context.hook(context, :on_scan)
     total = length(files)
     rels = Enum.map(files, &relative(&1, root))
     transform_opts = transform_opts(context.options)
@@ -570,6 +584,7 @@ defmodule Mutare.Schema do
 
       {_counted, unparseable} ->
         raise UnparseableSourceError,
+          entry_point: entry_point,
           files: Enum.map(unparseable, fn {:unparseable, rel, error} -> {rel, error} end)
     end
   end
@@ -1139,7 +1154,14 @@ defmodule Mutare.Schema do
   end
 
   # The root-relative paths each `:exclude` glob matches.
-  defp excluded_paths(root, exclude), do: Enum.flat_map(exclude, &glob(root, [&1]))
+  defp excluded_paths(root, exclude) do
+    Enum.flat_map(exclude, fn pattern ->
+      case Glob.literal_with_backslash(pattern) do
+        nil -> glob(root, [pattern])
+        path -> [path]
+      end
+    end)
+  end
 
   # The root-relative files the `:paths` entries select that no `:exclude` glob drops.
   defp discover(root, paths, excluded) do

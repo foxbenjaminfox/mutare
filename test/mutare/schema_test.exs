@@ -1107,7 +1107,7 @@ defmodule Mutare.SchemaTest do
       message = Exception.message(error)
       assert message =~ "lib/bad.ex does not parse as Elixir"
       assert message =~ ~s(add "lib/bad.ex" to `exclude:` in .mutare.exs)
-      assert message =~ "(or pass --exclude lib/bad.ex, which replaces that list for the run)"
+      assert message =~ "(or pass --exclude='lib/bad.ex', which replaces that list for the run)"
 
       schema = Schema.build(root, mutators: @probe, exclude: ["lib/bad.ex"])
       assert schema.files == ["lib/ok.ex"]
@@ -1149,8 +1149,8 @@ defmodule Mutare.SchemaTest do
                  ~s("lib/e4_encoding.ex" to `exclude:` in .mutare.exs)
 
       assert message =~
-               "--exclude lib/e1_mismatch.ex --exclude lib/e2_syntax.ex " <>
-                 "--exclude lib/e3_token.ex --exclude lib/e4_encoding.ex"
+               "--exclude='lib/e1_mismatch.ex' --exclude='lib/e2_syntax.ex' " <>
+                 "--exclude='lib/e3_token.ex' --exclude='lib/e4_encoding.ex'"
     end
 
     test "is reported in from_files' input order", %{root: root} do
@@ -1165,6 +1165,12 @@ defmodule Mutare.SchemaTest do
         end
 
       assert Enum.map(error.files, &elem(&1, 0)) == ["lib/z_bad.ex", "lib/a_bad.ex"]
+
+      message = Exception.message(error)
+      assert message =~ "remove them from the file list passed to `Schema.from_files/5`"
+      refute message =~ "exclude"
+
+      assert Schema.from_files([hd(files)], root, mutators: @probe).files == ["lib/b.ex"]
     end
 
     test "is not what a parser exception raised after the parse means", %{root: root} do

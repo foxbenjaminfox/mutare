@@ -7805,6 +7805,15 @@ a file that is not Elixir stays so on every run), and `schema.skipped` and the s
 every captured file has a count report. `UnicodeConversionError` (bytes that are not UTF-8)
 joined the parser's exceptions, where it used to surface as a tool-bug stacktrace.
 
+The suggested exclusion has to match just that file. A bare `lib/bad[1].ex` would drop
+`lib/bad1.ex` and leave the broken one in the scan. Both suggestions start with the same
+escaped glob, then quote it for Elixir or the shell. OTP 27's `:filelib` turns a doubled
+backslash into `@e`, so for a literal containing a backslash the exclusion compares paths
+directly. Re-escaping has to reproduce the entire pattern before it can take that path.
+`schema_exclusion_property_test` holds both spellings to that over generated names, each
+beside the neighbours a misread pattern would take with it.
+`Schema.from_files/5` bypasses discovery, so its remedy is to omit the file from the list.
+
 ### Live human progress (`Mutare.Report.Live`) `[done]`
 The human run used to print a test-runner stream of symbols (`.`/`S`/`T`/…) via a
 bare `IO.write` in the Mix task. It's now a cargo-mutants-style live display: phase

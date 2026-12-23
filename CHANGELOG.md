@@ -92,6 +92,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A parser exception that a mutator, or Mutare itself, raises while analyzing a file
   that parsed is raised as the bug it is. It used to be taken for a file that does not
   parse, so the file was left unmutated and the run went on without its mutants.
+- An `--exclude` (or `exclude:`) entry that spells one path with every glob character
+  escaped excludes that path where it contains a backslash. OTP 27's `:filelib` reads an
+  escaped backslash (`\\`) as `@e`, so `lib/a\\b.ex` left `lib/a\b.ex` in the scan and
+  excluded a `lib/a@eb.ex` instead. An entry that has a wildcard beside the escaped
+  backslash is still read by `:filelib`.
 - A file that holds an empty single-quoted charlist (`''`) is mutated. A mutant on
   the charlist, or on an expression that begins or ends with it (`x == ''`), made the
   scan of that file raise.

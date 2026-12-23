@@ -822,6 +822,41 @@ defmodule Mix.Tasks.MutareTest do
       assert drain_shell_info() == output
     end
 
+    test "the suggested config and shell flags exclude only the files that failed to parse" do
+      source = "defmodule A do\n  def f(x), do: x + 1\nend\n"
+      root = bare_project(source)
+      File.write!(Path.join(root, "lib/bad@epath[1].ex"), source)
+      File.write!(Path.join(root, "-line1.ex"), source)
+
+      for file <- [
+            "lib/[a].ex",
+            "lib/bad\\path[1].ex",
+            "lib/control\u0085.ex",
+            "lib/it's $HOME {a,b}*?.ex",
+            "-line[1].ex"
+          ] do
+        File.write!(Path.join(root, file), "[")
+      end
+
+      args = [root, "--dry-run", "--only", "lib", "--line=-line[1].ex:2", "--line=-line1.ex:2"]
+      error = assert_raise Mix.Error, fn -> Mix.Tasks.Mutare.run(args) end
+      [_, entries] = Regex.run(~r/add (.+) to `exclude:`/, error.message)
+      [_, flags] = Regex.run(~r/or pass (.+), which replaces/, error.message)
+
+      # Let the shell read the suggested flags, including the glob escapes and apostrophe.
+      {argv, 0} = System.cmd("sh", ["-c", ~S(printf '%s\0' ) <> flags], cd: root)
+      drain_shell_info()
+      Mix.Tasks.Mutare.run(args ++ String.split(argv, "\0", trim: true))
+      output = drain_shell_info()
+      assert output =~ "lib/a.ex"
+      assert output =~ "lib/bad@epath[1].ex"
+      assert output =~ "-line1.ex"
+
+      write_config(root, "[exclude: [#{entries}]]")
+      Mix.Tasks.Mutare.run(args)
+      assert drain_shell_info() == output
+    end
+
     test "--list-ignores renders a bad qualifier as a clean Mix abort, not a raw stacktrace" do
       # `--list-ignores`/`--dry-run` build a schema *outside* the mutation-run try/rescue, so the
       # qualifier `SpecError` must be caught at the dispatch level and surfaced as a clean Mix abort.
