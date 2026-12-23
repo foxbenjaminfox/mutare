@@ -783,6 +783,45 @@ defmodule Mix.Tasks.MutareTest do
       assert err.message =~ "mutant #1 (stale_token, lib/a.ex:2:21) `1` → `1` renders identically"
     end
 
+    test "a file that does not parse is a clean Mix abort that names the exclude" do
+      root = bare_project("defmodule A do\n  def f(x), do: x + 1\nend\n")
+      File.write!(Path.join(root, "lib/bad.ex"), "defmodule Bad do\n  def ( oops\nend\n")
+      events = Path.join(root, "events.jsonl")
+
+      # The scan aborts a mutation run before a sandbox exists, and ends its event log.
+      err =
+        ExUnit.CaptureIO.with_io(:stderr, fn ->
+          assert_raise Mix.Error, fn -> Mix.Tasks.Mutare.run([root, "--events", events]) end
+        end)
+        |> elem(0)
+
+      assert err.message =~ "lib/bad.ex does not parse as Elixir, so Mutare cannot mutate it"
+      assert err.message =~ "lib/bad.ex:3:1"
+      assert err.message =~ ~s(add "lib/bad.ex" to `exclude:` in .mutare.exs)
+
+      assert %{"event" => "finish", "stopped" => "error", "message" => message} =
+               List.last(event_lines(events))
+
+      assert message == err.message
+
+      # An info mode scans too, so it aborts the same way; the exclude the message names
+      # lets it through, from the config as from the flag.
+      assert_raise Mix.Error, ~r/lib\/bad.ex does not parse/, fn ->
+        Mix.Tasks.Mutare.run([root, "--dry-run"])
+      end
+
+      drain_shell_info()
+      Mix.Tasks.Mutare.run([root, "--dry-run", "--exclude", "lib/bad.ex"])
+      output = drain_shell_info()
+
+      assert output =~ "lib/a.ex"
+      refute output =~ "lib/bad.ex"
+
+      write_config(root, ~s([exclude: ["lib/bad.ex"]]))
+      Mix.Tasks.Mutare.run([root, "--dry-run"])
+      assert drain_shell_info() == output
+    end
+
     test "--list-ignores renders a bad qualifier as a clean Mix abort, not a raw stacktrace" do
       # `--list-ignores`/`--dry-run` build a schema *outside* the mutation-run try/rescue, so the
       # qualifier `SpecError` must be caught at the dispatch level and surfaced as a clean Mix abort.

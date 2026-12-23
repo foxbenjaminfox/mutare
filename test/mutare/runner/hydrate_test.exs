@@ -41,7 +41,7 @@ defmodule Mutare.Runner.HydrateTest do
     context = Run.Context.new(mutators: @probe, defer_site_code: true)
     progress = Mutare.Rerun.open(root, context.options, false)
     schema = Schema.build(root, %{context | progress: progress})
-    assert [%{outcome: {:ok, %{progress: %{keys: %{1 => _}}}}}] = schema.snapshot.files
+    assert [%{report: %{progress: %{keys: %{1 => _}}}}] = schema.snapshot.files
 
     cache = Hydrate.maybe_new(schema, context)
     assert is_pid(cache)

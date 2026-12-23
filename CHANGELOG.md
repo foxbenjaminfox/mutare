@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that follows a plain baseline now gets 240 times that baseline's duration, at least 100
   seconds, independent of the mutant timeout settings. `--probe-timeout` still sets an
   explicit cap, and a probe that runs first still has none without it.
+- A scanned file that does not parse as Elixir stops the run at the scan. The error names
+  every such file with the parser's diagnostic, and the `exclude:` entry that leaves it
+  out.
+  Such a file used to be left out with a `skipped <file>` line on stdout that no report
+  carried, and where Mix compiles the file the run then failed at the sandbox compile, as
+  "compile-poisoning". `Mutare.Schema.build/2` raises
+  `Mutare.Schema.UnparseableSourceError`, and the schema's `:skipped` field is gone. A
+  file that is not UTF-8 is reported the same way, in place of a stacktrace.
 
 ### Fixed
 
@@ -81,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that takes a placeholder out of a capture. `&{&1, 5}` with the tuple emptied
   came back as `&{}`; it is now the `fn` the capture abbreviates,
   `fn _mutare_capture1 -> {} end`, of the capture's arity.
+- A parser exception that a mutator, or Mutare itself, raises while analyzing a file
+  that parsed is raised as the bug it is. It used to be taken for a file that does not
+  parse, so the file was left unmutated and the run went on without its mutants.
 - A file that holds an empty single-quoted charlist (`''`) is mutated. A mutant on
   the charlist, or on an expression that begins or ends with it (`x == ''`), made the
   scan of that file raise.

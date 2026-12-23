@@ -223,6 +223,7 @@ defmodule Mutare.Transform do
     ModulePlan,
     Names,
     Overlap,
+    Parsed,
     SelectorDelivery,
     Render,
     RescueEmit,
@@ -390,8 +391,11 @@ defmodule Mutare.Transform do
   # (whose comment lists each fact and its reader): the `--line`-selected local ids, and every
   # fact `Mutare.Schema`'s end-of-build diagnostics read off a file — collected here, by the one
   # pass that parsed and annotated it, so no diagnostic re-parses a source.
-  @spec count_report(String.t(), keyword()) :: CountReport.t()
-  def count_report(source, opts \\ []) when is_binary(source) do
+  #
+  # Given a `Parsed` (`parse/1`), nothing here parses the source, so a parser exception that
+  # comes out of it was raised by the pipeline or a mutator.
+  @spec count_report(String.t() | Parsed.t(), keyword()) :: CountReport.t()
+  def count_report(source, opts \\ []) when is_binary(source) or is_struct(source, Parsed) do
     # The `:count` sink runs the same analyze → plan → emit pipeline without retaining
     # sites or rendering diffs. Its tally follows the same claims as a render.
     {_transformed, ctx} = plan_and_emit(source, Keyword.put(opts, :sink, :count))
@@ -465,14 +469,31 @@ defmodule Mutare.Transform do
   # `count_string/2` reads only the claim tally. Rendering is the dominant per-file cost (see
   # NOTES "Scan is transform-bound"), so splitting it out is what makes the count phase cheap;
   # the `:count` sink (carried on `ctx.claim`) also skips rendering per-mutant site diffs.
-  defp plan_and_emit(source, opts) do
-    parsed = Sourceror.parse_string!(source)
+  defp plan_and_emit(source, opts) when is_binary(source),
+    do: plan_and_emit(parse!(source), opts)
+
+  defp plan_and_emit(%Parsed{source: source, ast: ast}, opts) do
     inputs = Inputs.new(opts)
 
     Mutare.Transform.Diagnostics.with_warnings(inputs.config.warnings, fn ->
-      do_plan_and_emit(source, parsed, inputs)
+      do_plan_and_emit(source, ast, inputs)
     end)
   end
+
+  @doc false
+  # Parse a source apart from everything done with the tree. This is the only step that can
+  # find the source not to be Elixir, so its caller can tell that from a failure of the
+  # pipeline: `Mutare.Schema` counts through `count_report/2` on the `Parsed` it gets back,
+  # and the `rescue` here encloses the parser alone.
+  @spec parse(String.t()) :: {:ok, Parsed.t()} | {:error, Parsed.error()}
+  def parse(source) when is_binary(source) do
+    {:ok, parse!(source)}
+  rescue
+    error in [SyntaxError, TokenMissingError, MismatchedDelimiterError, UnicodeConversionError] ->
+      {:error, error}
+  end
+
+  defp parse!(source), do: %Parsed{source: source, ast: Sourceror.parse_string!(source)}
 
   defp do_plan_and_emit(source, parsed, %Inputs{} = inputs) do
     # Pin the generated names this source provably never collides with before any

@@ -1,7 +1,7 @@
 defmodule Mutare.Schema.Source do
   @moduledoc false
 
-  # One captured file, including an unparseable or zero-site file. Count facts survive
+  # One captured file, a zero-site file included. Count facts survive
   # the worker that produced them; its AST does not. Recovery reuses these facts and
   # bytes, replacing only `rendered`. The source, ID origin and dispatch variable
   # consequently travel together to hydration and poison attribution.
@@ -22,13 +22,13 @@ defmodule Mutare.Schema.Source do
           }
   end
 
-  @enforce_keys [:rel, :source, :outcome]
+  @enforce_keys [:rel, :source, :report]
   defstruct @enforce_keys ++ [rendered: nil]
 
   @type t :: %__MODULE__{
           rel: String.t(),
           source: String.t(),
-          outcome: {:ok, CountReport.t()} | {:error, Exception.t()},
+          report: CountReport.t(),
           rendered: Rendered.t() | nil
         }
 end

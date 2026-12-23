@@ -90,6 +90,18 @@ defmodule Mutare.SchemaTest do
     def mutate(_node), do: :skip
   end
 
+  # A mutator with a bug of its own: it re-parses text that is not Elixir.
+  defmodule ReparsingMutator do
+    @behaviour Mutare.Mutator
+
+    @impl Mutare.Mutator
+    def name, do: :reparsing
+
+    @impl Mutare.Mutator
+    def mutate({:+, _meta, [_left, _right]}), do: Code.string_to_quoted!("x = %{a: }")
+    def mutate(_node), do: :skip
+  end
+
   defmodule SlowFirstMutator do
     @behaviour Mutare.Mutator
 
@@ -207,21 +219,18 @@ defmodule Mutare.SchemaTest do
     write(root, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
     write(root, "lib/b.ex", "defmodule B do\n  def f(x), do: x - 2\nend\n")
     write(root, "lib/empty.ex", "defmodule Empty do\n  def f, do: :ok\nend\n")
-    write(root, "lib/bad.ex", "defmodule Bad do\n")
-    files = Enum.map(["b", "empty", "bad", "a"], &Path.join(root, "lib/#{&1}.ex"))
+    files = Enum.map(["b", "empty", "a"], &Path.join(root, "lib/#{&1}.ex"))
     schema = Schema.from_files(files, root, mutators: @probe)
     [first, second] = schema.sites
 
     # A changed count in the first file would shift every following report ID.
     write(root, "lib/b.ex", "defmodule B do\n  def f(x), do: x * 2 + 3\nend\n")
     write(root, "lib/empty.ex", "defmodule Empty do\n  def f(x), do: x + 1\nend\n")
-    write(root, "lib/bad.ex", "defmodule Bad do\n  def f(x), do: x + 1\nend\n")
     File.rm!(Path.join(root, "lib/a.ex"))
 
     rebuilt = Schema.rebuild(schema, root, [mutators: @probe], MapSet.new([first.id]))
     assert rebuilt.files == schema.files
     assert rebuilt.sources == schema.sources
-    assert rebuilt.skipped == schema.skipped
     assert rebuilt.start_ids == schema.start_ids
     assert rebuilt.dispatch_vars == schema.dispatch_vars
     assert rebuilt.sites == [%{first | poisoned: true}, second]
@@ -232,9 +241,10 @@ defmodule Mutare.SchemaTest do
     File.rm_rf!(root)
     emptied = Schema.rebuild(rebuilt, MapSet.new([first.id, second.id]))
     assert emptied.sources == schema.sources
-    assert emptied.skipped == schema.skipped
     assert emptied.sites == Enum.map(schema.sites, &%{&1 | poisoned: true})
-    assert Schema.materialized_sources(emptied)["lib/bad.ex"] == "defmodule Bad do\n"
+
+    assert Schema.materialized_sources(emptied)["lib/empty.ex"] ==
+             "defmodule Empty do\n  def f, do: :ok\nend\n"
   end
 
   test "rebuild rejects changed transform or selection inputs", %{root: root} do
@@ -269,7 +279,7 @@ defmodule Mutare.SchemaTest do
     assert_received :offered
     refute_received :offered
     refute_received {:scan, _}
-    assert hd(rebuilt.snapshot.files).outcome == hd(schema.snapshot.files).outcome
+    assert hd(rebuilt.snapshot.files).report == hd(schema.snapshot.files).report
   end
 
   test ":max_mutants caps the schema to the first N sites (in source order)", %{root: root} do
@@ -1081,32 +1091,89 @@ defmodule Mutare.SchemaTest do
     assert Schema.count(schema) == 0
   end
 
-  test "unparseable files are skipped, not fatal", %{root: root} do
-    write(root, "lib/ok.ex", "defmodule Ok do\n  def f(x), do: x + 1\nend\n")
-    write(root, "lib/bad.ex", "defmodule Bad do\n  def ( oops\nend\n")
+  describe "a scanned file that does not parse" do
+    test "stops the build, and an :exclude entry leaves it out", %{root: root} do
+      write(root, "lib/ok.ex", "defmodule Ok do\n  def f(x), do: x + 1\nend\n")
+      write(root, "lib/bad.ex", "defmodule Bad do\n  def ( oops\nend\n")
 
-    schema = Schema.build(root, mutators: @probe)
+      error =
+        assert_raise Schema.UnparseableSourceError, fn ->
+          Schema.build(root, mutators: @probe)
+        end
 
-    assert Schema.count(schema) == 1
-    assert [{"lib/bad.ex", _reason}] = schema.skipped
-  end
+      assert [{"lib/bad.ex", %MismatchedDelimiterError{}}] = error.files
 
-  test "every parser-error type is skipped (not re-raised), and in source order", %{root: root} do
-    write(root, "lib/ok.ex", "defmodule Ok do\n  def f(x), do: x + 1\nend\n")
-    # One file per exception the count pass (`count_one/3`) rescues, named so they sort
-    # ahead of ok.ex: a MismatchedDelimiterError, a SyntaxError, a TokenMissingError.
-    write(root, "lib/e1_mismatch.ex", "defmodule M do\n  def ( oops\nend\n")
-    write(root, "lib/e2_syntax.ex", "x = %{a: }\n")
-    write(root, "lib/e3_token.ex", "[1, 2")
+      # The remedy the message names is one the build accepts.
+      message = Exception.message(error)
+      assert message =~ "lib/bad.ex does not parse as Elixir"
+      assert message =~ ~s(add "lib/bad.ex" to `exclude:` in .mutare.exs)
+      assert message =~ "(or pass --exclude lib/bad.ex, which replaces that list for the run)"
 
-    schema = Schema.build(root, mutators: @probe)
+      schema = Schema.build(root, mutators: @probe, exclude: ["lib/bad.ex"])
+      assert schema.files == ["lib/ok.ex"]
+      assert Schema.count(schema) == 1
+    end
 
-    # The good file still mutates; all three malformed files are skipped rather than
-    # crashing the build, and `finalize/1` puts `skipped` back into source (path) order.
-    assert Schema.count(schema) == 1
+    test "is reported with every other one, in scan order, whatever the parser raised",
+         %{root: root} do
+      write(root, "lib/ok.ex", "defmodule Ok do\n  def f(x), do: x + 1\nend\n")
+      # One file per exception Elixir's parser raises on a source it cannot read.
+      write(root, "lib/e1_mismatch.ex", "defmodule M do\n  def ( oops\nend\n")
+      write(root, "lib/e2_syntax.ex", "x = %{a: }\n")
+      write(root, "lib/e3_token.ex", "[1, 2")
+      write(root, "lib/e4_encoding.ex", <<"x = ", 0xFF, "\n">>)
 
-    assert Enum.map(schema.skipped, &elem(&1, 0)) ==
-             ["lib/e1_mismatch.ex", "lib/e2_syntax.ex", "lib/e3_token.ex"]
+      error =
+        assert_raise Schema.UnparseableSourceError, fn ->
+          Schema.build(root, mutators: @probe)
+        end
+
+      assert [
+               {"lib/e1_mismatch.ex", %MismatchedDelimiterError{}},
+               {"lib/e2_syntax.ex", %SyntaxError{}},
+               {"lib/e3_token.ex", %TokenMissingError{}},
+               {"lib/e4_encoding.ex", %UnicodeConversionError{}}
+             ] = error.files
+
+      # Each diagnostic names its file as the scan spells it, not the parser's `nofile`.
+      message = Exception.message(error)
+      assert message =~ "4 files do not parse as Elixir"
+      assert message =~ "lib/e1_mismatch.ex:3:1"
+      assert message =~ "lib/e2_syntax.ex:1:10"
+      assert message =~ "lib/e3_token.ex:1:6"
+      assert message =~ "lib/e4_encoding.ex: invalid encoding"
+      refute message =~ "nofile"
+
+      assert message =~
+               ~s(add "lib/e1_mismatch.ex", "lib/e2_syntax.ex", "lib/e3_token.ex", ) <>
+                 ~s("lib/e4_encoding.ex" to `exclude:` in .mutare.exs)
+
+      assert message =~
+               "--exclude lib/e1_mismatch.ex --exclude lib/e2_syntax.ex " <>
+                 "--exclude lib/e3_token.ex --exclude lib/e4_encoding.ex"
+    end
+
+    test "is reported in from_files' input order", %{root: root} do
+      write(root, "lib/b.ex", "defmodule B do\n  def f(x), do: x + 2\nend\n")
+      write(root, "lib/a_bad.ex", "defmodule ABad do\n  def ( oops\nend\n")
+      write(root, "lib/z_bad.ex", "defmodule ZBad do\n  def ( oops\nend\n")
+      files = Enum.map(["b", "z_bad", "a_bad"], &Path.join(root, "lib/#{&1}.ex"))
+
+      error =
+        assert_raise Schema.UnparseableSourceError, fn ->
+          Schema.from_files(files, root, mutators: @probe)
+        end
+
+      assert Enum.map(error.files, &elem(&1, 0)) == ["lib/z_bad.ex", "lib/a_bad.ex"]
+    end
+
+    test "is not what a parser exception raised after the parse means", %{root: root} do
+      # The source parses; the mutator then fails over text of its own. That is a bug in
+      # the mutator, to surface as it was raised, not a file to exclude.
+      write(root, "lib/ok.ex", "defmodule Ok do\n  def f(x), do: x + 1\nend\n")
+
+      assert_raise SyntaxError, fn -> Schema.build(root, mutators: [ReparsingMutator]) end
+    end
   end
 
   test "discover dedups overlapping paths and orders them (threading order, not map order)",
@@ -1291,27 +1358,19 @@ defmodule Mutare.SchemaTest do
     assert Map.keys(schema.sources) == [cwd_rel]
   end
 
-  test "from_files preserves explicit input order for sites and skipped files", %{root: root} do
+  test "from_files preserves explicit input order for sites", %{root: root} do
     write(root, "lib/a.ex", "defmodule A do\n  def f(x), do: x + 1\nend\n")
     write(root, "lib/b.ex", "defmodule B do\n  def f(x), do: x + 2\nend\n")
-    write(root, "lib/a_bad.ex", "defmodule ABad do\n  def ( oops\nend\n")
-    write(root, "lib/z_bad.ex", "defmodule ZBad do\n  def ( oops\nend\n")
 
     schema =
       Schema.from_files(
-        [
-          Path.join(root, "lib/b.ex"),
-          Path.join(root, "lib/a.ex"),
-          Path.join(root, "lib/z_bad.ex"),
-          Path.join(root, "lib/a_bad.ex")
-        ],
+        [Path.join(root, "lib/b.ex"), Path.join(root, "lib/a.ex")],
         root,
         mutators: @probe
       )
 
-    assert schema.files == ["lib/b.ex", "lib/a.ex", "lib/z_bad.ex", "lib/a_bad.ex"]
+    assert schema.files == ["lib/b.ex", "lib/a.ex"]
     assert Enum.map(schema.sites, & &1.file) == ["lib/b.ex", "lib/a.ex"]
-    assert Enum.map(schema.skipped, &elem(&1, 0)) == ["lib/z_bad.ex", "lib/a_bad.ex"]
   end
 
   describe "missing_paths/2" do
@@ -1441,7 +1500,7 @@ defmodule Mutare.SchemaTest do
   test "an internal error during transform crashes; it is not swallowed as a skip",
        %{root: root} do
     # Source parses fine, so the failure is in the transform itself — a tool bug,
-    # not bad input. It must surface, not vanish into `schema.skipped`.
+    # not bad input. It must surface as it was raised.
     write(root, "lib/ok.ex", "defmodule Ok do\n  def f(x), do: x + 1\nend\n")
 
     assert_raise RuntimeError, "boom from mutator", fn ->

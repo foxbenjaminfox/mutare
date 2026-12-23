@@ -4,11 +4,12 @@ defmodule Mutare.Schema do
   its metamutant, with globally-unique report ids and stable per-file runtime ids.
 
   This is what the runner compiles once and the report reads from.
-  Files that have no mutation sites, or that *fail to parse*, are left out of
-  `:metamutants` (their originals are used as-is) but never crash the build — a
-  single unparseable file should not sink the run. A failure *after* a clean
-  parse (transform or render) is a bug in this tool, not bad input, and is left
-  to crash: see `render_one/3`.
+  Files that have no mutation sites are left out of `:metamutants` (their
+  originals are used as-is). A scanned file that does not parse as Elixir stops
+  the build with `Mutare.Schema.UnparseableSourceError`, which names every such
+  file; `:exclude` leaves one out of the scan. A failure *after* a clean parse
+  (transform or render) is a bug in this tool, not bad input, and is left to
+  crash: see `render_one/3`.
 
   ## Source snapshot
 
@@ -16,13 +17,12 @@ defmodule Mutare.Schema do
   per-file record. Rendering adds its ID origin, metamutant and dispatch variable to
   that same record. The snapshot also retains the original build configuration and
   rendering choices, without progress hooks or ASTs. `rebuild/3` reuses it: recovery
-  neither reads the checkout nor repeats the count pass. Edits, deletions and repairs
-  of skipped files during a run therefore cannot change what an existing ID names.
+  neither reads the checkout nor repeats the count pass. Edits and deletions of
+  files during a run therefore cannot change what an existing ID names.
 
   Hydration and poison attribution read these records directly. The public `files`,
   `sources`, `metamutants`, `start_ids`, and `dispatch_vars` fields remain compatibility
-  views derived together at assembly. `sources` still contains parsed files only;
-  the snapshot also keeps unparseable files for consistent sandbox materialization.
+  views derived together at assembly.
   This captures scanned source files, not the entire project's tests, configuration
   or dependencies; those are copied when the sandbox is prepared.
 
@@ -76,10 +76,11 @@ defmodule Mutare.Schema do
   would run the suite unmutated and be scored a survivor.
 
   Both passes preserve exact `:start_id` threading (the prefix sum reproduces the
-  old sequential thread) and the *let-it-crash* contract: a worker classifies an
-  unparseable source as a skipped file but re-raises any other exception, with its
-  original type and stacktrace, in the parent — so a tool bug still surfaces
-  faithfully across the process hop, not as an opaque `Task` exit.
+  old sequential thread) and the *let-it-crash* contract: a worker reports a source
+  that does not parse, and the parent raises once for all of them; any other
+  exception is re-raised in the parent with its original type and stacktrace — so a
+  tool bug still surfaces faithfully across the process hop, not as an opaque `Task`
+  exit.
 
   Each sited file's `:start_id` is recorded with its rendered output (and exposed
   under `:start_ids`) — the origin of the
@@ -100,7 +101,7 @@ defmodule Mutare.Schema do
   """
 
   alias Mutare.{Ignore, Lifting, LineScope, Options, Selection, Site}
-  alias Mutare.Schema.AliasedPathError
+  alias Mutare.Schema.{AliasedPathError, UnparseableSourceError}
   alias Mutare.Ignore.Directive
   alias Mutare.Run.Context
   alias Mutare.Transform.{ConfigMatches, CountReport}
@@ -161,7 +162,6 @@ defmodule Mutare.Schema do
           sources: %{optional(String.t()) => String.t()},
           start_ids: %{optional(String.t()) => pos_integer()},
           dispatch_vars: %{optional(String.t()) => atom()},
-          skipped: [{String.t(), term()}],
           ineffective_ignores: [{String.t(), Directive.t(), pos_integer() | nil}],
           unknown_directives: [{String.t(), pos_integer(), String.t()}],
           ineffective_skip_lifting: [Lifting.skip_entry()],
@@ -177,7 +177,6 @@ defmodule Mutare.Schema do
             sources: %{},
             start_ids: %{},
             dispatch_vars: %{},
-            skipped: [],
             ineffective_ignores: [],
             unknown_directives: [],
             ineffective_skip_lifting: [],
@@ -211,7 +210,8 @@ defmodule Mutare.Schema do
 
   Paths are compared as spelled. A file `:lines` names that is also scanned under
   another spelling (in other letter case on a case-insensitive filesystem) raises
-  `Mutare.Schema.AliasedPathError`.
+  `Mutare.Schema.AliasedPathError`. A scanned file that does not parse raises
+  `Mutare.Schema.UnparseableSourceError`.
   """
   @spec build(Path.t(), Context.t() | Options.t() | keyword()) :: t()
   def build(root, opts \\ []) do
@@ -508,7 +508,7 @@ defmodule Mutare.Schema do
   end
 
   # Hand-built schemas remain supported by the sandbox's public API. A scanned
-  # schema always takes the snapshot branch, including its zero-site/skipped files.
+  # schema always takes the snapshot branch, including its zero-site files.
   def materialized_files(%__MODULE__{snapshot: nil, sources: sources, metamutants: metamutants}) do
     sources
     |> Map.new(fn {rel, source} -> {rel, {source, source}} end)
@@ -546,7 +546,7 @@ defmodule Mutare.Schema do
     transform_opts = transform_opts(context.options)
     progress = Enum.map(rels, &Mutare.Rerun.for_file(context.progress, &1))
 
-    {counted, _progress} =
+    {outcomes, _progress} =
       [files, rels, Selection.by_file(selection, rels), progress]
       |> Enum.zip()
       |> async_stream(fn {file, rel, file_selection, history} ->
@@ -563,22 +563,39 @@ defmodule Mutare.Schema do
         {counted, {done, found}}
       end)
 
-    counted
+    # Every file is counted before any is refused, so one error names them all.
+    case Enum.split_with(outcomes, &is_struct(&1, Source)) do
+      {counted, []} ->
+        counted
+
+      {_counted, unparseable} ->
+        raise UnparseableSourceError,
+          files: Enum.map(unparseable, fn {:unparseable, rel, error} -> {rel, error} end)
+    end
   end
 
-  # Count one file. An *unparseable source* is the only outcome degraded to a skipped
-  # file (`{:error, _}`): the three exceptions below are the ones Elixir's parser raises
-  # on malformed input, and there is nothing the tool can do about a file it cannot read
-  # as Elixir. Every *other* exception means the source parsed and we then failed while
-  # analyzing — a bug in this tool (a bad clause, a misbehaving custom mutator) — so it is
-  # captured with its stacktrace and re-raised in the parent (`reraise_if_raised/1`); the
-  # mutators run during the count, so a `RaisingMutator` surfaces here, not at render.
-  # Swallowing such failures as "skipped files" is exactly how the two compile-poisoning
-  # bugs hid (see NOTES.md); let them crash so they surface.
+  # Count one file. The parse is a step of its own (`Mutare.Transform.parse/1`), so a source
+  # that is not Elixir is told apart from every failure after it: the first is the user's
+  # input, reported with the others of its kind (`count_files/5`), and the count takes the
+  # parsed tree, so it has no malformed source left to meet. Any exception out of the count
+  # therefore means the source parsed and we then failed while analyzing — a bug in this tool
+  # (a bad clause, a misbehaving custom mutator), a parser exception a mutator raised over
+  # its own text included — so it is captured with its stacktrace and re-raised in the parent
+  # (`reraise_if_raised/1`); the mutators run during the count, so a `RaisingMutator`
+  # surfaces here, not at render. Reading such failures as bad input is exactly how the two
+  # compile-poisoning bugs hid (see NOTES.md); let them crash so they surface.
   defp count_one(file, rel, count_opts) do
     try do
       source = File.read!(file)
-      %Source{rel: rel, source: source, outcome: count_source(source, count_opts)}
+
+      case Mutare.Transform.parse(source) do
+        {:ok, parsed} ->
+          report = Mutare.Transform.count_report(parsed, count_opts)
+          %Source{rel: rel, source: source, report: report}
+
+        {:error, error} ->
+          {:unparseable, rel, error}
+      end
     rescue
       other ->
         {:raise, other, __STACKTRACE__}
@@ -586,12 +603,6 @@ defmodule Mutare.Schema do
       kind, reason ->
         {:exit, kind, reason, __STACKTRACE__}
     end
-  end
-
-  defp count_source(source, count_opts) do
-    {:ok, Mutare.Transform.count_report(source, count_opts)}
-  rescue
-    error in [SyntaxError, TokenMissingError, MismatchedDelimiterError] -> {:error, error}
   end
 
   # Count opts forward the same transform config as a render (`transform_opts/1`) so the
@@ -603,22 +614,21 @@ defmodule Mutare.Schema do
     transform_opts ++ [file: rel, selection: selection, progress: history]
   end
 
-  # The mutant count a file contributes to the running `:on_scan` tally (0 for a skipped
-  # file), summed per file as `count_files/5` consumes the stream.
-  defp mutants_found(%Source{outcome: {:ok, %CountReport{mutants: n}}}), do: n
-  defp mutants_found(%Source{outcome: {:error, _reason}}), do: 0
+  # The mutant count a file contributes to the running `:on_scan` tally (0 for a file that
+  # did not parse), summed per file as `count_files/5` consumes the stream.
+  defp mutants_found(%Source{report: %CountReport{mutants: n}}), do: n
+  defp mutants_found({:unparseable, _rel, _error}), do: 0
 
   # === phase 2: render =======================================================
 
   # Prefix-sum the phase-1 counts into one `%Job{}` per **sited** file, handing each file the
   # globally-unique `:start_id` it would have received under sequential threading (`next_id`
-  # starts at 1 and advances by each file's count, in input order). No-site / skipped files
-  # contribute no job (and no ids).
+  # starts at 1 and advances by each file's count, in input order). A file with no sites
+  # contributes no job (and no ids).
   defp render_jobs(counted, max_mutants) do
     {jobs, _state} =
       Enum.flat_map_reduce(counted, {1, max_mutants}, fn
-        %Source{outcome: {:ok, %CountReport{mutants: count} = report}} = file,
-        {next_id, remaining}
+        %Source{report: %CountReport{mutants: count} = report} = file, {next_id, remaining}
         when count > 0 ->
           {emit_ids, remaining} = select_ids(report.selected_ids, count, next_id, remaining)
 
@@ -803,7 +813,7 @@ defmodule Mutare.Schema do
 
   # Fold the phase-1 outcomes (in input order) into the schema, slotting each sited file's
   # rendered metamutant + sites + `:start_id` + dispatch variable (from `rendered`), keeping a
-  # site-less but parsed file as sources-only, and recording an unparseable file under `:skipped`.
+  # site-less file as sources-only.
   # Sites accumulate reversed (O(1) prepend per file); `finalize/1` flips them back to order once.
   # We store the rendered metamutant (and the name its generated code reads) but no precomputed
   # manifest — that's read only on a failed compile, so `Mutare.Poison` re-derives it lazily
@@ -813,11 +823,10 @@ defmodule Mutare.Schema do
     # records. A sited file must have an output; a missing render is an internal error.
     {files, schema} =
       Enum.map_reduce(counted, %__MODULE__{}, fn
-        %Source{rel: rel, source: source, outcome: {:ok, %CountReport{mutants: 0}}} = file,
-        schema ->
+        %Source{rel: rel, source: source, report: %CountReport{mutants: 0}} = file, schema ->
           {%{file | rendered: nil}, %{schema | sources: Map.put(schema.sources, rel, source)}}
 
-        %Source{rel: rel, source: source, outcome: {:ok, report}} = file, schema ->
+        %Source{rel: rel, source: source, report: report} = file, schema ->
           {%Rendered{} = output, sites} = Map.fetch!(rendered, rel)
 
           # Only here are *all* sites still together with their ignore and
@@ -841,9 +850,6 @@ defmodule Mutare.Schema do
           }
 
           {file, schema}
-
-        %Source{rel: rel, outcome: {:error, reason}} = file, schema ->
-          {%{file | rendered: nil}, %{schema | skipped: [{rel, reason} | schema.skipped]}}
       end)
 
     %{
@@ -949,12 +955,7 @@ defmodule Mutare.Schema do
     transform_opts(options) ++ [file: file, start_id: start_id, runtime_namespace: file]
   end
 
-  defp finalize(%__MODULE__{} = schema) do
-    # `skipped: Enum.sort` is equivalent here (a unique path key sorts to the same order as the
-    # reverse), but `sites: Enum.sort` is a real (block-macro-only) kill on the same
-    # [collection_arity] family/line — so neither is ignored (a line filter would hide the kill).
-    %{schema | sites: Enum.reverse(schema.sites), skipped: Enum.reverse(schema.skipped)}
-  end
+  defp finalize(%__MODULE__{} = schema), do: %{schema | sites: Enum.reverse(schema.sites)}
 
   # Record the scan-time directive diagnostics, so the Mix task can warn — and
   # `--strict-ignores` can fail — on a comment that silently did nothing:
@@ -975,12 +976,12 @@ defmodule Mutare.Schema do
   # unknown verbs, and the expression end lines the hint is bounded by — was harvested by
   # the worker that parsed the file (`Mutare.Ignore.directives_from_ast/1`), so nothing here
   # touches a source or an AST. A file with nothing to diagnose (the common case) carries an
-  # empty container and is skipped outright, as is an unparseable file, which has no report.
+  # empty container and is skipped outright.
   defp detect_directive_diagnostics(%__MODULE__{sites: sites} = schema, counted) do
     sites_by_file = Enum.group_by(sites, & &1.file)
 
     diagnostics =
-      for %Source{rel: file, outcome: {:ok, %CountReport{directives: directives}}} <- counted,
+      for %Source{rel: file, report: %CountReport{directives: directives}} <- counted,
           not Ignore.Directives.empty?(directives),
           do: {file, file_diagnostics(directives, Map.get(sites_by_file, file, []))}
 
@@ -1023,9 +1024,7 @@ defmodule Mutare.Schema do
   # a name list is one entry, ineffective only when no name in it matched, as a `:*` is; and an
   # `argument_marks:` entry whose `{module, function, arity}` no resolved call carried a mark for.
   # Matches are read off the resolver's stamps (`Mutare.Transform.ConfigMatches`) and unioned from
-  # the count pass, which sees every scanned file (a zero-site file included; an unparseable file
-  # contributes nothing, but it also yields no metamutant, so an entry aimed at it really is
-  # without effect).
+  # the count pass, which sees every scanned file (a zero-site file included).
   #
   # Only a *full* scan can prove an entry ineffective (`full_scan?/1`): `--since` and a `--line`
   # run without `--only` narrow the file set, so absence there proves nothing and the
@@ -1072,12 +1071,9 @@ defmodule Mutare.Schema do
 
   # The configured entries reached anywhere in the scan: every parsed file's matches, unioned.
   defp union_matches(counted) do
-    Enum.reduce(counted, %ConfigMatches{}, fn
-      %Source{outcome: {:ok, %CountReport{matches: matches}}}, acc ->
-        ConfigMatches.union(acc, matches)
-
-      %Source{outcome: {:error, _reason}}, acc ->
-        acc
+    Enum.reduce(counted, %ConfigMatches{}, fn %Source{report: %CountReport{matches: matches}},
+                                              acc ->
+      ConfigMatches.union(acc, matches)
     end)
   end
 
@@ -1088,7 +1084,7 @@ defmodule Mutare.Schema do
   # `expand_uses: false`: nothing was expanded, so nothing degraded.
   defp record_degraded_uses(%__MODULE__{} = schema, counted) do
     degraded =
-      for %Source{rel: rel, outcome: {:ok, %CountReport{degraded_uses: uses}}} <- counted,
+      for %Source{rel: rel, report: %CountReport{degraded_uses: uses}} <- counted,
           entry <- uses,
           do: Map.put(entry, :file, rel)
 
@@ -1123,7 +1119,7 @@ defmodule Mutare.Schema do
   # change to the preceding file's count cannot move the omission.
   defp exclude_previous(%__MODULE__{snapshot: %{files: files}, sites: sites} = schema) do
     excluded =
-      for %Source{rel: file, outcome: {:ok, %{progress: %{omitted: ids}}}} <- files,
+      for %Source{rel: file, report: %{progress: %{omitted: ids}}} <- files,
           MapSet.size(ids) > 0,
           into: %{},
           do: {file, ids}

@@ -1212,20 +1212,20 @@ defmodule Mutare.SandboxTest do
       assert Enum.any?(beams(app_build), &(&1 =~ "SnapshotBar"))
     end
 
-    test "both sandbox modes materialize captured zero-site and skipped files", context do
+    test "both sandbox modes materialize captured zero-site files", context do
       project = context.project
       File.mkdir_p!(abs(project, "lib"))
       File.write!(abs(project, "lib/empty.ex"), "defmodule Empty do\nend\n")
-      File.write!(abs(project, "lib/bad.ex"), "defmodule Bad do\n")
+      File.write!(abs(project, "lib/kept.ex"), "defmodule Kept do\nend\n")
       schema = Schema.build(project, mutators: [:arithmetic])
       File.rm!(abs(project, "lib/empty.ex"))
-      File.write!(abs(project, "lib/bad.ex"), "defmodule Bad do\nend\n")
+      File.write!(abs(project, "lib/kept.ex"), "defmodule Kept do\n  def f, do: 1\nend\n")
 
       for keep? <- [false, true] do
         sandbox = Path.join(context.base, "sandbox_#{keep?}")
         prepare(project, schema, sandbox: sandbox, keep_sandbox: keep?)
         assert File.read!(abs(sandbox, "lib/empty.ex")) == "defmodule Empty do\nend\n"
-        assert File.read!(abs(sandbox, "lib/bad.ex")) == "defmodule Bad do\n"
+        assert File.read!(abs(sandbox, "lib/kept.ex")) == "defmodule Kept do\nend\n"
       end
     end
 

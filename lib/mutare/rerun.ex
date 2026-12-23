@@ -164,7 +164,7 @@ defmodule Mutare.Rerun do
     do: Mirror.put_file_if_changed(sandbox, @path, JSON.encode!(updated))
 
   defp index(schema) do
-    for %{rel: file, outcome: {:ok, %{progress: data}}, rendered: rendered} <-
+    for %{rel: file, report: %{progress: data}, rendered: rendered} <-
           schema.snapshot.files,
         into: %{} do
       # Only a unique, currently active edit may inherit or record a kill.
@@ -242,7 +242,7 @@ defmodule Mutare.Rerun do
   def carried(%Mutare.Schema{snapshot: nil}), do: 0
 
   def carried(%Mutare.Schema{snapshot: %{files: files}}) do
-    for %{outcome: {:ok, %{progress: %{carried: carried}}}} <- files, reduce: 0 do
+    for %{report: %{progress: %{carried: carried}}} <- files, reduce: 0 do
       total -> total + carried
     end
   end

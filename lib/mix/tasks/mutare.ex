@@ -157,7 +157,7 @@ defmodule Mix.Tasks.Mutare do
 
   The **filters** narrow the selection, whichever flag selected each mutant:
 
-    * **Files** — matched by no `--exclude` glob (several each remove more; a directory stands for everything beneath it) and, in an umbrella, in a chosen app. A `--line` in an excluded file selects nothing.
+    * **Files** — matched by no `--exclude` glob (several each remove more; a directory stands for everything beneath it) and, in an umbrella, in a chosen app. A `--line` in an excluded file selects nothing. A scanned file has to parse as Elixir: one that does not stops the run before anything is compiled, with the parser's diagnostic. Exclude a `.ex` file that is not Elixir source, such as a generator template the project does not compile.
     * **Lines** — under `--since`, on a line changed since the ref.
     * **Families** — produced by a `--mutators` family.
     * **Progress** — under `--rerun`, still to test after removing earlier kills and current ignores (see below).
@@ -674,6 +674,9 @@ defmodule Mix.Tasks.Mutare do
   #     is not.
   #   * `Mutare.Schema.AliasedPathError` — a `--line` file the scan also reads under another
   #     spelling (letter case, on a case-insensitive filesystem); the message names both.
+  #   * `Mutare.Schema.UnparseableSourceError` — a scanned file that does not parse as Elixir;
+  #     the message carries the parser's diagnostic for each, and the `exclude:` entry that
+  #     leaves it out.
   #   * `Mutare.Rerun.StaleError` — another run changed the progress used for selection.
   #   * `Mutare.Project.TestPathsError` — the runner could not read or use the project's test
   #     paths: a `mix.exs` Mix cannot evaluate (the message carries Mix's output), or a test
@@ -682,6 +685,7 @@ defmodule Mix.Tasks.Mutare do
     Mutare.Ignore.SpecError,
     Mutare.InvariantError,
     Mutare.Schema.AliasedPathError,
+    Mutare.Schema.UnparseableSourceError,
     Rerun.StaleError,
     Mutare.Project.TestPathsError
   ]
@@ -1180,9 +1184,6 @@ defmodule Mix.Tasks.Mutare do
       "mutare#{CLI.scope_label(project)}: #{Schema.count(schema)} mutants" <>
         "#{cap_label(options)}#{stop_label(options)} across #{files} file(s)"
     )
-
-    for {file, reason} <- schema.skipped,
-        do: Mix.shell().info("  skipped #{file}: #{inspect(reason)}")
 
     # The phase progress (compiling, baseline, coverage probe, then the per-mutant
     # loop) is shown live by `Mutare.Report.Live`, so we don't pre-announce it here.

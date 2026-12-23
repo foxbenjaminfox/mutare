@@ -591,7 +591,8 @@ Measured ladder (same machine):
   emission uses, so `count_string` ≡ a render's `next_id - start_id`; `render_one/5`
   re-checks this and crashes loudly on any drift (cross-file id stability depends on it).
   Both passes keep heap isolation (a worker's transient ASTs die with it) and the
-  let-it-crash contract (an unparseable source is a skipped file; any other exception is
+  let-it-crash contract (an unparseable source was a skipped file then, and now stops the
+  scan — "A file that does not parse stops the scan"; any other exception is
   captured + re-raised faithfully in the parent — the surfaced-error contract the old
   single-worker had). The cost is that analyze+plan+emit runs twice for a sited file
   (count, then render) — so the count/render agreement *rests on that pipeline being
@@ -7775,14 +7776,34 @@ its `--line`/`# mutare:ignore`/SARIF location, and a whole-node rewrite (an `:at
 a `:hosted` fragment) has no single differing leaf — a second, per-site "changed span" would be
 needed. The one-line rule fixes the case that actually reads badly for a few lines of code.
 
-### Surface skipped files more loudly `[deferred; corrected scope]`
-The old claim that `Schema`/`safe_transform` skips **any transform failure** is
-**OUTDATED** (deferred-work audit, 2026-06-30). `safe_transform` is gone:
-`Schema.count_one/3` skips only parser failures (`SyntaxError`,
-`TokenMissingError`, `MismatchedDelimiterError`), while every post-parse transform
-or mutator failure is re-raised as a tool/configuration error. The task still only
-prints `skipped <file>: <reason>` for those unparseable files, which can be easy to
-miss. A strict mode that fails on any parse skip remains deferred.
+### A file that does not parse stops the scan `[done]`
+A scanned file that failed to parse used to be left out of the schema with one
+`skipped <file>` line on stdout, and a strict mode that failed on any such skip was
+deferred here. Looked at again (2026-12-23), a flag was the wrong remedy, for three reasons.
+
+- **The skip was not confined to the parse.** `count_source` rescued the three parser
+  exceptions around the whole count, mutators included, so a mutator that raised a
+  `SyntaxError` over text of its own turned a valid file into a "skipped" one. That file
+  compiles, so the run went on without its mutants: the silent loss the let-it-crash split
+  between bad input and tool bugs exists to prevent. The parse is now its own step
+  (`Transform.parse/1`, returning a `Transform.Parsed`), and the count takes the parsed
+  tree, so no `rescue` encloses anything but the parser.
+- **A file that really does not parse sinks the run anyway.** The scan globs `:paths`
+  (default `lib`) and Mix compiles every `.ex` file under `elixirc_paths`, so a broken file
+  under `lib` failed the sandbox compile a phase later, labelled compile-poisoning. Tolerating
+  it at the scan bought a later and worse-named failure.
+- **The files it could let through are ones nobody means to mutate.** What remains is a file
+  scanned but not compiled. A survey of the third-party `deps/` of 55 projects (3,481
+  distinct `.ex` paths) found none under any `lib/` that Sourceror rejects, and 88 elsewhere,
+  all Phoenix generator templates (EEx in a `.ex` file under `priv/templates` or
+  `installer/templates`). Reaching one takes a `:paths` entry outside `elixirc_paths`, and
+  `:exclude` already says "not this file".
+
+So the build raises `Schema.UnparseableSourceError` for every such file at once, naming the
+`exclude:` entry for each (the config first: `--exclude` replaces the configured list, and
+a file that is not Elixir stays so on every run), and `schema.skipped` and the snapshot's unparseable `Source` are gone:
+every captured file has a count report. `UnicodeConversionError` (bytes that are not UTF-8)
+joined the parser's exceptions, where it used to surface as a tool-bug stacktrace.
 
 ### Live human progress (`Mutare.Report.Live`) `[done]`
 The human run used to print a test-runner stream of symbols (`.`/`S`/`T`/…) via a
@@ -16172,8 +16193,9 @@ rendered source and dispatch variable together, preserving lazy manifest constru
 Rebuilds also preserve deferred rendering, which the old runner lost when it forwarded
 only `context.options`.
 
-Sandbox preparation overlays every captured file, including zero-site and unparseable
-ones: a later edit, deletion, or repair does not change the scanned program. App-build
+Sandbox preparation overlays every captured file, zero-site ones included: a later edit
+or deletion does not change the scanned program. (A file that does not parse is no longer
+captured: NOTES "A file that does not parse stops the scan".) App-build
 seeding forces recompilation of captured files whose checkout bytes have changed, even
 when they have no emitted mutants, so a newer beam cannot stand in for the snapshot.
 This is a snapshot of scanned sources, not an atomic snapshot of the entire project:

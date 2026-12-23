@@ -193,7 +193,6 @@ defmodule Mutare.CompileShapes do
             |> Enum.map(&Path.join(original_root, &1))
 
           schema = Mutare.Schema.from_files(files, original_root, context)
-          if schema.skipped != [], do: raise("skipped fixture files: #{inspect(schema.skipped)}")
           {Map.merge(fixture.sources, schema.metamutants), schema.sites}
       end
 
