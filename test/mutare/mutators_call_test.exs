@@ -160,21 +160,34 @@ defmodule Mutare.MutatorsCallTest do
   end
 
   describe "TemporalOrder" do
-    test "swaps temporal before?/after? calls, keeping arguments" do
-      assert render(TemporalOrder.mutate(parse("Date.before?(a, b)"))) ==
-               ["Date.after?(a, b)"]
+    test "mutates before?/after? to the direction flip and the boundary neighbour" do
+      assert temporal("Date.before?(a, b)") ==
+               [direction: "Date.after?(a, b)", boundary: "not Date.after?(a, b)"]
 
-      assert render(TemporalOrder.mutate(parse("Date.after?(a, b)"))) ==
-               ["Date.before?(a, b)"]
+      assert temporal("Date.after?(a, b)") ==
+               [direction: "Date.before?(a, b)", boundary: "not Date.before?(a, b)"]
 
-      assert render(TemporalOrder.mutate(parse("Time.before?(a, b)"))) ==
-               ["Time.after?(a, b)"]
+      assert temporal("Time.before?(a, b)") ==
+               [direction: "Time.after?(a, b)", boundary: "not Time.after?(a, b)"]
 
-      assert render(TemporalOrder.mutate(parse("DateTime.before?(a, b)"))) ==
-               ["DateTime.after?(a, b)"]
+      assert temporal("DateTime.before?(a, b)") ==
+               [direction: "DateTime.after?(a, b)", boundary: "not DateTime.after?(a, b)"]
 
-      assert render(TemporalOrder.mutate(parse("NaiveDateTime.after?(a, b)"))) ==
-               ["NaiveDateTime.before?(a, b)"]
+      assert temporal("NaiveDateTime.after?(a, b)") ==
+               [
+                 direction: "NaiveDateTime.before?(a, b)",
+                 boundary: "not NaiveDateTime.before?(a, b)"
+               ]
+    end
+
+    test "every label a mutation carries is declared" do
+      carried =
+        for source <- ["Date.before?(a, b)", "Date.after?(a, b)"],
+            {label, _rendered} <- temporal(source),
+            uniq: true,
+            do: Atom.to_string(label)
+
+      assert carried == TemporalOrder.variants()
     end
 
     test "skips unrelated modules and functions" do
@@ -1141,6 +1154,12 @@ defmodule Mutare.MutatorsCallTest do
   defp arity(src), do: render(Mutare.Mutators.CollectionArity.mutate(parse(src)))
 
   defp removal(src), do: render(Mutare.Mutators.CallRemoval.mutate(parse(src)))
+
+  # TemporalOrder tags each mutation with its kind: `[label: rendered]`.
+  defp temporal(src) do
+    for %Mutare.Mutator.Mutation{node: node, variant: label} <- TemporalOrder.mutate(parse(src)),
+        do: {String.to_atom(label), Sourceror.to_string(node)}
+  end
 
   defp dropd(src), do: render(Mutare.Mutators.DefaultDrop.mutate(parse(src)))
 

@@ -86,8 +86,11 @@ defmodule Mutare.Site.Parenthesize do
 
   defp placeholder, do: {String.to_atom(@placeholder), [], nil}
 
+  # The probe is a question, not output: what the parser would warn about in it (`not a in b`
+  # is deprecated spelling) is not the user's to read. The probe that draws the warning is
+  # the one that gets parenthesized.
   defp parse(code) do
-    with {:ok, ast} <- Code.string_to_quoted(code),
+    with {:ok, ast} <- Code.string_to_quoted(code, emit_warnings: false),
          do: {:ok, Macro.prewalk(ast, &Macro.update_meta(&1, fn _meta -> [] end))}
   end
 

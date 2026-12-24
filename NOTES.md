@@ -17975,3 +17975,64 @@ A cap this size halts a stuck probe late: eight hours after a two-minute baselin
 is the side to err on. A probe cut short sends every mutant to the whole suite, and a
 probe that runs first has no cap at all. `:probe_timeout` sets the bound directly, in
 either position.
+
+### Temporal predicates take the boundary neighbour (2026-12-24)
+
+`TemporalOrder` made one mutant of `Date.before?(a, b)`, the direction flip, on the
+strength of an analogy its moduledoc states and "Operand swaps the enclosing expression
+cannot observe" relies on: the predicates are `<` and `>` for calendar values. Relational
+gives `<` two mutants. The one missing here was `<=`, and it is the one whose kill needs a
+tie:
+
+|                                    | a < b | a = b | a > b |
+| ---------------------------------- | ----- | ----- | ----- |
+| `before?(a, b)`, the original      | true  | false | false |
+| `after?(a, b)`, the flip           | false | false | true  |
+| `not after?(a, b)`, the neighbour  | true  | true  | false |
+
+The flip differs from the original on the unequal columns and the neighbour on the middle
+one, so neither subsumes the other, and a suite with no equal pair killed every
+`temporal_order` mutant. No other family reached the tie: `Conditional` takes operators,
+not predicate calls, and the constants `ReturnValue` and `IfCondition` put there each
+differ from the original on an unequal column.
+
+**The spelling.** `not after?(a, b)`, not the equal `not before?(b, a)`, which evaluates
+the operands in the other order, and not `compare(a, b) != :gt`, which replaces the call
+the user wrote. Under a written negation nothing special is needed: in
+`not Date.after?(a, b)` the inner neighbour yields `not not Date.before?(a, b)`, which is
+`a < b`, the neighbour of `a <= b`. The diff shows the doubled `not`. Emitting the bare
+opposite at the `not` instead would read better, but a mutator is not told its parent, so
+the inner site would have to be withheld by `Analyze`, as the equality operators' are
+under a negation. Those are `Kernel` operators the walk already has clauses for. A clause
+for one family's calls is core knowing a family.
+
+**Captures.** `&Date.before?/2` keeps the flip alone: the recapture filter admits a call
+over the placeholders and the neighbour is a `not`. An `fn` could carry it, but such a
+capture is mostly a sorter, where the neighbour changes only the order of elements that
+compare equal, and two equal dates cannot be told apart. `&Date.before?(&1, cutoff)` is
+an ordinary body and takes both.
+
+**Where a tie cannot matter.** Two microsecond timestamps are almost never equal, so in
+`DateTime.before?(expires_at, DateTime.utc_now())` the neighbour is killable (a test can
+fix the clock) and usually not worth killing. It is emitted for all four modules anyway,
+as Relational emits `<=` for a `<` over monotonic time: the transform cannot tell a
+deadline that includes its day from an expiry nobody specified to the microsecond. The
+`boundary` label is what the user says it with.
+
+**A duplicate left in.** `Date.before?(d, ~D[2024-03-01])` now has two mutants that are
+one program: this one, and `DateTimeLiteral`'s day forward (`d < L + 1` is `d <= L` over
+whole days). Only for `Date`, only with the literal on the later side, and a comparison
+against a literal date is rare outside tests. Not worth an ownership rule.
+
+**The position probe warned.** `Site.Parenthesize` asks the parser how a replacement
+reads in the operator position it stands in. This is the first replacement that starts
+with `not` and can be the left operand of `in`, and the question `not x in y` is spelling
+Elixir deprecates, so the parser's warning went to stderr for source that held no such
+thing. The probe now parses with `emit_warnings: false`. The answer was already right:
+that position is parenthesized.
+
+Not done: `Date.compare(a, b) == :lt` has the same gap. `ConventionAtom` gives `== :gt`
+and Relational `!= :lt`, which is `>=` and dies to any test. The neighbour is `!= :gt`,
+the atom and the operator changed together, so it belongs to a mutation of the comparison
+conditioned on the `compare` beneath it, the shape OperandSwap's exclusions already
+recognise. A `case` over the three atoms would need `:eq` moved between clauses.

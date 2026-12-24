@@ -1769,8 +1769,8 @@ defmodule Mutare.TransformResolutionTest do
     end
   end
 
-  describe "TemporalOrder (before? ↔ after? call swaps)" do
-    test "swaps temporal ordering predicates, including pipe and alias forms, and compiles" do
+  describe "TemporalOrder (before? ↔ after? direction and boundary)" do
+    test "mutates temporal ordering predicates, including pipe and alias forms, and compiles" do
       source = """
       defmodule T do
         alias Date, as: D
@@ -1794,6 +1794,15 @@ defmodule Mutare.TransformResolutionTest do
       assert {"DateTime.before?(dt2)", "DateTime.after?(dt2)"} in pairs
       assert {"NaiveDateTime.after?(n1, n2)", "NaiveDateTime.before?(n1, n2)"} in pairs
       assert {"D.after?(d1, d2)", "D.before?(d1, d2)"} in pairs
+
+      # The boundary neighbour of each: the opposite predicate, negated. A piped one is
+      # negated whole, so its site is the pipe and not the stage.
+      assert {"Date.before?(d1, d2)", "not Date.after?(d1, d2)"} in pairs
+      assert {"Time.after?(t1, t2)", "not Time.before?(t1, t2)"} in pairs
+      assert {"dt1 |> DateTime.before?(dt2)", "not (dt1 |> DateTime.after?(dt2))"} in pairs
+      assert {"NaiveDateTime.after?(n1, n2)", "not NaiveDateTime.before?(n1, n2)"} in pairs
+      assert {"D.after?(d1, d2)", "not D.before?(d1, d2)"} in pairs
+      assert length(pairs) == 10
       assert_compiles(meta)
     end
   end
