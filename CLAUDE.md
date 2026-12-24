@@ -391,7 +391,8 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   `mutated_code` is rendered from the node by itself and spliced over `site.range`. Both halves
   have to hold: the range is the node's exact footprint (`Mutare.Transform.NodeRange` corrects
   Sourceror where it is not), and the text is parenthesized where its position would reread it
-  (`Mutare.Site.Parenthesize`, from the operator position `Resolve.OperandPositions` stamps).
+  (`Mutare.Site.Parenthesize`, from the operator position `Resolve.OperandPositions` stamps,
+  and from the user's own parentheses around a call the renderer writes bare).
   Check either with `SourcePatch.assert_patches/4`, never by string equality — NOTES "A
   replacement is rendered without its context". A mutant inside `&(…)` whose patch would change
   which placeholders the capture mentions has no such text in capture syntax, and is reported

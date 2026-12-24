@@ -7,9 +7,11 @@ defmodule Mutare.Site.Parenthesize do
   #   * it binds looser than what it replaced — `!(a == b)` → `a == b` beside a `|>` reads
   #     `a == (b |> …)`; `to_string(a + b) <> "!"` → `a + b <> "!"`;
   #   * it starts with a sign right after one — the `0.75` of `-0.75` → `-0.25` reads `--0.25`;
-  #   * it holds a `do`-block call the user had parenthesized, and the renderer, judging the
-  #     replacement alone, dropped the parentheses — `case 0 + (if … end) do` → `0 - if … end`,
-  #     which does not parse before the `case`'s own `do`, nor before a clause's `->`.
+  #   * it is, or holds, a call the renderer writes without call parentheses and the user had
+  #     parenthesized, and the renderer, judging the text alone, dropped the parentheses —
+  #     `case 0 + (if … end) do` → `0 - if … end`, which does not parse before the `case`'s own
+  #     `do`, nor before a clause's `->`; `f(a > -(if c, do: 1, else: 2), b)` →
+  #     `a >= -if c, do: 1, else: 2`, whose `do:` and `else:` the argument list after it takes.
   #   * it is a multi-expression block whose parentheses belonged to a wrapper that the mutation
   #     removed — `identity(!(t = b; b))` → `identity(t = b\nb)`, which does not parse.
   #
@@ -19,9 +21,12 @@ defmodule Mutare.Site.Parenthesize do
   # whether it parses to that operator applied to the replacement. So a statement, a call
   # argument, and a replacement that already fits (`a - b` for `a + b`, `x - -1`) stay bare.
   #
-  # The third does not: the places a bare `do`-block call cannot stand are many (a block call's
-  # head, a clause head, either side of an operator inside one), and the user's parentheses say
-  # they were in one. So the replacement is parenthesized wherever it stands.
+  # The third does not: the places such a call cannot stand bare are many (a block call's head,
+  # a clause head, an argument list, either side of an operator inside one), and the user's
+  # parentheses say they were in one. So the parentheses are kept where the user wrote them,
+  # wherever the node stands: inside the text by `keep_written/1`, before it is rendered — which
+  # the original's text needs as much as the replacement's — and around it by `in_position/3`,
+  # when the replacement is itself such a call.
   #
   # The fourth is the replacement itself: a multi-expression `__block__` renders as bare
   # statements, but can occupy one expression slot only inside parentheses. Parenthesizing it is
@@ -33,10 +38,33 @@ defmodule Mutare.Site.Parenthesize do
   # Limit: a binary operator is modelled with spaces around it, as `mix format` writes it.
   # `a-0` → `a--1` in unformatted source is not caught.
 
+  alias Mutare.AST
   alias Mutare.Transform.Resolve.OperandPositions
   alias Mutare.Transform.WrittenPipe
 
   @placeholder "mutare_operand"
+
+  @doc """
+  `node`, to be rendered, with the parentheses the user wrote around each call *beneath* it
+  that the renderer would otherwise write bare.
+
+  The node itself is left to `in_position/3`: its own parentheses lie outside its range.
+  """
+  @spec keep_written(Macro.t()) :: Macro.t()
+  def keep_written({form, meta, args}),
+    do: {keep_beneath(form), meta, keep_beneath(args)}
+
+  def keep_written(node), do: keep_beneath(node)
+
+  defp keep_beneath(node) do
+    Macro.postwalk(node, fn child ->
+      if written_bare?(child), do: grouped(child), else: child
+    end)
+  end
+
+  # A local call with an empty name is written as its argument in parentheses. Only the
+  # renderer sees it.
+  defp grouped(node), do: {:"", [], [node]}
 
   @doc """
   `code` — the rendering of `mutated`, which replaces `original` — parenthesized if it would
@@ -50,7 +78,7 @@ defmodule Mutare.Site.Parenthesize do
     written = WrittenPipe.written(original) || original
 
     if not parenthesized?(written) and
-         (misread_in_position?(code, written) or dropped_block_parentheses?(mutated) or
+         (misread_in_position?(code, written) or written_bare?(mutated) or
             exposed_expression_block?(mutated)),
        do: "(" <> code <> ")",
        else: code
@@ -94,33 +122,31 @@ defmodule Mutare.Site.Parenthesize do
          do: {:ok, Macro.prewalk(ast, &Macro.update_meta(&1, fn _meta -> [] end))}
   end
 
-  # --- a `do`-block call the user parenthesized ---------------------------------------------
+  # --- a call the user parenthesized, which the renderer writes bare -----------------------
 
-  # The replacement's own node included: when it was an operand of the original
-  # (`!(if … end)` → `if … end`), its parentheses lay inside the range and went with it. When it
-  # stands in the original's own slot, `in_position/3` never gets here — that slot is
-  # parenthesized, and stays so. Only an expression can be parenthesized — not a clause, nor a
-  # definition.
-  defp dropped_block_parentheses?({form, _meta, _args})
-       when form in [:->, :def, :defp, :defmacro, :defmacrop],
-       do: false
-
-  defp dropped_block_parentheses?({_form, _meta, _args} = mutated) do
-    {_mutated, found?} =
-      Macro.prewalk(mutated, false, fn node, found? ->
-        {node, found? or parenthesized_block?(node)}
-      end)
-
-    found?
+  # The parentheses are the user's (`:parens`); whether the renderer writes the call bare is
+  # the renderer's to say. A call with a `do` block it always does, local or remote, and the
+  # call records the block in its own meta. A call with no block it does for the names the
+  # formatter knows as written so — `if c, do: a`, `with … , do: …`, `raise E, "…"` — which is
+  # asked of the renderer rather than listed here: such a call starts with its name and a
+  # space. `(foo 1, 2)` comes back `foo(1, 2)`, and needs nothing.
+  defp written_bare?({form, meta, args} = call) when is_list(args) and args != [] do
+    Keyword.has_key?(meta, :parens) and
+      (Keyword.has_key?(meta, :do) or (local_name?(form, args) and rendered_bare?(form, call)))
   end
 
-  defp dropped_block_parentheses?(_node), do: false
+  defp written_bare?(_node), do: false
 
-  # Local or remote, a call records its parentheses and its block in its own meta.
-  defp parenthesized_block?({_form, meta, _args}),
-    do: Keyword.has_key?(meta, :parens) and Keyword.has_key?(meta, :do)
+  # A word that is no operator (`not`, `in`), and none of the forms that are no call.
+  defp local_name?(form, args) when is_atom(form) do
+    Macro.classify_atom(form) == :identifier and not Macro.operator?(form, length(args)) and
+      form not in [:__block__, :__aliases__, :fn]
+  end
 
-  defp parenthesized_block?(_node), do: false
+  defp local_name?(_form, _args), do: false
+
+  defp rendered_bare?(name, call),
+    do: call |> AST.to_string() |> String.starts_with?("#{name} ")
 
   # --- a multi-expression block whose wrapper owned its parentheses -------------------------
 

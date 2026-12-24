@@ -70,12 +70,14 @@ defmodule Mutare.TransformSourcePatchProperty do
             [:dynamic_arithmetic]
         end
 
-      # Two operands write arithmetic of their own (`:block`'s negation, the `n - n` in
-      # `:injected_pipe`'s helper): one more site where that family runs.
+      # Three operands write arithmetic of their own (the negation in `:block` and in
+      # `:parenthesized_keyword_call`, the `n - n` in `:injected_pipe`'s helper): one more
+      # site where that family runs.
       negation =
-        if recipe.operand in [:block, :injected_pipe] and :arithmetic in fixture.mutators,
-          do: [:arithmetic],
-          else: []
+        if recipe.operand in [:block, :injected_pipe, :parenthesized_keyword_call] and
+             :arithmetic in fixture.mutators,
+           do: [:arithmetic],
+           else: []
 
       # `:injected_pipe` carries a name-only `|>` route, which by design also governs Kernel's
       # pipes: the recipe's own stages are then read as that route says, not as direct calls.
@@ -96,6 +98,10 @@ defmodule Mutare.TransformSourcePatchProperty do
 
       assert Enum.any?(sites, &(&1.mutator == :relational and &1.original_code == "v > 0")) ==
                (recipe.operand == :captured_with)
+
+      # The condition that ends with a parenthesized keyword call keeps the parentheses.
+      assert Enum.any?(sites, &(&1.mutated_code == "n >= -(if n < 1, do: 1, else: 0)")) ==
+               (recipe.operand == :parenthesized_keyword_call)
 
       assert Enum.any?(sites, &(&1.mutator == :relational and &1.original_code == "n < 1"))
       true

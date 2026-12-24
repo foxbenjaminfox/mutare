@@ -258,8 +258,9 @@ defmodule Mutare.SourcePatchParensTest do
       end
       """
 
+      # The parentheses stay where they were written, around the call.
       sites = assert_patches(source, [:arithmetic], run: [3], run: [-3])
-      assert Enum.any?(sites, &String.starts_with?(&1.mutated_code, "(1 -"))
+      assert Enum.any?(sites, &(&1.mutated_code =~ ~r/\A1 -\s+\(/))
     end
 
     test "a remote do-block call the user parenthesized, in the head of a block call" do
@@ -279,8 +280,9 @@ defmodule Mutare.SourcePatchParensTest do
       end
       """
 
+      # The parentheses stay where they were written, around the call.
       sites = assert_patches(source, [:arithmetic], run: [3], run: [-3])
-      assert Enum.any?(sites, &String.starts_with?(&1.mutated_code, "(1 -"))
+      assert Enum.any?(sites, &(&1.mutated_code =~ ~r/\A1 -\s+\(/))
     end
 
     test "a do-block call the user parenthesized, under an operator in such a head" do
@@ -344,6 +346,74 @@ defmodule Mutare.SourcePatchParensTest do
       """
 
       assert [_ | _] = assert_patches(source, [:logical], run: [3], run: [-3])
+    end
+
+    test "a keyword `do:` call the user parenthesized, ending an argument others follow" do
+      # Bare, its `do:` and `else:` would be read with the arguments after them.
+      for operand <- [
+            "-(if a > 0, do: 10, else: 20)",
+            "-(with v <- a, do: v)",
+            "!(for v <- [a], do: v)"
+          ] do
+        source = """
+        defmodule Fixture do
+          def keep(kept, rest), do: {kept, rest}
+          def run(a), do: keep(a > #{operand}, a)
+        end
+        """
+
+        sites = assert_patches(source, [:relational], run: [3], run: [-30])
+
+        whole = Enum.filter(sites, &(&1.original_code == "a > #{operand}"))
+        assert Enum.map(whole, & &1.mutated_code) == ["a >= #{operand}", "a < #{operand}"]
+      end
+    end
+
+    test "a keyword `do:` call whose parentheses went with the operator around it" do
+      source = """
+      defmodule Fixture do
+        def keep(kept, rest), do: {kept, rest}
+        def run(a), do: keep(!(if a > 0, do: true, else: false), a)
+      end
+      """
+
+      sites = assert_patches(source, [:logical], run: [3], run: [-3])
+      assert Enum.map(sites, & &1.mutated_code) == ["(if a > 0, do: true, else: false)"]
+    end
+
+    test "a pinned keyword `do:` call, as a query macro's argument holds one" do
+      # A pin is legal only where a macro takes it, so the patch is checked as text: it is
+      # the source with the operator changed, and nothing else.
+      for call <- ["if true, do: 10, else: 20", "with {:ok, v} <- p, do: v", "for v <- xs, do: v"] do
+        source = """
+        defmodule Fixture do
+          def run(p, xs), do: keep(xs, p.views > ^(#{call}), limit: 1)
+        end
+        """
+
+        Mutare.Test.isolate_selector()
+
+        sites =
+          Mutare.Test.Metamutant.family_sites(source, [Mutare.Mutators.Relational], :relational)
+
+        assert Enum.map(sites, &patch(source, &1)) == [
+                 String.replace(source, "p.views >", "p.views >="),
+                 String.replace(source, "p.views >", "p.views <")
+               ]
+
+        assert Enum.all?(sites, &(&1.original_code == "p.views > ^(#{call})"))
+      end
+    end
+
+    test "a call the renderer closes itself keeps no parentheses of the user's" do
+      source = """
+      defmodule Fixture do
+        def run(a), do: (max a, 2) > a
+      end
+      """
+
+      sites = assert_patches(source, [:relational], run: [3], run: [1])
+      assert "max(a, 2) >= a" in Enum.map(sites, & &1.mutated_code)
     end
 
     test "a multi-expression block whose parentheses went with a negation" do

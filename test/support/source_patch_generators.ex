@@ -76,7 +76,8 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :anonymous_block,
       :capture,
       :hoisted_if,
-      :captured_with
+      :captured_with,
+      :parenthesized_keyword_call
     ]
 
   def spellings, do: [:direct, :piped, :grouped]
@@ -397,6 +398,11 @@ defmodule Mutare.Test.SourcePatchGenerators do
   # with a coverage record ahead of the `with` — in the one position that takes no block.
   defp operand(:captured_with),
     do: {"(&with(v when v > 0 <- &1, do: max(v, 20))).(F.tick(n, :left))", [], []}
+
+  # A keyword-`do:` call the user parenthesized, ending a condition its `if`'s own `do:`
+  # follows: the renderer writes that call bare, and the patch has to keep the parentheses.
+  defp operand(:parenthesized_keyword_call),
+    do: {"if(n > -(if n < 1, do: 1, else: 0), do: F.tick(n, :left), else: 0)", [], []}
 
   defp operand(:lazy_twice),
     do:

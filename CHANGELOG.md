@@ -166,6 +166,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written directly under `&`, as in `&with({:ok, v} when v > &2 <- &1, do: v)`, no longer
   stops the run. Mutare emitted a block under the capture operator, which Elixir rejects,
   and the run ended with "the metamutant failed to compile".
+- A survivor's patch keeps the parentheses written around a call that Elixir's formatter
+  prints without them. `f(a > -(if c, do: 10, else: 20), b)` with the `>` changed was
+  shown as `a >= -if c, do: 10, else: 20`, whose `do:` and `else:` the argument list
+  after it takes, so the patch did not compile. The same held for `with` and `for` in
+  keyword form, and for a pinned one in an Ecto query (`^(if …, do: …)`). The mutant that
+  ran was right; its text was not. Both the original and the changed code now keep those
+  parentheses where they were written. A parenthesized `do … end` call keeps its own as
+  well: `0 - (if … end)`, where the whole replacement used to be parenthesized instead.
 
 ## [0.6.1] - 2026-12-21
 

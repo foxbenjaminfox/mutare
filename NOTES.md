@@ -13249,7 +13249,9 @@ operator inside a clause head, which no single-slot model reproduces. The proper
 is in the node, not the position: the user parenthesized that call because it had to be, and
 the renderer, judging the replacement alone, dropped the parentheses. So a replacement that
 holds a node with both `:parens` and `:do` meta is parenthesized wherever it stands. It costs
-a redundant pair where the renderer did keep them; such operands are rare.
+a redundant pair where the renderer did keep them; such operands are rare. (Since replaced:
+the call keeps its own parentheses — "The user's parentheses stay around a call written
+bare".)
 
 A slot the user already parenthesized needs neither rule: the range stops inside those
 parentheses, so they survive the patch.
@@ -18463,4 +18465,44 @@ Nor moving the `if` hoist's fold here: it works, and its output would move.
 
 Tests: `transform_capture_test.exs`, describe "a construct whose delivery records coverage
 ahead of it, directly under `&`", and the `:captured_with` operand of
+`SourcePatchGenerators`.
+
+### The user's parentheses stay around a call written bare `[fixed]` (2026-12-24)
+
+Reported from mutare_ecto: `p.views > ^(if true, do: 10, else: 20)` with the `>` changed was
+recorded as `p.views >= ^if true, do: 10, else: 20`, which does not parse in the `from`. It
+needs neither Ecto nor a pin: the formatter writes a keyword-`do:` call bare under any unary
+operator and as an operator's right operand, when nothing follows it *in the node it was
+given*. In a Site something does follow — the rest of the argument list — and takes the
+`do:` and `else:`. `with` and `for` in keyword form are the same, and so is `raise E, "…"`.
+The metamutant was right.
+
+This is the third defect of "A replacement is rendered without its context", which its rule
+missed twice over. The rule recognised the call by `:parens` and `:do` meta, and a
+keyword-`do:` call has no `:do` meta. And it parenthesized the whole replacement, which
+cannot help where the whole is not an expression (a clause, a definition), and never reached
+`original_code`, rendered by the same renderer with the same parentheses dropped.
+
+Taken: the parentheses stay where the user wrote them. Before a Site's node is rendered,
+`Site.Parenthesize.keep_written/1` wraps each call beneath it that has `:parens` and that the
+renderer writes bare in a local call with an empty name, which the formatter prints as its
+argument in parentheses (the device `AST.Formatter.prepare/2` groups a unary operand with). The node
+itself is left out: its own parentheses lie outside its range, so `in_position/3` adds them
+only when the replacement was an operand of the original. Which calls the renderer writes
+bare is asked of the renderer — a `do`-block call always, otherwise one whose rendering
+starts with its name and a space — so `(foo 1, 2)` and a parenthesized `from` are left as
+`foo(1, 2)` and `from(…)`, with no list of names to keep in step with the formatter's.
+
+Cost: in a multi-line range the formatter lays the kept pair out as a call's (`(`, the block
+indented, `)` on a line of its own). A one-line range, where the diff is read token by token,
+is as the user wrote it.
+
+Not taken: extending the old rule to the keyword form (three lines; it reports
+`(p.views >= ^if true, do: 10, else: 20)`, parentheses the user never wrote, and leaves
+`original_code` and the non-expression roots as they were); and a parser probe for "can a
+comma follow this text", which cannot tell `x || raise E, "…"` as a statement from the same
+text as an argument, and would parenthesize the first.
+
+Tests: `source_patch_parens_test.exs`, the keyword `do:` cases of "a replacement that needs
+parentheses where it lands gets them", and the `:parenthesized_keyword_call` operand of
 `SourcePatchGenerators`.
