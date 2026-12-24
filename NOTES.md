@@ -1960,8 +1960,10 @@ and no `do:`/`end:` meta — so with the key left wrapped they reach
 normalizer into the value. The `case`'s size is beside the point: a *parsed*
 multi-line `case` under a keyword `do:` renders fine with keys intact, and this
 entry used to blame "multi-line" wrongly. (`block_wrap/1` is a separate
-workaround; its doc carries the reason.) Metamutant only; the report is
-unaffected.
+workaround; its doc carries the reason.) That is the metamutant. A report
+patch keeps the key the source wrote, and where it holds a rebuilt value
+under one the value is normalized ahead: "A capture that loses a
+placeholder is reported as the `fn` it stands for".
 
 Unwrapping `:"Elixir.Post"` made a named binding in `mutare_ecto` an alias.
 Ecto inspects the syntax, so the query broke even without a shadowing alias.
@@ -14585,9 +14587,8 @@ inverse every reader of the spelling goes through), pipe and stage stripped of t
 stamps, and the `|>` clause resolves the operator in the environment now in force: `Kernel`'s
 desugars it again and stamps it again, so an unrelated `alias` beside a pipe reproduces the
 written walk's stamping (the retained environments alone differ, `forget/1` shows the terms
-equal — node identities aside for a grouped pipe, whose continuation's spelling copy of the
-remaining stage takes the pipe's identity, as `WrittenPipe.direct/2` gave the direct call in
-the stage's place); another's takes the bare-call walk with its own route, and the node is then a `|>`
+equal even for grouped pipes now that each stage keeps its node id). Another operator
+takes the bare-call walk with its own route, and the node is then a `|>`
 call routed `[:raw, :raw]`, which the binding reader reads as making no write — the gate
 withholds the candidate. A node the stamp rode onto that `|>` cannot pipe into — a mutator's
 operator or literal on the offered meta — has no written pipe (`WrittenPipe.stage?/2`) and is
@@ -16875,11 +16876,10 @@ whole group. The match says nothing about changes to a callee, imports, tests or
 macro expansion. An earlier kill helps decide where to spend time. It cannot
 supply a result to a report, a gate or the coverage probe.
 
-Count positions in the written tree even when two nodes share a resolved
-ID. `WrittenPipe.direct/2` gives a rewritten call the pipe's ID. Restoring the
-pipe leaves that ID on both the pipe and its stage. If a route keeps the pipe
-intact instead, the IDs differ. Counting distinct IDs would shift the positions
-of everything after the pipe and could move a kill between identical literals.
+Count positions in the written tree, including both a pipe and its stage.
+The two used to share an ID after resolution, while a route that kept the pipe
+intact left them distinct. Counting distinct IDs could shift the positions of
+everything after the pipe and move a kill between identical literals.
 
 `Rerun.Fragments` collects these keys on the count pass. The current directives
 apply separately. A rerun in a file with directives needs the same attribution and
@@ -17889,11 +17889,15 @@ that did not compile, for a pinned `Enum.map(fields, &{&1, 5})`. In-place delive
 case, because the selector stands inside the `&` and its other branch mentions every
 placeholder.
 
-So `Collect.keep_capture/3` compares the placeholders of the written capture with those of
-the rebuilt one and, where they differ, writes the capture as the `fn` it abbreviates, of the
-written arity. Dropping the mutant instead would have made collect mutate less than core does
-on the same code outside a DSL, which is the one thing its parity contract forbids. The
-parameters are named `mutare_capture1…`, underscored where the body no longer reads them.
+So where a rebuild's capture no longer mentions the placeholders the written one does,
+collect writes the capture as the `fn` it abbreviates. Dropping the mutant instead would
+have made collect mutate less than core does on the same code outside a DSL, which is the
+one thing its parity contract forbids. The first version (`Collect.keep_capture/3`) compared
+the two captures' placeholders after the rebuild, kept the written arity and named the
+parameters `mutare_capture1…`. A Site inside a capture turned out to need the same `fn`,
+with an attribution and an arity that comparison cannot give, so both now come from
+`Analyze.CaptureForm`: "A capture that loses a placeholder is reported as the `fn` it
+stands for".
 
 ### Sourceror has no range for an empty quoted charlist (2026-12-22)
 
@@ -18200,3 +18204,198 @@ idiom) or a variable. The attribute's value is compile-time and pruned whole, an
 at the call is not a literal, so the family offers nothing there. Reaching it would mean
 carrying attribute values to their reads, which is a transform feature, not this family's.
 Interpolated formats, `~s` formats and HEEx templates are out for the same kind of reason.
+
+### A capture that loses a placeholder is reported as the `fn` it stands for (2026-12-22)
+
+`Enum.filter(xs, &(&1 > 3))` with the comparison forced to `true` ran correctly and was
+reported as `&(true)`, which does not compile. The metamutant puts its selector inside the
+capture, beside a branch that still mentions `&1`, so the capture it compiles keeps its
+arity whichever mutant is active. The Site patched only the comparison's span, and `&` reads
+its arity off the placeholders it finds. Three outcomes, one condition — the patch changes
+the *set* of placeholders the capture mentions:
+
+- none left (`&(true)`, `&{}`, `&[]`, `&%{}`): not a capture, a compile error;
+- a gap (`&(true and &2 < 5)`): refused, `&2` cannot be defined without `&1`;
+- the highest dropped (`&foo(&1, true)` for `&foo(&1, bar(&2) > 3)`): compiles, at arity 1.
+
+The third is the one a string comparison of `mutated_code` could never show, and the worst:
+the diff is a valid program, and a different one from the mutant that ran.
+
+**An in-place selector stays inside the capture.** Capture syntax cannot say "a function of two
+arguments that ignores the second", so such a mutant is reported over the whole capture as
+what `&` expands to: `fn arg1, _ -> foo(arg1, true) end`. `Analyze.CaptureForm.annotate/2`
+runs where `Analyze` has finished an expression capture's body (both clauses: `&(…)` and
+the `& &1 / 2` one that only looks like `&fun/arity`), visits every candidate attached
+beneath it, and records the written capture beside the narrow edit. Selection and
+classification still see the narrow edit, including for the return tail of an inner
+`fn`. So does `ImportWitness`, which needs the import stamp on a guard's removed call.
+Widening the candidate's edit during analysis lost that compile-time check.
+
+It is a pass over finished candidates, and not a fact threaded to where each is built,
+because candidates are built in a dozen places and a capture's body can hold any node-local
+kind (an in-place replacement, a forced `if` condition, a guard of a `fn`, `case` or `with`
+clause, a dropped `rescue` clause, a host's fragment). One walk over the three delivery keys
+cannot forget a kind.
+
+**The arity belongs to the emitted body.** In `&(&1 > 7)`, a custom mutant replacing
+`7` with `&2` makes even the forced comparison a function of two arguments. Ignore,
+poison-skip or deselect that mutant and it takes one again. `ClaimState` decides
+delivery from the narrow Site and waits until emission leaves the capture to render
+the patch. It carries the resolved variant so the producer classifies it just once.
+The count pass needs no such patch. Deferred hydration replays the file's selection
+and poison skips, since a different set of branches can change the patch for the
+same id. A custom mutant introducing a placeholder can change the baseline's arity
+too. The compiled test compares each active mutant to its patch separately.
+
+**Collection rebuilds the function.** A host receives one rebuilt expression per
+mutant from `Mutare.Analyze.collect_expression/3`. No selector remains inside
+the rebuilt capture to keep its arity. `CaptureForm.patch/2` returns
+`{:capture, arity}` alongside the report whenever collection needs a `fn`.
+Even if the report cannot locate a synthetic fragment, collection knows the
+path to the hosting call. It substitutes the lowered call there and binds
+the remaining placeholders at that arity.
+
+Using the report's `fn` for execution skipped the host's `wrap` and `splice`.
+In `&{&1, inner(&2 > 0)}`, the host can return `true` for the selector branch
+and attribute the change to `^true`, the syntax its DSL requires. The report
+applies that checked edit. Collection splices the wrapped branch under the
+pin just as the host directs, even when its wrapper has no place in the diff.
+
+**Deciding needs no location; restating does.** Whether the set changes is arithmetic over
+placeholder occurrences: the capture's, less the replaced node's, plus the replacement's.
+The `fn` body needs the replaced node found in the capture. An in-place candidate carries
+the offered node and the whole replacement. A binding macro keeps both when re-homed as
+`MacroPattern`. A resolved pipe occupies one node, so the complete call replaces it.
+A host can instead relay the edit of just the stage into a capture where the pipe
+is still written out. Overwriting the stage's id with the pipe's made that edit
+replace the whole pipe. In `&{&1, hosted(&1 |> Map.get(:x, &2))}` the first `&1`
+hid the loss of the second from the placeholder check. `WrittenPipe.direct/2`
+now keeps the stage's id on the call. `Resolve.nid/1` reads the operator's id
+from the pipe stamp until restoring the stage removes that stamp.
+
+A hosted keyword list or pair has no id of its own. Its children's metadata
+identifies the entire fragment. If the host attributes the edit to a single
+value, only the attributed replacement belongs at that value. Substituting
+the entire list there nested the list inside itself.
+
+For a node a walk rebuilt without an id, the report's footprint can locate it only when
+the report describes that same node. The substituted body must then
+mention exactly the placeholders the arithmetic predicted, or the node found was not the
+one replaced. Substitution keeps a replacement tagged, since a mutator may
+return the literal atom `:delete`.
+
+**Keyword pairs carry syntax.** Both the report's substitution and collection's
+rebuild use `Analyze.Syntax` to change a pair. A fresh atom replacing an
+interpolated key needs the keyword marker or the collected function renders
+`[:mutare => arg2]`. A wrapped atom key tells Elixir's formatter to skip the
+value, so a newly quoted `case` inside `&[ok: &1 > 0]` reached the formatter
+without its block metadata and crashed. Normalize the changed value with
+Sourceror's escaping convention. Unwrapping the key as the metamutant does
+would give the host a second edit in the collected tree. `AST.Formatter`
+keeps a source key in a snippet for the same reason, and takes a wrapped key
+with no line for a generated one, which it wraps again. The normalizer's own
+keys (a block's `do`) take the line they are given, so the value is
+normalized on its key's line. Under a generated key nothing is normalized
+ahead: the boundary already has that value visited. The normalizer is
+`Code.Normalizer.normalize/2`, which Elixir does not document: the formatter's
+own first pass, with this signature and `:escape` option in every release from
+1.13 through 1.20. Nothing public runs it without also rendering. A release
+that drops it fails the `--warnings-as-errors` compile on that CI row.
+
+Deleting the last pair can also delete an argument. Sourceror gives
+`foo(k: &1)` a bare list and `foo([k: &1])` a block around the list.
+After dropping the pair the first calls `foo()`, the second `foo([])`.
+
+**An index is syntax.** The parser gives `&2` a bare integer, but Sourceror
+wraps the integer in `&(2)` and `& 2`. The same reader counts and substitutes
+both forms. The body, guard and pattern walks leave the index alone. Offering
+it as a literal let an integer mutant turn a placeholder into a nested capture
+or change the arity of every branch.
+
+**Two forms lose positions in the parse.** A bare index loses its spelling
+(`&01`, `&0x1`). A parenthesized `not`, `!` or `not in` gains a synthetic
+block and loses the innermost pair's positions. While stamping operands,
+`NodeRange` recovers the token width and each block's pair of parentheses
+from the source, working inside out. In `&(!(!&01))` each end tells us where
+to start looking for the next, past whitespace, comments and escaped newlines.
+Restoring the pair in `:parens` also gives `(!a) == (!b)` its opening parenthesis.
+Recovering only the closing one left the patch `(true`.
+
+In `&((&1 || %{})[:x] not in [1])` the negation begins at the receiver's
+opening parenthesis. The parser turns bracket access into `Access.get/2`, so
+`NodeRange` follows its first argument to find that opening. Starting inside
+the receiver hid the outer pair and left an extra `)` after the patched function.
+If the access begins a stepped range, the same search has to follow the
+first of the three operands in `first..last//step` to reach the receiver.
+
+Standalone collection can run the same pass given `%{source: source}`.
+With just the tree, `&01` and `&1` look identical. Where either edge depends
+on a lost token or parenthesis, collection returns the rebuilt node with
+`nil` attribution. A delimiter further out can still settle the range.
+Fields keep enough information even on their own. `NodeRange` measures the
+name plus any delimiters and escaped quotes. Inspecting the atom and
+deducting a colon loses the quotes in `&1."Active"` and a character in
+`&1.true`, `&1.false` and `&1.nil`.
+
+Both recoveries read the source at a position, and a position's column is the
+tokenizer's, which is no offset into its line once the line holds a grapheme
+of several code points ("A range's columns are two counts, and a report reads
+them as bytes"). A combining accent in an identifier put every later column of
+the line past its text, sometimes past the placeholder token entirely. So
+`NodeRange` asks `Report.Columns` for the bytes a position stands at, reads the
+source there, and records what it finds as the tokenizer would have: a
+placeholder's end as its start plus the width of its token, a parenthesis at
+the column of its token (`Columns.column/3`). The first version translated
+every column of the tree to graphemes before reading (`Resolve.SourceColumns`),
+with its own reading of where the tokenizer starts a grapheme afresh. Master
+then took the other course, columns left as parsed and translated where the
+source is read, and two translations do not compose.
+The file transform has the full tree already. Standalone collection needs the
+complete source: the tokens before the supplied subtree decide its columns.
+
+**No mutant is withheld.** The first version dropped what it could not restate (a
+deletion, a node not found, a placeholder beyond the written arity), on the model of
+`Candidate.Eligibility.gate/2`. That precedent does not carry: the gate withholds a mutant
+whose *program* cannot be written, and these run correctly. A deletion is restated as the
+capture without its clause (a replacement Site that keeps the deletion's classification,
+`Report.restated/4`), and a wider replacement as a `fn` of the arity it makes. What is left
+is a node nowhere in the capture — an adapter's synthetic attribution with a range of its
+own choosing. That mutant runs, keeps its narrow diff, and its Site carries a note saying
+the diff is not valid as written and what arity ran (`Report.noted/2`, added to the
+producer's note). A macro can also consume capture syntax with arbitrarily large
+placeholder indices. Above the BEAM arity limit the Site gets a note and no parameter
+names are generated. The same bound applies before synthesizing arguments to probe
+a reference capture.
+
+**The spelling.** Parameters are `arg1`…, numbered as the placeholders were, `_` for one
+the mutant no longer reads, under a prefix no variable of the body bears (`capture_arg1`
+beside a body that reads `arg1`). Any name chosen for a placeholder could capture a variable.
+Further collisions use numbered prefixes (`capture_0_arg1`, …). Repeating `capture_`
+could exceed the BEAM atom length limit after 32 collisions with legal names.
+`&f(&1)` compiling to the external `&f/1`, equal by MFA where a
+`fn` is not, is no objection: that shape mentions every placeholder, in order, and is
+exactly what is never restated. A nested capture cannot be written, but one inside a
+*replacement* becomes legal under `fn`; neither placeholder reader enters one.
+
+**Rejected: patching the text and re-reading it.** A Site is by definition text over a
+range, so "patch the capture's source, parse it, respell it" would be total with no
+locating at all. Reports hold no source, and the range has to be right in the scan's lazy
+mode, where no text is rendered.
+
+**Why the tests had missed it.** `SourcePatchGenerators` had no capture with placeholders.
+It has one now (`:capture`, with `conditional` enabled so placeholders are dropped), crossed
+with every other dimension; `capture_form_test.exs` holds the named shapes.
+
+**Found beside it, and left.** Both are older than this change and neither is about
+placeholders:
+
+- A hoisted `if` condition's decision mutant is reported as the condition replaced by
+  `true` (`if v = f(x), do: v` → `if true, do: v`), which does not compile where the body
+  reads the binding: the metamutant keeps the hoisted `v = f(x)`, the report drops it.
+  `Conditions`' comment calls that diff faithful. Inside a capture the restated `fn`
+  inherits the same body.
+- A guarded `with` clause as the *direct* argument of a capture
+  (`&with({:ok, v} when v > &2 <- &1, do: v)`) is emitted with its coverage record before
+  it, a block under `&`, which the compiler rejects. `Analyze`'s capture clause folds the
+  one block analysis manufactures there (the condition hoist); this one is emission's
+  (`ClauseGuardEmit`).

@@ -95,6 +95,33 @@ defmodule Mutare.Runner.HydrateTest do
     assert result.site.original_code =~ "z * 3"
   end
 
+  test "hydration uses only live branches to determine capture arity", %{root: root} do
+    File.write!(Path.join(root, "lib/a.ex"), """
+    defmodule A do
+      def f, do: &(&1 >
+        7)
+    end
+    """)
+
+    opts = [mutators: [Mutare.Test.WidensCaptureArity, :conditional], defer_site_code: true]
+    context = Run.Context.new(opts)
+    schema = Schema.build(root, context)
+    [widener | _] = schema.sites
+    recovered = Schema.rebuild(schema, MapSet.new([widener.id]))
+    focused = Schema.build(root, Run.Context.new([lines: [{"lib/a.ex", 2}]] ++ opts))
+
+    for {build, expected} <- [
+          {schema, "fn _, _ -> true end"},
+          {recovered, "fn _ -> true end"},
+          {focused, "fn _ -> true end"}
+        ] do
+      cache = Hydrate.maybe_new(build, context)
+      site = Enum.find(build.sites, &(&1.variant == ["true"]))
+      result = Hydrate.result(cache, %Result{site: site, status: :survived})
+      assert result.site.mutated_code == expected
+    end
+  end
+
   test "leaves a non-displayed result deferred", %{schema: schema, hydrate: hydrate} do
     [site] = schema.sites
 

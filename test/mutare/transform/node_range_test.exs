@@ -3,6 +3,7 @@ defmodule Mutare.Transform.NodeRangeTest do
 
   alias Mutare.Test.SourcePatch
   alias Mutare.Transform.NodeRange
+  alias Mutare.Transform.Resolve.OperandPositions
 
   # The first arg's literal node from `foo(<literal>)`, so each atom is followed by
   # a `)` — the character the over-wide range used to eat.
@@ -39,6 +40,81 @@ defmodule Mutare.Transform.NodeRangeTest do
   test "is a passthrough for a non-atom node" do
     node = arg_node("1 + 2")
     assert NodeRange.get(node) == Sourceror.get_range(node)
+  end
+
+  test "a written placeholder and each enclosing negation end before the next argument" do
+    for token <- ~w[&1 &01 &0_1 &0x01 &0b01 &0o01 &(1)] ++ ["& 1"],
+        depth <- 0..4 do
+      operand = Enum.reduce(1..depth//1, token, fn _, inner -> "(!#{inner})" end)
+      capture = "& &2 > 0 and " <> operand
+      source = "foo(#{capture}, next)"
+      {:foo, _, [node, _]} = source |> Sourceror.parse_string!() |> OperandPositions.stamp(source)
+
+      assert NodeRange.get(node).end == [line: 1, column: 5 + String.length(capture)]
+    end
+  end
+
+  test "a leading negation starts after the previous argument, even across comments" do
+    for newline <- ["\n", "\r\n"],
+        gap <- ["", " ; ", "\\\n", " # comment (\n # another (\n "],
+        operand <- ["!x", "not x", "(!x) not in xs"] do
+      source = ~s|foo("(#", (#{gap}#{operand}) == y, next)| |> String.replace("\n", newline)
+
+      {:foo, _, [_, node, _]} =
+        source |> Sourceror.parse_string!() |> OperandPositions.stamp(source)
+
+      assert Mutare.Report.patch_range(source, NodeRange.get(node), "v") == ~s|foo("(#", v, next)|
+    end
+  end
+
+  test "a quoted field ends after its closing quote, independently of how the atom inspects" do
+    for field <- [
+          ~S("Active"),
+          "'Active'",
+          ~S("a\"b"),
+          ~S("a\nb"),
+          "\"a\nb\"",
+          "\"👍🏽\"",
+          "\"\u0301\""
+        ] do
+      source = "foo(x.#{field}, next)"
+      {:foo, _, [node, _]} = source |> Sourceror.parse_string!() |> OperandPositions.stamp(source)
+      assert Mutare.Report.patch_range(source, NodeRange.get(node), "v") == "foo(v, next)"
+    end
+  end
+
+  test "combining marks in names and at string boundaries shift later parser columns" do
+    name = "cafe\u0301"
+
+    for prefix <- [
+          name,
+          "q\u0301",
+          "#{name}.#{name}()",
+          "[#{name}: :#{name}]",
+          ~s(["#{name}": "#{name}"]),
+          ~s(#{name} = "👍🏽"),
+          ~s(#{name} = "\u0301\#{#{name}}\u0301"),
+          ~s(["\u0301": :"\u0301"]),
+          ~s|~s(\u0301#{name})|,
+          ~s|~s("\u0301}\u0301)|,
+          ~s|~s(\u0301a\\)\u0301\\)\u0301)|,
+          ~s|"a\nb\\"\u0301"|,
+          ~s|"\#{\n#{name}}\u0301"|
+        ] do
+      capture = "&(!&0x01)"
+      start = "foo(#{prefix}, "
+      source = start <> capture <> ", next)"
+
+      {:foo, _, [_, node, _]} =
+        source |> Sourceror.parse_string!() |> OperandPositions.stamp(source)
+
+      assert Mutare.Report.patch_range(source, NodeRange.get(node), "v") == start <> "v, next)"
+    end
+  end
+
+  test "a missing placeholder token leaves the parser's node alone" do
+    node = Sourceror.parse_string!("&01")
+    assert {^node, _} = NodeRange.restore_positions(node, {"abc", fn -> node end})
   end
 
   # A sigil whose body escapes its closing delimiter (`\/` in `~r/…/`) is stored

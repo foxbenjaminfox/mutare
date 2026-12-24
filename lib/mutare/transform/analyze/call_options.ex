@@ -78,6 +78,21 @@ defmodule Mutare.Transform.Analyze.CallOptions do
 
   def keyword_pairs(_arg), do: :error
 
+  @doc "The sole shorthand option of a call, if deleting it would remove an argument."
+  @spec sole_option(Macro.t()) :: {Macro.t(), Macro.t()} | nil
+  def sole_option({form, _meta, args}) when is_list(args) do
+    # Explicit brackets put a __block__ around the list. Neither that block
+    # nor a tuple ending in a keyword list is a call with an option to drop.
+    with true <- call_form?(form),
+         [{_, _} = pair] <- List.last(args) do
+      pair
+    else
+      _ -> nil
+    end
+  end
+
+  def sole_option(_node), do: nil
+
   # A genuine call: a remote `Foo.bar(…)` (`{:., …}` form) or a local/operator call (an
   # atom form), minus the data/structural forms that also reach the generic runtime
   # clause and could carry a keyword-list-shaped trailing element without being a call.

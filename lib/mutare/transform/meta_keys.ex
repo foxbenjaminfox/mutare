@@ -68,6 +68,7 @@ defmodule Mutare.Transform.MetaKeys do
   #   * `:mutare_bindings`         — `{bound on entry, referenced after}` of a binding node (Bindings, read by SelectorDelivery + Eligibility.gate)
   #   * `:mutare_selector`         — marks a selector `case` the emit built           (Render.selector_case, read back by Render)
   #   * `:mutare_operand_of`       — the operator position a node was written in      (Resolve.OperandPositions, read by Site.Parenthesize)
+  #   * `:mutare_written_end`      — the end of a token or parenthesized operand lost in parsing (NodeRange)
   #   * `:mutare_written_pipe`     — the meta of the `|>` a call was written as, before Resolve made it the direct call (WrittenPipe.direct/2; WrittenPipe.written/1 rebuilds the pipe from it)
   #   * `:mutare_pipe_group`       — operator metadata needed to undo a right-nested pipe rotation (WrittenPipe)
   #   * `:mutare_pipe_continuation` — remaining stages around a synthetic prefix, for complete source patches (WrittenPipe)
@@ -78,6 +79,7 @@ defmodule Mutare.Transform.MetaKeys do
     {:pipe_group_key, :mutare_pipe_group, :render},
     {:pipe_continuation_key, :mutare_pipe_continuation, :render},
     {:operand_of_key, :mutare_operand_of, :render},
+    {:written_end_key, :mutare_written_end, :render},
     {:nid_key, :mutare_nid, :render},
     {:marks_key, :mutare_marks, :render},
     {:mark_call_key, :mutare_mark_call, :call_resolution},

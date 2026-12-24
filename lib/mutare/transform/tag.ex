@@ -27,6 +27,7 @@ defmodule Mutare.Transform.Tag do
 
   alias Mutare.{AST, Mutator}
   alias Mutare.Mutator.Dispatch
+  alias Mutare.Transform.Analyze.CaptureForm
   alias Mutare.Transform.Candidate.Report
   alias Mutare.Transform.{Calls, KeywordRouting, Meta, NodeRange, StructuralForms, Suppression}
 
@@ -121,6 +122,7 @@ defmodule Mutare.Transform.Tag do
   defp tag_walk(node, acc, mutators) do
     cond do
       Meta.skipped?(node) -> {node, acc}
+      CaptureForm.placeholder_index(node) -> offer_target(node, acc, mutators)
       StructuralForms.foreign_kernel_form?(node) -> tag_generic(node, acc, mutators)
       true -> tag_walk_form(node, acc, mutators)
     end
@@ -472,9 +474,9 @@ defmodule Mutare.Transform.Tag do
 
   # The pattern walk's entry, honouring a call-level `:skip` the same way `tag_walk/3` does — a
   # head pattern is walked by the resolver too, so a skipped call in it is an inert leaf
-  # there as well.
+  # there as well. As in a guard, the index in `&(2)` is part of the placeholder.
   defp tag_pattern_targets(node, acc, mutators, context) do
-    if Meta.skipped?(node),
+    if Meta.skipped?(node) or is_integer(CaptureForm.placeholder_index(node)),
       do: {node, acc},
       else: tag_pattern_form(node, acc, mutators, context)
   end

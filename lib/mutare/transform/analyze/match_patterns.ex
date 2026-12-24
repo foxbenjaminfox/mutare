@@ -187,8 +187,18 @@ defmodule Mutare.Transform.Analyze.MatchPatterns do
       {pattern, range, export, used} ->
         export = export_with_scope(export, raw_node, raw_node)
 
+        structural = PatternStructure.mutators(env.mutators)
+
         pattern_candidates =
-          macro_pattern_candidates(pattern, range, export, used, rebuild_mutant, env)
+          for {mutator, mutated} <- PatternStructure.node_mutations(pattern, used, structural) do
+            %Candidate.MacroPattern{
+              mutator: mutator,
+              report: Candidate.Report.replace(pattern, mutated, range),
+              export: export,
+              original: raw_node,
+              mutant_expr: rebuild_mutant.(mutated)
+            }
+          end
 
         {analyzed, call_candidates} = rehome_call_mutations(analyzed, export)
 
@@ -214,7 +224,7 @@ defmodule Mutare.Transform.Analyze.MatchPatterns do
   defp rehome_written_call_mutations(node, export) do
     {inplace, node} = take_inplace_candidates(node)
 
-    call_candidates = Enum.map(inplace, &call_mutation_candidate(&1, export, &1.mutated))
+    call_candidates = Enum.map(inplace, &call_mutation_candidate(&1, export))
     {node, call_candidates}
   end
 
@@ -237,30 +247,14 @@ defmodule Mutare.Transform.Analyze.MatchPatterns do
   # a tagged whole-call mutation on a binding-escaping macro call keep their note and label on
   # the `Mutare.Site` — the latter is what a `[family:label]` directive matches on, so dropping
   # it would leave the mutant unsuppressable.
-  defp call_mutation_candidate(%Candidate.InPlace{} = ip, export, mutant_expr) do
+  defp call_mutation_candidate(%Candidate.InPlace{} = ip, export) do
     %Candidate.MacroPattern{
       mutator: ip.mutator,
       report: ip.report,
       export: export,
-      mutant_expr: mutant_expr
+      original: ip.original,
+      mutant_expr: ip.mutated
     }
-  end
-
-  # The structural pattern mutants (swap/wildcard) for an already-discovered escaping pattern,
-  # given its shared `export`/`range`/`used` (from `pattern_export_context/1`). Empty when no
-  # structural family is enabled or the pattern admits none — the whole-call re-homing
-  # (`rehome_call_mutations/2`) is then the only source of `MacroPattern` candidates.
-  defp macro_pattern_candidates(pattern, range, export, used, rebuild_mutant, env) do
-    pattern
-    |> PatternStructure.node_mutations(used, PatternStructure.mutators(env.mutators))
-    |> Enum.map(fn {mutator, mutated} ->
-      %Candidate.MacroPattern{
-        mutator: mutator,
-        report: Candidate.Report.replace(pattern, mutated, range),
-        export: export,
-        mutant_expr: rebuild_mutant.(mutated)
-      }
-    end)
   end
 
   # The shared discovery for a pattern whose bindings *escape* and are re-exported through a

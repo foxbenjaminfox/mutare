@@ -355,15 +355,16 @@ defmodule Mutare.Transform.Candidate do
     # attributed edit when re-homed from InPlace; `export` is the shared `{vars}` tuple (built from the pattern's
     # `bound_var_names`, so every branch and the outer match agree — plus what the call's
     # other positions bind, `destructure([x, y], v = f())`, read through the scope stamped on
-    # the call: `Analyze.MatchPatterns.export_with_scope/3`); `mutant_expr` is the
-    # *raw* macro call (or `|>` pipe) with the mutated pattern substituted — what the mutant
-    # branch runs (the baseline branch runs the *emitted* call so nested mutations in the
+    # the call: `Analyze.MatchPatterns.export_with_scope/3`). `original` and `mutant_expr`
+    # are the complete calls, including any piped operand. Capture restatement needs both
+    # even when the report names only the stage. The mutant branch runs `mutant_expr`
+    # (the baseline branch runs the *emitted* call so nested mutations in the
     # value arg still fire). Only bound-set-preserving mutations are admitted (swaps always;
     # wildcards forced *thin*), so the export is consistent across branches. Recorded as an
     # `:in_place` `Mutare.Site`, like `MatchPattern`.
     #
     # The structural swap/wildcard source sets no note or variant tag, but the **whole-call
-    # re-home** (`Analyze.MatchPatterns.call_mutation_candidate/3`, turning a `mutate`-built
+    # re-home** (`Analyze.MatchPatterns.call_mutation_candidate/2`, turning a `mutate`-built
     # `Candidate.InPlace` on a binding-escaping macro call into this kind) takes the InPlace's
     # whole `report`, its note *and* variant tag included — so a tagged whole-call mutation on a
     # `:binding_pattern` macro keeps the label a `[family:label]` directive filters on (without
@@ -373,11 +374,12 @@ defmodule Mutare.Transform.Candidate do
             mutator: Mutare.Mutator.Spec.t(),
             report: Mutare.Transform.Candidate.Report.t(),
             export: Macro.t(),
+            original: Macro.t(),
             mutant_expr: Macro.t()
           }
 
-    @enforce_keys [:report]
-    defstruct [:mutator, :report, :export, :mutant_expr]
+    @enforce_keys [:mutator, :report, :export, :original, :mutant_expr]
+    defstruct @enforce_keys
   end
 
   defmodule Hosted do

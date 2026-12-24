@@ -48,9 +48,9 @@ defmodule Mutare.Runner.Hydrate do
     options = schema.snapshot.context.options
 
     files =
-      for %{rel: file, source: source, rendered: %{start_id: start_id}} <- schema.snapshot.files,
+      for %{rel: file, source: source, rendered: %{} = rendered} <- schema.snapshot.files,
           into: %{},
-          do: {file, {:source, source, start_id}}
+          do: {file, {:source, source, rendered.start_id, rendered.emit_ids, rendered.skip_ids}}
 
     {:ok, cache} = Agent.start_link(fn -> {options, files} end)
     cache
@@ -119,8 +119,9 @@ defmodule Mutare.Runner.Hydrate do
 
   defp lookup({options, files}, file, id) do
     case Map.fetch!(files, file) do
-      {:source, source, start_id} ->
-        {:render, source, Schema.render_opts(options, file, start_id)}
+      {:source, source, start_id, emit_ids, skip_ids} ->
+        opts = Schema.render_opts(options, file, start_id)
+        {:render, source, [emit_ids: emit_ids, skip_ids: skip_ids] ++ opts}
 
       {:rendered, codes} ->
         Map.get(codes, id)

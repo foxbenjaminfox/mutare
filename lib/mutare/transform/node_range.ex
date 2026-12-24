@@ -2,9 +2,9 @@ defmodule Mutare.Transform.NodeRange do
   @moduledoc """
   `Sourceror.get_range/1`, corrected where its answer would corrupt a survivor's reported
   location or diff: surrounding parentheses, a leading parenthesized callee, a last argument
-  that ends its node, a clause's parenthesized arguments, a literal that spans lines, a
-  bitstring's over-counted end, an escaped-delimiter under-count, and an empty single-quoted
-  charlist, for which it has no answer.
+  that ends its node, a field, a clause's parenthesized arguments, a literal that
+  spans lines, a bitstring's over-counted end, an escaped-delimiter under-count, and an
+  empty single-quoted charlist, for which it has no answer.
 
   **Surrounding parentheses.** Sourceror extends a parenthesized node's range over the
   parentheses written around it. The text a `Mutare.Site` renders for that node never includes
@@ -28,6 +28,16 @@ defmodule Mutare.Transform.NodeRange do
   from its last argument, down the right spine and through a trailing keyword list to its
   last value, until it meets a node that has a closing token. That end replaces Sourceror's,
   so a correction made to the argument reaches every node the argument ends.
+
+  Two forms require the source. The parser discards the token of a placeholder
+  like `&0x1`, and the innermost parentheses around a negation like `(!x)`.
+  `Resolve.OperandPositions` recovers both in post-order so each operand's
+  extent is known when looking for the next pair of parentheses.
+
+  **A field.** Sourceror measures a field by inspecting its atom and deducting
+  the colon. That loses a character in `row.true`, `row.false` and `row.nil`,
+  whose atoms inspect without a colon. It can also lose the quotes in
+  `row."Active"` or add escapes the author never wrote.
 
   **A clause's parenthesized arguments.** The parser records the parentheses around a `->`
   clause's arguments (`fn (a, b) -> a end`, `fn () -> 1 end`) under the key it uses for
@@ -82,6 +92,183 @@ defmodule Mutare.Transform.NodeRange do
   See NOTES "A replacement is rendered without its context" and "Report diff fidelity for
   interpolated strings that escape the quote".
   """
+
+  alias Mutare.Report.Columns
+
+  @written_end Mutare.Transform.MetaKeys.written_end_key()
+  # The source's columns and the parser's comments are each read on first use.
+  # Only positions survive on the AST.
+  @typep source ::
+           {String.t() | Columns.t() | nil, (-> Macro.t()) | %{pos_integer() => String.t()}}
+
+  @doc false
+  @spec restore_positions(Macro.t(), source()) :: {Macro.t(), source()}
+  def restore_positions(node, {nil, _} = source), do: {node, source}
+
+  def restore_positions(node, {text, comments} = source) do
+    case lost_position(node) do
+      :placeholder ->
+        columns = columns(text)
+        {restore_placeholder(node, columns), {columns, comments}}
+
+      {:negation, negation} ->
+        restore_parens(node, negation, {columns(text), comments})
+
+      nil ->
+        {node, source}
+    end
+  end
+
+  # A position's column is the tokenizer's, which is no offset into its line: the source
+  # is read at one through `Mutare.Report.Columns`, in bytes, and a position found there
+  # is recorded as the column the tokenizer gives it.
+  defp columns(source) when is_binary(source), do: Columns.new(source)
+  defp columns(columns), do: columns
+
+  # A standalone collector may have only the AST. Follow the same spines
+  # that supply the range, stopping at a recorded pair of parentheses.
+  @doc false
+  @spec known_range?(Macro.t()) :: boolean()
+  def known_range?(node), do: known_start?(node) and known_end?(node)
+
+  defp known_start?(node) do
+    case left_child(Mutare.Transform.WrittenPipe.written(node) || node) do
+      nil ->
+        true
+
+      child ->
+        surrounding_parens(child) != [] or
+          (not match?({:negation, _}, lost_position(child)) and known_start?(child))
+    end
+  end
+
+  defp known_end?({_, meta, _} = node) when is_list(meta) do
+    cond do
+      meta[@written_end] ->
+        true
+
+      lost_position(node) ->
+        false
+
+      child = right_child(Mutare.Transform.WrittenPipe.written(node) || node) ->
+        Enum.any?(surrounding_parens(child), & &1[:closing]) or known_end?(child)
+
+      true ->
+        true
+    end
+  end
+
+  defp known_end?(_node), do: true
+
+  defp lost_position({:&, _, [index]}) when is_integer(index), do: :placeholder
+
+  # A synthetic block around `!`, `not` or `not in` stands for one pair of
+  # parentheses. Further layers already have their own positions.
+  defp lost_position({:__block__, meta, [{op, _, [_]} = negation]}) when op in [:not, :!] do
+    unless meta[:line] || meta[:parens], do: {:negation, negation}
+  end
+
+  defp lost_position(_node), do: nil
+
+  # The parser has already read one integer adjacent to the ampersand.
+  # Measure its token (base prefix and separators included) without parsing
+  # it again. A spaced or parenthesized integer keeps its own :token.
+  defp restore_placeholder({_, meta, _} = node, columns) do
+    with line when is_integer(line) <- meta[:line],
+         start = [line: line, column: meta[:column]],
+         {from, from} = Columns.offsets(columns, %{start: start, end: start}),
+         [{0, width}] <-
+           Regex.run(~r/\A&[0-9][0-9a-zA-Z_]*/, rest(columns, line, from), return: :index) do
+      put_end(node, line, meta[:column] + width)
+    else
+      _ -> node
+    end
+  end
+
+  # Restore the parser's usual :parens entry so both spines see the same
+  # pair. A comparison such as (!a) == (!b) needs both outer edges.
+  defp restore_parens(node, negation, {columns, _} = source) do
+    with [_ | _] = start <- leading_start(negation),
+         [_ | _] = finish <- trailing_end(negation),
+         {from, to} = Columns.offsets(columns, %{start: start, end: finish}),
+         {:ok, closing} <- closing_paren(columns, finish[:line], to),
+         prefix = binary_part(Columns.line(columns, start[:line]), 0, from),
+         {:ok, opening, source} <- opening_paren(source, start[:line], prefix) do
+      parens = [closing: position(columns, closing)] ++ position(columns, opening)
+      {Macro.update_meta(node, &Keyword.put(&1, :parens, parens)), source}
+    else
+      _ -> {node, source}
+    end
+  end
+
+  defp position(columns, {line, byte}),
+    do: [line: line, column: Columns.column(columns, line, byte)]
+
+  defp rest(columns, line, byte) do
+    text = Columns.line(columns, line)
+    binary_part(text, byte, byte_size(text) - byte)
+  end
+
+  defp put_end({form, meta, args}, line, column),
+    do: {form, [{@written_end, [line: line, column: column]} | meta], args}
+
+  # `prefix` is what its line holds before the operand. The parenthesis is the last thing
+  # before it but whitespace, a statement terminator, comments and escaped line breaks.
+  defp opening_paren({columns, comments} = source, line, prefix) do
+    trimmed =
+      prefix |> String.trim_trailing() |> String.replace_suffix(";", "") |> String.trim_trailing()
+
+    cond do
+      String.ends_with?(trimmed, "(") ->
+        {:ok, {line, byte_size(trimmed) - 1}, source}
+
+      trimmed == "" and line > 1 ->
+        previous = columns |> Columns.line(line - 1) |> String.replace_suffix("\r", "")
+        {code, comments} = before_comment(previous, line - 1, comments)
+        opening_paren({columns, comments}, line - 1, String.replace_suffix(code, "\\", ""))
+
+      true ->
+        :error
+    end
+  end
+
+  # Only when crossing a line with a possible comment do we need the
+  # parser's reading of '#'. It may be inside a string before the opener.
+  defp before_comment(text, line, comments) when is_map(comments) do
+    {String.replace_suffix(text, Map.get(comments, line, ""), ""), comments}
+  end
+
+  defp before_comment(text, line, tree) do
+    if String.contains?(text, "#") do
+      {_, comments} = Sourceror.Comments.extract_comments(tree.())
+      before_comment(text, line, Map.new(comments, &{&1.line, &1.text}))
+    else
+      {text, tree}
+    end
+  end
+
+  # Skip whitespace, a statement terminator, comments and escaped line
+  # breaks. A parenthesis in a comment is never a delimiter.
+  defp closing_paren(columns, line, byte) do
+    if line > Columns.line_count(columns) do
+      :error
+    else
+      rest = rest(columns, line, byte)
+      trimmed = rest |> String.trim_leading() |> String.replace_prefix(";", "")
+      trimmed = String.trim_leading(trimmed)
+
+      cond do
+        String.starts_with?(trimmed, ")") ->
+          {:ok, {line, byte + byte_size(rest) - byte_size(trimmed)}}
+
+        trimmed in ["", "\\", "\\\r"] or String.starts_with?(trimmed, "#") ->
+          closing_paren(columns, line + 1, 0)
+
+        true ->
+          :error
+      end
+    end
+  end
 
   @doc "Like `Sourceror.get_range/1`, with the corrections the moduledoc lists."
   @spec get(Macro.t()) :: Sourceror.Range.t() | nil
@@ -191,12 +378,17 @@ defmodule Mutare.Transform.NodeRange do
   defp leading_start(_node), do: nil
 
   # The child a node's source text begins with, where that is not the node's own head.
+  # In `receiver[key]` the parser supplies Access.get and puts the receiver in argument 0.
+  defp left_child({{:., _, [Access, :get]}, _, [receiver, _key]}), do: receiver
+
   defp left_child({{:., _dot_meta, [left | _name]}, _meta, args}) when is_list(args), do: left
 
   # `left not in right` is parsed as `not(in(left, right))`, but the `not`
   # metadata starts after the left operand. Its source begins at the membership.
   # For prefix `not (left in right)`, the earlier prefix still wins.
   defp left_child({:not, _meta, [{:in, _, _} = membership]}), do: membership
+
+  defp left_child({:..//, _meta, [first, _last, _step]}), do: first
 
   defp left_child({operator, _meta, [left, _right]}) when is_atom(operator),
     do: if(Macro.operator?(operator, 2), do: left)
@@ -224,7 +416,8 @@ defmodule Mutare.Transform.NodeRange do
 
   defp trailing_end({_form, meta, _args} = node) when is_list(meta) do
     inner =
-      with nil <- trailing_end(right_child(node)),
+      with nil <- meta[@written_end],
+           nil <- trailing_end(right_child(node)),
            %Sourceror.Range{end: finish} <- node |> own_range() |> correct(node) do
         finish
       end
@@ -285,6 +478,17 @@ defmodule Mutare.Transform.NodeRange do
   # the node sits in, so the range stops inside them, however many layers or however spaced.
   defp unparenthesized({form, meta, args}), do: {form, Keyword.delete(meta, :parens), args}
   defp unparenthesized(node), do: node
+
+  defp correct(%Sourceror.Range{} = range, {:&, meta, [index]}) when is_integer(index),
+    do: %{range | end: meta[@written_end] || range.end}
+
+  defp correct(%Sourceror.Range{} = range, {{:., _, [_, field]}, meta, []}) when is_atom(field) do
+    if meta[:no_parens] do
+      %{range | end: field_end(meta, Atom.to_string(field), meta[:delimiter])}
+    else
+      range
+    end
+  end
 
   # A sigil: `{:sigil_x, meta, [{:<<>>, _, segments}, modifiers]}`. The head also
   # admits a plain `call(<<…>>, [..])` of the same shape, so `sigil_range/4`
@@ -347,6 +551,20 @@ defmodule Mutare.Transform.NodeRange do
   end
 
   defp correct(range, _node), do: range
+
+  defp field_end(meta, name, nil),
+    do: [line: meta[:line], column: meta[:column] + String.length(name)]
+
+  # As in a quoted atom, the tokenizer has collapsed each escaped delimiter.
+  defp field_end(meta, name, quote) do
+    lines = String.split(name, "\n")
+    last = List.last(lines)
+    line = meta[:line] + length(lines) - 1
+
+    start = if line == meta[:line], do: meta[:column] + 1, else: 1
+
+    [line: line, column: start + String.length(last) + occurrences(last, quote) + 1]
+  end
 
   defp literal_text(literal) when is_binary(literal), do: literal
   defp literal_text(literal) when is_atom(literal), do: Atom.to_string(literal)

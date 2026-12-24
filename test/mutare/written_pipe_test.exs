@@ -8,15 +8,16 @@ defmodule Mutare.WrittenPipeTest do
   alias Mutare.Transform.{Meta, MetaKeys, Resolve, WrittenPipe}
 
   @internal MetaKeys.all()
+  @except_ids @internal -- [MetaKeys.nid_key()]
 
   defp parsed(code), do: Sourceror.parse_string!(code)
   defp resolved(code), do: code |> parsed() |> Resolve.annotate()
 
-  # The tree less Mutare's own stamps; meta is a keyword list, whose order nothing promises.
+  # Compare written node ids too. A relayed stage edit must find the same node after resugaring.
   defp comparable(ast) do
     Macro.prewalk(ast, fn
       {form, meta, args} when is_list(meta) ->
-        {form, meta |> Keyword.drop(@internal) |> Map.new(), args}
+        {form, meta |> Keyword.drop(@except_ids) |> Map.new(), args}
 
       other ->
         other
@@ -46,7 +47,8 @@ defmodule Mutare.WrittenPipeTest do
       call = resolved(unquote(code))
 
       refute Macro.prewalker(call) |> Enum.any?(&match?({:|>, _meta, _operands}, &1))
-      assert call |> WrittenPipe.resugar() |> comparable() == comparable(parsed(unquote(code)))
+      written = unquote(code) |> parsed() |> Resolve.NodeIds.stamp()
+      assert call |> WrittenPipe.resugar() |> comparable() == comparable(written)
     end
   end
 

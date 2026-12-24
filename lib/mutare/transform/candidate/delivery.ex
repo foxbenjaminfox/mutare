@@ -178,20 +178,6 @@ defmodule Mutare.Transform.Candidate.Delivery do
     do:
       raise(ArgumentError, "#{inspect(c.__struct__)} records its Sites per mutant in HostedEmit")
 
-  # A return constant carries no producer labels and records no AST forms.
-  defp build_site(
-         :return_value,
-         id,
-         %{report: %Report{edit: {:replace, original, mutated}, range: range}} = c,
-         file,
-         {render?, summary?}
-       ),
-       do:
-         Site.return_value(id, file, range, original, mutated, c.mutator,
-           render?: render?,
-           summary?: summary?
-         )
-
   # A lifted deletion is a whole function clause dropped, recorded under `clause_drop` with no
   # producing spec of its own.
   defp build_site(
@@ -219,8 +205,18 @@ defmodule Mutare.Transform.Candidate.Delivery do
       {:in_place, {:delete, original}, :delete} ->
         Site.in_place_drop(id, file, range, original, c.mutator, opts)
 
+      {:return_value, {:replace, original, mutated}, {:replace, classified, classified_as}} ->
+        opts = Keyword.put(opts, :classified, {classified, classified_as})
+        Site.return_value(id, file, range, original, mutated, c.mutator, opts)
+
       {:in_place, {:replace, original, mutated}, {:replace, classified, classified_as}} ->
         opts = Keyword.put(opts, :classified, {classified, classified_as})
+        Site.in_place(id, file, range, original, mutated, c.mutator, opts)
+
+      # A deletion restated as a wider replacement (`Report.restated/4`): patched as the
+      # replacement it is, labelled as the deletion it makes.
+      {:in_place, {:replace, original, mutated}, :delete} ->
+        opts = Keyword.put(opts, :classified, :delete)
         Site.in_place(id, file, range, original, mutated, c.mutator, opts)
 
       {:lifted, {:replace, original, mutated}, {:replace, classified, classified_as}} ->

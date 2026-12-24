@@ -63,7 +63,7 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
                Delivery.classify_node_candidates([%Candidate.MatchPattern{report: report()}])
 
       assert {:macro_pattern, [%Candidate.MacroPattern{}]} =
-               Delivery.classify_node_candidates([%Candidate.MacroPattern{report: report()}])
+               Delivery.classify_node_candidates([macro_pattern()])
     end
 
     test "rejects candidates owned by dedicated non-node-local emit paths" do
@@ -98,7 +98,7 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
         {%Candidate.FnClause{report: report()}, :fn_clause},
         {%Candidate.ReceiveClause{report: report()}, :receive_clause},
         {%Candidate.MatchPattern{report: report()}, :match_pattern},
-        {%Candidate.MacroPattern{report: report()}, :macro_pattern},
+        {macro_pattern(), :macro_pattern},
         {%Candidate.Lifted{report: report()}, :lifted},
         {%Candidate.PatternStructure{report: report()}, :lifted},
         {%Candidate.GuardDrop{report: report()}, :lifted},
@@ -144,7 +144,7 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
             %Candidate.ReceiveClause{mutator: spec(), report: report()},
             %Candidate.ClauseGuard{mutator: spec(), report: report()},
             %Candidate.MatchPattern{mutator: spec(), report: report()},
-            %Candidate.MacroPattern{mutator: spec(), report: report()},
+            macro_pattern(),
             %Candidate.RescueNarrow{mutator: spec(), report: report()}
           ] do
         site = Delivery.site(7, candidate, "lib/x.ex", {true, false})
@@ -165,7 +165,7 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
       attribution = %{Mutare.Mutator.Mutation.at_drop(inner) | position: position}
       report = Candidate.Report.new(original, original, range, attribution, variant: :drop)
       in_place = in_place(original: original, mutated: original, report: report)
-      rehomed = %Candidate.MacroPattern{report: report, mutator: spec()}
+      rehomed = macro_pattern(in_place)
 
       for candidate <- [in_place, rehomed] do
         site = Delivery.site(7, candidate, "lib/x.ex", {true, false})
@@ -299,6 +299,16 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
   end
 
   defp report, do: Candidate.Report.replace(op(:>=), op(:>), @range)
+
+  defp macro_pattern(candidate \\ in_place()) do
+    %Candidate.MacroPattern{
+      mutator: candidate.mutator,
+      report: candidate.report,
+      export: {:x, [], nil},
+      original: candidate.original,
+      mutant_expr: candidate.mutated
+    }
+  end
 
   defp in_place(opts \\ []) do
     original = Keyword.get(opts, :original, op(:>=))

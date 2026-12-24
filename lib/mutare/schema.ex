@@ -740,7 +740,16 @@ defmodule Mutare.Schema do
         Mutare.Transform.transform_string_with_sites(job.source, opts)
 
       verify_count!(job.rel, next_id - job.start_id, job.count)
-      {job.rel, %Rendered{start_id: job.start_id, metamutant: meta, dispatch_var: var}, sites}
+
+      output = %Rendered{
+        start_id: job.start_id,
+        metamutant: meta,
+        dispatch_var: var,
+        emit_ids: job.emit_ids,
+        skip_ids: for(site <- sites, site.poisoned, into: MapSet.new(), do: site.id)
+      }
+
+      {job.rel, output, sites}
     rescue
       other -> {:raise, other, __STACKTRACE__}
     catch
@@ -961,9 +970,9 @@ defmodule Mutare.Schema do
 
   The `:start_id` must be the schema's recorded `:start_ids` entry for `file` —
   the pre-filter origin of its id range — so the re-rendered sites line up with
-  the original scan even when the selection or `:max_mutants` narrowed `:sites`. `:skip_ids` and
-  `:render_site_code` are intentionally left to `Mutare.Transform.render_sites/2`;
-  neither changes the id-to-code mapping.
+  the original scan even when the selection or `:max_mutants` narrowed `:sites`.
+  Hydration also passes the file's `:emit_ids` and `:skip_ids` so a capture sees
+  exactly the branches it had at compile time.
   """
   @spec render_opts(Options.t(), String.t(), pos_integer()) :: keyword()
   def render_opts(%Options{} = options, file, start_id) do

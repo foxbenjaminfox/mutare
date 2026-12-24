@@ -520,10 +520,10 @@ defmodule Mutare.Transform do
 
     # A mutator's located warning (`Diagnostics.warn_at/3`) names this file and yields to its
     # directives.
-    {transformed, ctx} =
+    {transformed, %Ctx{claim: %ClaimState{pending: []}} = ctx} =
       Mutare.Transform.Diagnostics.in_source(config.file, directives, fn ->
         ConfigMatches.with_islands(ctx.claim.sink, inputs.call_routes, fn record ->
-          annotated = annotate_tree(parsed, inputs, record)
+          annotated = annotate_tree(parsed, source, inputs, record)
           ctx = record_count_facts(ctx, annotated, inputs.call_routes)
           transform_node(annotated, ctx)
         end)
@@ -600,7 +600,7 @@ defmodule Mutare.Transform do
   # classifies each module's functions by return shape and stamps a unit-returning function's leaf
   # tails, so the analyzer treats them as non-positions (after `Resolve`, so the stamp survives).
   # Last, `Bindings` stamps the scope facts the selector export and delivery gate read.
-  defp annotate_tree(parsed, %Inputs{config: config} = inputs, on_resolve) do
+  defp annotate_tree(parsed, source, %Inputs{config: config} = inputs, on_resolve) do
     expanded =
       if inputs.expand_uses,
         do: Uses.annotate(parsed, inputs.extensions),
@@ -610,6 +610,7 @@ defmodule Mutare.Transform do
 
     with_behaviours
     |> Resolve.annotate(inputs.call_routes,
+      source: source,
       warnings: config.warnings,
       file: config.file,
       marks: inputs.marks,
@@ -1264,6 +1265,10 @@ defmodule Mutare.Transform do
 
   # The post step: a module-scope node only restores the depth (it carries no candidates);
   # every other node runs the id-assigning emit.
+  defp emit_node({:&, _, [body]} = capture, ctx) when not is_integer(body) do
+    emit_one(capture, Ctx.update_claim(ctx, &ClaimState.finish_capture(&1, capture)))
+  end
+
   defp emit_node(current, ctx) when ctx.scope.module_depth > 0 do
     if module_scope?(current),
       do: {current, Ctx.update_scope(ctx, &%{&1 | module_depth: &1.module_depth - 1})},

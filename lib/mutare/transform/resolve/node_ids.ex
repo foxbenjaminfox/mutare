@@ -1,7 +1,7 @@
 defmodule Mutare.Transform.Resolve.NodeIds do
   @moduledoc false
 
-  alias Mutare.Transform.MetaKeys
+  alias Mutare.Transform.{Meta, MetaKeys}
 
   @nid_key MetaKeys.nid_key()
 
@@ -9,7 +9,12 @@ defmodule Mutare.Transform.Resolve.NodeIds do
   The stable node id stamped by the resolve pre-pass, or `nil` for nodes with no metadata.
   """
   @spec get(Macro.t()) :: non_neg_integer() | nil
-  def get({_form, meta, _args}) when is_list(meta), do: Keyword.get(meta, @nid_key)
+  def get({_form, meta, _args} = node) when is_list(meta) do
+    # A direct call stands for the whole pipe until WrittenPipe restores its stage.
+    pipe_meta = Meta.written_pipe_meta(node)
+    pipe_meta[@nid_key] || meta[@nid_key]
+  end
+
   def get(_node), do: nil
 
   @doc """

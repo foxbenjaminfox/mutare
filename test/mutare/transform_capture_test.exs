@@ -419,7 +419,10 @@ defmodule Mutare.TransformCaptureTest do
           mutators: [Mutare.Mutators.IfCondition]
         )
 
-      assert sites |> Enum.map(& &1.original_code) |> Enum.uniq() == ["{:ok, v} = fetch(&1)"]
+      # The condition holds the capture's only placeholder, so forcing it is reported over
+      # the capture, as a `fn` (`Mutare.Transform.Analyze.CaptureForm`).
+      assert sites |> Enum.map(& &1.original_code) |> Enum.uniq() ==
+               ["&if({:ok, v} = fetch(&1), do: v, else: :none)"]
 
       [{mod, _}] = assert_compiles(meta)
       Selector.put(Selector.baseline())

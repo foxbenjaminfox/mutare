@@ -127,6 +127,29 @@ defmodule Mutare.SourcePatchParensTest do
              )
   end
 
+  test "a comparison includes the parentheses around each negated operand" do
+    source = ~S"""
+    defmodule Fixture do
+      def run(a, b), do: (!a) == (!b)
+      def prefix(a, b), do: ( not a ) == b
+      def membership(a, b), do: (a not in [b]) == false
+      def multiline(a, b), do: ( # ignore this (
+        !a
+      ) == (!b)
+    end
+    """
+
+    sites =
+      assert_patches(source, [:conditional],
+        run: [true, false],
+        prefix: [false, true],
+        membership: [1, 2],
+        multiline: [false, true]
+      )
+
+    assert Enum.any?(sites, &(patch(source, &1) =~ "def run(a, b), do: true"))
+  end
+
   test "a call with no closing token ends where its last argument ends" do
     # `abs (x)` and `Keyword.get [a: x], :a, (0)` have no `)` of their own: the node ends at
     # its last argument's. A range that stops inside it leaves that `)` behind (`nil)`).

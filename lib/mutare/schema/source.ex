@@ -9,7 +9,8 @@ defmodule Mutare.Schema.Source do
 
   defmodule Rendered do
     @moduledoc false
-    @enforce_keys [:start_id, :metamutant, :dispatch_var]
+    # Hydration needs the same branches as the build. They determine capture arities.
+    @enforce_keys [:start_id, :metamutant, :dispatch_var, :emit_ids, :skip_ids]
     # Local ids the full render withheld for an ignore or compile failure.
     # They retire earlier observations even beyond a selection or stream cap.
     defstruct @enforce_keys ++ [inactive_ids: []]
@@ -18,6 +19,8 @@ defmodule Mutare.Schema.Source do
             start_id: pos_integer(),
             metamutant: String.t(),
             dispatch_var: atom(),
+            emit_ids: MapSet.t(pos_integer()) | nil,
+            skip_ids: MapSet.t(pos_integer()),
             inactive_ids: [pos_integer()]
           }
   end

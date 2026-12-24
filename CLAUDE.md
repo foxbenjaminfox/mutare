@@ -393,7 +393,11 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   Sourceror where it is not), and the text is parenthesized where its position would reread it
   (`Mutare.Site.Parenthesize`, from the operator position `Resolve.OperandPositions` stamps).
   Check either with `SourcePatch.assert_patches/4`, never by string equality — NOTES "A
-  replacement is rendered without its context". Patch through `Report.patch_range/3`, never
+  replacement is rendered without its context". A mutant inside `&(…)` whose patch would change
+  which placeholders the capture mentions has no such text in capture syntax, and is reported
+  over the whole capture as a `fn` (`Mutare.Transform.Analyze.CaptureForm`, which drops no
+  mutant — NOTES "A capture that loses a placeholder is reported as the `fn` it stands
+  for"). Patch through `Report.patch_range/3`, never
   `Sourceror.patch_string/2` itself, which misplaces a range in a CRLF source, indents the
   lines of a string inside a multi-line replacement, and slices a line by graphemes. A
   range's columns are not graphemes, nor one count: anything that reads source at a range

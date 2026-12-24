@@ -33,7 +33,7 @@ defmodule Mutare.TransformSourcePatchProperty do
       # A silent loss of the targeted delivery must not make this property vacuous.
       delivered =
         sites
-        |> Enum.reject(&(&1.mutator in [:relational, :host_filter, :unwrap]))
+        |> Enum.reject(&(&1.mutator in [:relational, :conditional, :host_filter, :unwrap]))
         |> Enum.map(& &1.mutator)
 
       # `:declaration_skipped` and `:declarations_skipped` skip `destructure/2` itself, the
@@ -84,6 +84,11 @@ defmodule Mutare.TransformSourcePatchProperty do
       # The hosted fragment's mutants are the host's own, woven inside the DSL call.
       assert Enum.any?(sites, &(&1.mutator == :host_filter)) == (recipe.operand == :hosted)
       assert Enum.any?(sites, &(&1.mutator == :unwrap)) == (recipe.operand == :block)
+
+      # The capture's placeholder-dropping mutants are reported as the `fn` it stands for.
+      assert Enum.count(sites, &String.starts_with?(&1.mutated_code, "fn ")) ==
+               if(recipe.operand == :capture, do: 3, else: 0)
+
       assert Enum.any?(sites, &(&1.mutator == :relational and &1.original_code == "n < 1"))
       true
     rescue

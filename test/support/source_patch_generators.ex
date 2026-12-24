@@ -73,7 +73,8 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :decomposed_name,
       :marked_string,
       :repeated_do,
-      :anonymous_block
+      :anonymous_block,
+      :capture
     ]
 
   def spellings, do: [:direct, :piped, :grouped]
@@ -172,6 +173,7 @@ defmodule Mutare.Test.SourcePatchGenerators do
       case recipe.operand do
         :hosted -> [HostMutator]
         :block -> [SourcePatchUnwrapMutator]
+        :capture -> [:conditional]
         _other -> []
       end
 
@@ -375,6 +377,13 @@ defmodule Mutare.Test.SourcePatchGenerators do
     do:
       {"((fn value, _block -> value end).(left = F.tick(n, :left)) do\n            :unused\n          end)",
        ["left"], []}
+
+  # A capture whose placeholders a mutant can drop: `conditional` forces the comparison,
+  # leaving a gap in the numbering (`&1` gone), or the whole conjunction, leaving a lower
+  # arity as well (`&3` gone) — a patch that is no capture of three arguments, so the Site
+  # restates the whole capture as a `fn`.
+  defp operand(:capture),
+    do: {"(&(if &1 > 1 and &3, do: F.tick(&2, :left), else: 0)).(divisor, n, enabled)", [], []}
 
   defp operand(:lazy_twice),
     do:

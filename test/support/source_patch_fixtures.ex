@@ -86,6 +86,19 @@ defmodule Mutare.Test.ForeignCharlistSigil do
   defmacro sigil_c(_text, _modifiers), do: :foreign
 end
 
+defmodule Mutare.Test.WidensCaptureArity do
+  @moduledoc "Introduces a placeholder with either a bare or a wrapped index."
+  @behaviour Mutare.Mutator
+
+  @impl true
+  def name, do: :widens_arity
+
+  @impl true
+  def mutate({:__block__, _meta, [7]}), do: [{:&, [], [2]}]
+  def mutate({:__block__, _meta, [8]}), do: [{:&, [], [Mutare.AST.literal(2)]}]
+  def mutate(_node), do: []
+end
+
 defmodule Mutare.Test.SourcePatchDynamicMutator do
   @moduledoc """
   Supply retained-, moved- and dropped-operand candidates on a dynamic `div/2` call, which

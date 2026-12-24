@@ -18,15 +18,17 @@ defmodule Mutare.Transform.Candidate.Report do
   #
   # An attribution is the one edit core takes on a mutator's word: nothing checks that the
   # clause it names changes as the returned node does. `delivered` keeps that node beside
-  # such an edit, for a reader that has to tell two mutants apart and not only describe one
-  # (`Mutare.Rerun.Fragments`). Every other edit is the delivery, and leaves it `nil`.
+  # such an edit for `Mutare.Rerun.Fragments`. The tag lets CaptureForm distinguish
+  # an adapter attributing a literal `nil` from an edit without an adapter attribution.
   alias Mutare.AST
   alias Mutare.Mutator.Mutation
   alias Mutare.Mutator.Mutation.Attribution
   alias Mutare.Transform.{Diagnostics, NodeRange, WrittenPipe}
 
   @enforce_keys [:edit, :range, :position, :classification]
-  defstruct @enforce_keys ++ [note: nil, variant: nil, delivered: nil]
+  # Keep the edit intact for ImportWitness. Only after emission can the reporting
+  # side read the enclosing capture's arity and decide whether to widen the patch.
+  defstruct @enforce_keys ++ [note: nil, variant: nil, delivered: nil, capture: nil]
 
   @type edit :: {:replace, Macro.t(), Macro.t()} | {:delete, Macro.t()}
   @type t :: %__MODULE__{
@@ -36,7 +38,8 @@ defmodule Mutare.Transform.Candidate.Report do
           classification: {:replace, Macro.t(), Macro.t()} | :delete,
           note: String.t() | nil,
           variant: Mutation.variant(),
-          delivered: Macro.t() | nil
+          delivered: {:attributed, Macro.t()} | nil,
+          capture: Mutare.Transform.Analyze.CaptureForm.t() | nil
         }
 
   @typedoc "The producer's `:note` and production-time `:variant` tag, both optional."
@@ -91,10 +94,30 @@ defmodule Mutare.Transform.Candidate.Report do
     end
   end
 
+  @doc """
+  The same mutation, reported as `original` (spanning `range`) replaced by `mutated` — a
+  wider edit that says what the report's own could not say where it stands
+  (`Mutare.Transform.Analyze.CaptureForm`). The position the Site is keyed at, what its
+  variant is classified from (a deletion stays one) and the producer's labels stay those of
+  the edit it restates.
+  """
+  @spec restated(t(), Macro.t(), Macro.t(), Sourceror.Range.t()) :: t()
+  def restated(%__MODULE__{} = report, original, mutated, range) do
+    true = valid_range?(range)
+    %{report | edit: {:replace, original, mutated}, range: range}
+  end
+
+  @doc "The report with `note` added to whatever note its producer left."
+  @spec noted(t(), String.t()) :: t()
+  def noted(%__MODULE__{note: nil} = report, note), do: %{report | note: note}
+
+  def noted(%__MODULE__{note: existing} = report, note),
+    do: %{report | note: "#{existing}; #{note}"}
+
   # Core derives a written stage's attribution from the node itself, so that edit is the
   # delivery too.
   defp standing_for(report, _mutated, true), do: report
-  defp standing_for(report, mutated, false), do: %{report | delivered: mutated}
+  defp standing_for(report, mutated, false), do: %{report | delivered: {:attributed, mutated}}
 
   @doc "The source nodes the edit names: the original and its replacement, or the deleted node."
   @spec nodes(t()) :: [Macro.t()]
@@ -125,7 +148,7 @@ defmodule Mutare.Transform.Candidate.Report do
 
   # Collection relays a checked report through the public mutation boundary. A host may
   # enlarge its carrier, so attachment checks containment again in that new carrier.
-  @spec attribution(t()) :: Attribution.t()
+  @spec attribution(t()) :: Attribution.t() | nil
   def attribution(%__MODULE__{} = report) do
     at =
       case report.edit do
@@ -133,9 +156,13 @@ defmodule Mutare.Transform.Candidate.Report do
         {:delete, original} -> Mutation.at_drop(original)
       end
 
-    # An insertion has no span to override. Its range alone locates it on the next relay.
-    position = unless insertion?(report.range), do: report.position
-    %{at | range: report.range, position: position}
+    # Without source a standalone AST can give a plausible but truncated
+    # range. The rebuild still stands, but callers cannot patch that span.
+    if NodeRange.known_range?(at.original) do
+      # An insertion has no span to override. Its range alone locates it on the next relay.
+      position = unless insertion?(report.range), do: report.position
+      %{at | range: report.range, position: position}
+    end
   end
 
   @point_inside "Point Mutation.at/2 (or at_drop/1) at a clause inside the returned node."

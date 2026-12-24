@@ -22,7 +22,8 @@ defmodule Mutare.Transform.Analyze.Collect do
   #      surviving `Candidate.InPlace` together with the index path to its host node while
   #      stripping the delivery metadata,
   #   4. rebuild the whole (stripped) subtree once per candidate, substituting the candidate's
-  #      `mutated` node at its path.
+  #      replacement at its path and binding the enclosing capture's arguments
+  #      in a function when the replacement changes its placeholders.
   #
   # What deliberately does **not** come back:
   #
@@ -58,7 +59,8 @@ defmodule Mutare.Transform.Analyze.Collect do
   # tuple emptied is `&{}`, which is no capture at all. An in-place selector cannot lose one,
   # because its other branch still mentions them. So a rebuild whose capture no longer
   # mentions the placeholders the written one does has that capture written out as the `fn`
-  # it abbreviates, of the written arity (`keep_capture/3`).
+  # it abbreviates (`walk_args/4`, at the arity and under the attribution
+  # `Mutare.Transform.Analyze.CaptureForm.patch/2` gives the mutant's Site).
   #
   # Two knowingly-accepted fidelity notes, both cosmetic-only (the rebuild is always
   # compile-equivalent): a bitstring construction's binary-valued literal segments come back
@@ -69,8 +71,9 @@ defmodule Mutare.Transform.Analyze.Collect do
   alias Mutare.Mutator.{Dispatch, Mutation, Spec}
   alias Mutare.Transform.{Bindings, Candidate, Meta, Overlap, Resolve, UnitReturns}
   alias Mutare.Transform.Analyze
-  alias Mutare.Transform.Analyze.Env
-  alias Mutare.Transform.Candidate.Eligibility
+  alias Mutare.Transform.Analyze.{CaptureForm, Env, Syntax}
+  alias Mutare.Transform.Candidate.{Eligibility, Report}
+  alias Mutare.Transform.Resolve.OperandPositions
 
   @structural_callbacks Mutare.Mutator.Structural.behaviour_info(:callbacks)
 
@@ -94,7 +97,7 @@ defmodule Mutare.Transform.Analyze.Collect do
   defp do_collect_expression(subtree, mutators, context) do
     subtree =
       subtree
-      |> Resolve.expression(context)
+      |> prepare(context)
       |> UnitReturns.annotate()
       |> Bindings.annotate(island?: true)
 
@@ -107,14 +110,18 @@ defmodule Mutare.Transform.Analyze.Collect do
         {stripped, collected} = walk(annotated, [], [])
 
         for {rev_path, mutation} <- collected do
-          path = Enum.reverse(rev_path)
-
-          Mutation.map_node(mutation, fn mutated ->
-            stripped |> replace_at(path, mutated) |> keep_capture(stripped, path)
-          end)
+          Mutation.map_node(mutation, &replace_at(stripped, Enum.reverse(rev_path), &1))
         end
     end
   end
+
+  # Callback subtrees already went through the file's source-aware pass.
+  # A caller with a standalone Sourceror tree can supply its source here.
+  defp prepare(subtree, %{source: source} = context)
+       when is_binary(source) and not is_map_key(context, :resolution),
+       do: OperandPositions.stamp(subtree, source, :subtree)
+
+  defp prepare(subtree, context), do: Resolve.expression(subtree, context)
 
   # The specs that produce in collect: node-level producers (`mutate/1`/`mutate/2` exporters)
   # **and** selector hosts (`host/2` — a host-only mutator has no `mutate` but its targets are
@@ -135,8 +142,9 @@ defmodule Mutare.Transform.Analyze.Collect do
   # --- collect: post-order walk, stripping delivery meta ----------------------
 
   # Walk the annotated subtree post-order (children before the node's own candidates, mirroring
-  # emission's post-order id assignment), returning `{stripped_tree, [{rev_path, candidate}]}`.
-  # `rev_path` is the reversed index path from the subtree root to the candidate's host node
+  # emission's post-order id assignment), returning `{stripped_tree, [{target, mutation}]}`.
+  # A target inside a capture can also carry the arity of the function to rebuild.
+  # Otherwise it is the reversed index path to the node being replaced
   # (`0` = a 3-tuple's form / a pair's left, `i` = a 3-tuple's argument `i-1` / a list element /
   # a pair's right at `1`); `replace_at/3` follows the same convention.
   defp walk({_form, _meta, _args} = node, rev_path, acc) do
@@ -146,12 +154,7 @@ defmodule Mutare.Transform.Analyze.Collect do
 
     {form, acc} = walk(form, [0 | rev_path], acc)
 
-    {args, acc} =
-      if is_list(args) do
-        walk_each(args, 1, rev_path, acc)
-      else
-        {args, acc}
-      end
+    {args, acc} = walk_args(form, args, rev_path, acc)
 
     stripped = {form, meta, args}
 
@@ -159,7 +162,7 @@ defmodule Mutare.Transform.Analyze.Collect do
       candidates
       |> Enum.filter(&match?(%Candidate.InPlace{}, &1))
       |> Eligibility.gate(stripped)
-      |> Enum.map(&{rev_path, mutation(&1)})
+      |> Enum.map(&mutation(&1, rev_path, &1.mutated))
 
     lowered = Enum.flat_map(hosted, &lower_hosted(&1, stripped, rev_path))
 
@@ -176,6 +179,30 @@ defmodule Mutare.Transform.Analyze.Collect do
 
   defp walk(other, _rev_path, acc), do: {other, acc}
 
+  # Paths inside a capture start at its body. Build the function around the
+  # lowered call here, since a host's source edit can omit delivery wrappers.
+  # No selector remains in the rebuilt body to preserve the original arity.
+  defp walk_args(:&, [body], rev_path, acc) do
+    {body, edits} = walk(body, [], [])
+
+    edits =
+      Enum.map(edits, fn
+        {{:capture, arity, path}, mutation} ->
+          rebuilt = replace_at(body, Enum.reverse(path), mutation.node)
+          {rev_path, %{mutation | node: CaptureForm.function(rebuilt, arity)}}
+
+        {path, mutation} ->
+          {path ++ [1 | rev_path], mutation}
+      end)
+
+    {[body], acc ++ edits}
+  end
+
+  defp walk_args(_form, args, rev_path, acc) when is_list(args),
+    do: walk_each(args, 1, rev_path, acc)
+
+  defp walk_args(_form, args, _rev_path, acc), do: {args, acc}
+
   defp walk_each(children, first_index, rev_path, acc) do
     {children, {acc, _index}} =
       Enum.map_reduce(children, {acc, first_index}, fn child, {acc, index} ->
@@ -188,143 +215,65 @@ defmodule Mutare.Transform.Analyze.Collect do
 
   # --- hosted lowering: one whole-call rebuild per hosted mutant ---------------
 
-  # Lower one hosted target's mutants to rebuilds of the hosting call. This is exactly the
-  # emit-side composition (`Mutare.Transform.HostedEmit.weave_target/4`): a woven selector's
+  # Each edit rebuilds the hosting call with the emit-side composition
+  # (`Mutare.Transform.HostedEmit.weave_target/4`). A woven selector's
   # active branch evaluates `wrap(mutated)` at the position `splice` fills — so splicing
   # `wrap(mutated)` directly *is* the value the weave takes when that mutant is selected, the
   # selector degenerated to its chosen branch. Attribution mirrors `HostedEmit`'s Site
   # recording: the result's `spec` is already the recording family (a relayed mutant's producer,
   # else the host); `note` rides verbatim, and `variant` is resolved now against the hosted
-  # logical `{original, mutated}` pair. Resolve labels before rebuilding so classification
-  # never observes a delivery wrapper; preserve the pair separately as attribution.
+  # logical `{original, mutated}` pair, so classification never observes a delivery wrapper.
   # The way emit combines several hosts' selectors on one target (`target_key`, `extend/4`) has
   # no analog here: each lowered mutant is an independent single-point rebuild, not a combined
   # build.
   defp lower_hosted(%Candidate.Hosted{} = cand, call_node, rev_path) do
     for candidate <- cand.mutants do
-      lowered =
-        candidate
-        |> mutation()
-        |> Mutation.map_node(&cand.splice.(call_node, cand.wrap.(&1)))
-
-      {rev_path, lowered}
+      lowered = cand.splice.(call_node, cand.wrap.(candidate.mutated))
+      mutation(candidate, rev_path, lowered)
     end
   end
 
   # Preserve the source mutation before rebuilding its carrier. Explicit attribution
   # wins; otherwise this node is the logical origin. The report range and selection
   # position can differ for pipes, and both must survive every relay.
-  defp mutation(%Candidate.InPlace{} = candidate) do
-    attribution = Mutare.Transform.Candidate.Report.attribution(candidate.report)
+  defp mutation(%Candidate.InPlace{} = candidate, rev_path, node) do
+    {scope, report} = CaptureForm.patch(candidate)
 
-    Mutation.new(candidate.mutated,
-      producer: candidate.mutator,
-      note: candidate.report.note,
-      variant: resolved_variant(candidate),
-      attribution: attribution
-    )
+    target =
+      case scope do
+        {:capture, arity} -> {:capture, arity, rev_path}
+        :local -> rev_path
+      end
+
+    mutation =
+      Mutation.new(node,
+        producer: candidate.mutator,
+        note: report.note,
+        variant: resolved_variant(candidate),
+        attribution: Report.attribution(report)
+      )
+
+    {target, mutation}
   end
 
   # --- rebuild: substitute one node by index path ------------------------------
 
-  defp replace_at(node, path, replacement), do: update_at(node, path, fn _node -> replacement end)
+  defp replace_at(_node, [], replacement), do: replacement
 
-  defp update_at(node, [], update), do: update.(node)
+  defp replace_at({form, meta, args}, [0 | rest], replacement),
+    do: {replace_at(form, rest, replacement), meta, args}
 
-  defp update_at({form, meta, args}, [0 | rest], update),
-    do: {update_at(form, rest, update), meta, args}
+  defp replace_at({form, meta, args}, [index | rest], replacement) when is_list(args),
+    do: {form, meta, List.update_at(args, index - 1, &replace_at(&1, rest, replacement))}
 
-  defp update_at({form, meta, args}, [index | rest], update) when is_list(args),
-    do: {form, meta, List.update_at(args, index - 1, &update_at(&1, rest, update))}
+  defp replace_at({left, _} = pair, [0 | rest], replacement),
+    do: Syntax.replace_key(pair, replace_at(left, rest, replacement))
 
-  defp update_at({left, right}, [0 | rest], update), do: {update_at(left, rest, update), right}
-  defp update_at({left, right}, [1 | rest], update), do: {left, update_at(right, rest, update)}
+  defp replace_at({_, right} = pair, [1 | rest], replacement),
+    do: Syntax.replace_value(pair, replace_at(right, rest, replacement))
 
-  defp update_at(list, [index | rest], update) when is_list(list),
-    do: List.update_at(list, index, &update_at(&1, rest, update))
-
-  # --- captures: a rebuild keeps the function its capture made -----------------
-
-  # `path` leads to the replaced node. Where it passes through an expression capture, and
-  # the rebuilt capture mentions other placeholders than the written one, write the capture
-  # as a `fn` (see the moduledoc). Captures do not nest, so the first one met is the only one.
-  defp keep_capture(rebuilt, written, path) do
-    case capture_above(written, path, []) do
-      nil ->
-        rebuilt
-
-      {capture_path, written_capture} ->
-        written_placeholders = placeholders(written_capture)
-
-        update_at(rebuilt, capture_path, fn capture ->
-          if placeholders(capture) == written_placeholders,
-            do: capture,
-            else: as_fn(capture, Enum.max(written_placeholders))
-        end)
-    end
-  end
-
-  # The capture the replaced node lies strictly beneath, with the path to it. A replacement
-  # of the whole `&` node is the mutator's own capture, and a body with no placeholder is a
-  # reference (`&Mod.fun/2`), which has no arity to lose.
-  defp capture_above(_node, [], _above), do: nil
-
-  defp capture_above({:&, _meta, [_body]} = capture, [1 | _] = path, above) do
-    if placeholders(capture) == [],
-      do: capture_above(child(capture, 1), tl(path), [1 | above]),
-      else: {Enum.reverse(above), capture}
-  end
-
-  defp capture_above(node, [index | rest], above),
-    do: capture_above(child(node, index), rest, [index | above])
-
-  defp child({form, _meta, _args}, 0), do: form
-  defp child({_form, _meta, args}, index) when is_list(args), do: Enum.at(args, index - 1)
-  defp child({left, _right}, 0), do: left
-  defp child({_left, right}, 1), do: right
-  defp child(list, index) when is_list(list), do: Enum.at(list, index)
-
-  defp placeholders(node) do
-    {_node, numbers} =
-      Macro.prewalk(node, [], fn node, numbers ->
-        case placeholder(node) do
-          {:ok, number} -> {node, [number | numbers]}
-          :error -> {node, numbers}
-        end
-      end)
-
-    numbers |> Enum.uniq() |> Enum.sort()
-  end
-
-  # `&1`, whose number Sourceror wraps in a block.
-  defp placeholder({:&, _meta, [number]}) when is_integer(number), do: {:ok, number}
-
-  defp placeholder({:&, _meta, [{:__block__, _block_meta, [number]}]}) when is_integer(number),
-    do: {:ok, number}
-
-  defp placeholder(_node), do: :error
-
-  # `&body` is `fn a1, …, an -> body end` with each `&i` read as `ai`. A parameter the body
-  # no longer reads is underscored, so the rebuild compiles without an unused-variable warning.
-  defp as_fn({:&, _meta, [body]} = capture, arity) do
-    read = placeholders(capture)
-
-    parameters =
-      for number <- 1..arity do
-        prefix = if number in read, do: "", else: "_"
-        {:"#{prefix}mutare_capture#{number}", [], nil}
-      end
-
-    body =
-      Macro.prewalk(body, fn node ->
-        case placeholder(node) do
-          {:ok, number} when number <= arity -> Enum.at(parameters, number - 1)
-          _other -> node
-        end
-      end)
-
-    {:fn, [], [{:->, [], [parameters, body]}]}
-  end
+  defp replace_at(list, [index | rest], replacement) when is_list(list),
+    do: List.update_at(list, index, &replace_at(&1, rest, replacement))
 
   # The mutant's variant label(s), resolved *now* at the node level — the same
   # `Dispatch.variant/3` call `Mutare.Site` makes (production-time tag first, else the family's

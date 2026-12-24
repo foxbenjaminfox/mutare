@@ -309,15 +309,6 @@ defmodule Mutare.RebuiltCallReuseTest do
 
   defp piped_call, do: resolve("(p = 6) |> Function.identity()", @pipe_routes)
 
-  # Every `:mutare_nid` dropped, in node metas and in the metas a meta carries alike.
-  defp without_nids(list) when is_list(list),
-    do: list |> Enum.reject(&match?({:mutare_nid, _}, &1)) |> Enum.map(&without_nids/1)
-
-  defp without_nids(tuple) when is_tuple(tuple),
-    do: tuple |> Tuple.to_list() |> Enum.map(&without_nids/1) |> List.to_tuple()
-
-  defp without_nids(leaf), do: leaf
-
   # A grouped right side, which `Kernel` flattens before desugaring: the direct call is
   # `Function.identity(Function.identity(p = 6))`, its prefix a call of the offered node's.
   defp grouped_call,
@@ -465,16 +456,14 @@ defmodule Mutare.RebuiltCallReuseTest do
       assert BindingFacts.expression_bindings(rerouted) == []
 
       # Beneath an unrelated alias it is `Kernel`'s again: flattened, desugared and stamped
-      # as the written walk had it, no prefix reused stale. Node ids aside: the continuation's
-      # spelling copy of the remaining stage takes the pipe's identity, which
-      # `WrittenPipe.direct/2` gave the direct call in the stage's place.
+      # as the written walk had it, including each stage's original node id.
       {:__block__, _meta, [_directive, again]} =
         Resolve.reroute(
           {:__block__, [], [Code.string_to_quoted!("alias Enum, as: Unrelated"), original]},
           original
         )
 
-      assert without_nids(Resolve.forget(again)) == without_nids(Resolve.forget(original))
+      assert Resolve.forget(again) == Resolve.forget(original)
     end
 
     test "a grouped pipe behaves as its patch" do

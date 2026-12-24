@@ -71,20 +71,12 @@ defmodule Mutare.Transform.WrittenPipe do
   `left |> stage(args)`, already resolved and routed — that it was written as the pipe whose
   meta is `pipe_meta` (`Meta.written_pipe_meta/1`), which is all `written/1` needs to undo it.
 
-  The call stands where the pipe stood, so it answers to the pipe's node identity: a return
-  tail recorded against the `|>` (`Mutare.Transform.Analyze.Returns` delivers by
-  `:mutare_nid`) must find this node.
+  Keep both node ids. `Resolve.nid/1` reads the operator's id while the call stands for the
+  whole pipe. Dropping the stamp exposes the stage's own id, so a host can relay a stage
+  attribution into a capture that still contains the written pipe.
   """
   @spec direct(keyword(), Macro.t()) :: Macro.t()
   def direct(pipe_meta, {head, meta, [_left | _visible] = args}) when is_list(pipe_meta) do
-    # A pipe a mutator wrote (`Mutare.Transform.Resolve.reroute/2`) has no node identity to
-    # answer to.
-    meta =
-      case Keyword.fetch(pipe_meta, MetaKeys.nid_key()) do
-        {:ok, nid} -> Keyword.put(meta, MetaKeys.nid_key(), nid)
-        :error -> meta
-      end
-
     {head, Meta.stamp_written_pipe(meta, pipe_meta), args}
   end
 

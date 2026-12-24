@@ -40,9 +40,10 @@ defmodule Mutare.Analyze do
   A source patch at the preserved attribution must have the same behavior as the delivered
   mutant; adapters remain responsible for that contract when rebuilding foreign syntax.
 
-  A rebuild keeps the function a capture made. Where a mutant takes a placeholder out of an
-  expression capture (`&{&1, 5}` with the tuple emptied), the rebuild has that capture written
-  as the `fn` it abbreviates, of the same arity. Every other rebuild keeps the capture.
+  A rebuild keeps the function a capture made. Where a mutant changes which placeholders an
+  expression capture mentions (`&{&1, 5}` with the tuple emptied), the rebuild has that capture
+  written as the `fn` it abbreviates (`fn _ -> {} end`), of at least the capture's arity, and
+  the mutation is attributed to the whole capture. Every other rebuild keeps the capture.
 
   This function uses the core analyzer's traversal of runtime expressions, with the same
   mutation rules as for code outside the DSL: call-routing stamps apply (a `:raw` or
@@ -70,6 +71,12 @@ defmodule Mutare.Analyze do
   the island's route/mark matches, even when it produces no mutations.
 
   Without a callback context, the subtree must already carry any resolution its mutations need.
+  For a standalone Sourceror tree, pass `%{source: source}` as the third argument to recover
+  positions the parser discards. Pass the complete original source, since even an identifier
+  before the subtree can affect its columns. The AST alone cannot distinguish a trailing
+  `&1` from `&01` or locate the opening parenthesis in `(!a) == b`. When either edge of
+  an edit depends on such missing text, the mutation still carries the rebuilt expression
+  and its `attribution` is `nil`.
   """
   @spec collect_expression(Macro.t(), [Spec.t() | module()], map()) :: [Mutation.t()]
   defdelegate collect_expression(subtree, mutators, context \\ %{}), to: Collect

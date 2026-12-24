@@ -450,7 +450,7 @@ defmodule Mutare.AnalyzeTest do
         for {_spec, rebuilt, _note, _variant} <- collect("wrap(&{&1, 5})", specs([:tuple])),
             do: Mutare.AST.to_string(rebuilt)
 
-      assert emptied == ["wrap(fn _mutare_capture1 -> {} end)"]
+      assert emptied == ["wrap(fn _ -> {} end)"]
     end
 
     test "a rebuild that keeps every placeholder keeps the capture as written" do

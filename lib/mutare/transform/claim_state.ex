@@ -10,6 +10,7 @@ defmodule Mutare.Transform.ClaimState do
   #   * `sites` — the recorded `Mutare.Site`s (reversed; the caller flips them once), the input
   #     to the report. The lazily-built manifest reads the rendered source instead.
   #     Retained only by the `:render` sink.
+  #   * `pending` — sites inside a capture, waiting for the emitted body's arity.
   #   * `count` — a running mutant tally, the `:count` sink's cheap stand-in for `length(sites)`.
   #   * `emitted` — the artifacts actually delivered into the tree.
   #   * `selection` / `selected_ids` — under a narrowed selection (`--line`, `--since`), the
@@ -45,7 +46,8 @@ defmodule Mutare.Transform.ClaimState do
 
   alias Mutare.Rerun.Fragments
   alias Mutare.Site
-  alias Mutare.Transform.Config
+  alias Mutare.Transform.{Config, Resolve}
+  alias Mutare.Transform.Analyze.CaptureForm
 
   @type sink :: :render | :count
 
@@ -54,6 +56,7 @@ defmodule Mutare.Transform.ClaimState do
           next_id: pos_integer(),
           group: non_neg_integer(),
           sites: [Site.t()],
+          pending: [{non_neg_integer(), (non_neg_integer() -> Site.t())}],
           count: non_neg_integer(),
           emitted: non_neg_integer(),
           selection: Mutare.Selection.t() | nil,
@@ -65,6 +68,7 @@ defmodule Mutare.Transform.ClaimState do
             next_id: 1,
             group: 0,
             sites: [],
+            pending: [],
             count: 0,
             # Artifacts actually delivered into the tree. Zero means the emitted program is the
             # parsed original — nothing to render, and `Mutare.Transform` hands back the source
@@ -129,19 +133,51 @@ defmodule Mutare.Transform.ClaimState do
     flags =
       if selected?, do: {config.render_site_code, config.summarize_sites}, else: {false, false}
 
-    site =
+    build = fn candidate, flags ->
       id
-      |> site_fn.(item, config.file, flags)
+      |> site_fn.(candidate, config.file, flags)
       |> runtime_identity(config)
       |> Map.put(:block_macro, block_macro)
       |> apply_ignore(config.ignore_directives)
       |> poison(config.skip_ids)
+    end
 
-    claim = %{claim | next_id: id + 1, sites: [site | claim.sites]}
+    {site, claim} = record_site(%{claim | next_id: id + 1}, item, flags, build)
 
     if delivered?(config, site),
       do: {[artifact_fn.(local_id(config, id), item)], %{claim | emitted: claim.emitted + 1}},
       else: {[], claim}
+  end
+
+  # A capture's arity depends on which branches we emit. Decide that from the
+  # narrow site, then render the patch once on leaving the capture. Carry the
+  # resolved variant so the producer's callback runs only once.
+  defp record_site(claim, %{report: %{capture: {capture, _}}} = item, flags, build) do
+    site = build.(item, {false, false})
+
+    finish = fn arity ->
+      {_target, report} = CaptureForm.patch(item, arity)
+      build.(%{item | report: %{report | variant: site.variant}}, flags)
+    end
+
+    {site, %{claim | pending: [{Resolve.nid(capture), finish} | claim.pending]}}
+  end
+
+  defp record_site(claim, item, flags, build) do
+    site = build.(item, flags)
+    {site, %{claim | sites: [site | claim.sites]}}
+  end
+
+  @doc "Finish the sites inside this capture before claiming any on the capture itself."
+  @spec finish_capture(t(), Macro.t()) :: t()
+  def finish_capture(%{pending: []} = claim, _capture), do: claim
+
+  def finish_capture(claim, {:&, _, [body]} = capture) do
+    nid = Resolve.nid(capture)
+    {pending, rest} = Enum.split_while(claim.pending, &(elem(&1, 0) == nid))
+    arity = CaptureForm.arity(body)
+    sites = for {_, finish} <- pending, do: finish.(arity)
+    %{claim | pending: rest, sites: sites ++ claim.sites}
   end
 
   defp record_edit(%{fragments: nil} = claim, _, _, _, _), do: claim

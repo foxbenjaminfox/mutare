@@ -14,7 +14,7 @@ defmodule Mutare.Transform.Resolve.OperandPositions do
   # The stamp describes the **source**, which is what a Site patches: a node a later pass moves
   # (a routed pipe's left side, made argument 0) still reports where the user wrote it.
 
-  alias Mutare.Transform.MetaKeys
+  alias Mutare.Transform.{MetaKeys, NodeRange}
 
   @key MetaKeys.operand_of_key()
 
@@ -25,8 +25,25 @@ defmodule Mutare.Transform.Resolve.OperandPositions do
   def get({_form, meta, _args}) when is_list(meta), do: Keyword.get(meta, @key)
   def get(_node), do: nil
 
-  @spec stamp(Macro.t()) :: Macro.t()
-  def stamp(ast), do: Macro.prewalk(ast, &stamp_operands/1)
+  @spec stamp(Macro.t(), String.t() | nil, :file | :subtree) :: Macro.t()
+  def stamp(ast, source \\ nil, scope \\ :file) do
+    # Standalone collection can omit the node holding a comment. Ask for the
+    # full parse only when crossing one matters.
+    tree =
+      case scope do
+        :file -> fn -> ast end
+        :subtree -> fn -> Sourceror.parse_string!(source) end
+      end
+
+    # Recover missing positions inside out. A parenthesized negation can itself
+    # end in another such negation, or a placeholder with a longer spelling.
+    {ast, _} =
+      Macro.postwalk(ast, {source, tree}, fn node, source ->
+        NodeRange.restore_positions(stamp_operands(node), source)
+      end)
+
+    ast
+  end
 
   defp stamp_operands({{:., dot_meta, [receiver | name]}, meta, args}) when is_list(args),
     do: {{:., dot_meta, [put(receiver, :dot_receiver) | name]}, meta, args}

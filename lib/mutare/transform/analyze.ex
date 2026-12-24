@@ -35,6 +35,7 @@ defmodule Mutare.Transform.Analyze do
   alias Mutare.Transform.Analyze.{
     Attach,
     CallOptions,
+    CaptureForm,
     Captures,
     ClausePatterns,
     Conditions,
@@ -257,7 +258,7 @@ defmodule Mutare.Transform.Analyze do
   defp analyze_form({:&, _meta, [{:/, _smeta, [left, right]}]} = node, context, env) do
     cond do
       not Captures.capture_ref?(left, right) ->
-        recurse(node, context, env)
+        node |> recurse(context, env) |> CaptureForm.annotate(node)
 
       context == :runtime ->
         Captures.offer(node, left, right, env.mutators)
@@ -275,13 +276,19 @@ defmodule Mutare.Transform.Analyze do
   # block the descent manufactures is the if/unless condition hoist, so it is re-delivered
   # with the hoists folded into the condition (`Conditions.fold_hoist_into_condition/1`) — a
   # legal, semantically identical position — before the capture is rebuilt.
+  #
+  # Either capture clause then hands its analyzed body to `CaptureForm.annotate/2`: a mutant
+  # there whose patch would change which placeholders the capture mentions is reported over
+  # the whole capture, as a `fn`.
   defp analyze_form({:&, _meta, [_body]} = node, :runtime, env) do
-    case do_analyze_call_node(node, env) do
-      {:&, amp_meta, [child]} ->
-        {:&, amp_meta, [Conditions.fold_hoist_into_condition(child)]}
-
-      other ->
-        other
+    # Offer the placeholder itself, but never insert a selector into its
+    # index, even when Sourceror wrapped the integer in a literal node.
+    with nil <- CaptureForm.placeholder_index(node),
+         {:&, amp_meta, [child]} <- do_analyze_call_node(node, env) do
+      CaptureForm.annotate({:&, amp_meta, [Conditions.fold_hoist_into_condition(child)]}, node)
+    else
+      index when is_integer(index) -> Attach.offer(node, node, env.mutators)
+      other -> other
     end
   end
 

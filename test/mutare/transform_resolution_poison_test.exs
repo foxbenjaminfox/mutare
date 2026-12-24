@@ -51,6 +51,36 @@ defmodule Mutare.TransformResolutionPoisonTest do
                MapSet.new([site.id])
     end
 
+    test "a guard removal reported over its capture still witnesses the imported call" do
+      source = """
+      defmodule HiddenBinaryPart do
+        defmacro binary_part(x, _span), do: x
+
+        defmacro __using__(_) do
+          quote do
+            import :erlang, only: []
+            import HiddenBinaryPart, only: [binary_part: 2]
+          end
+        end
+      end
+
+      defmodule ImportedInCapture do
+        import :erlang, only: [binary_part: 2]
+        use HiddenBinaryPart
+
+        def f, do: &Enum.filter(&1, fn x when binary_part(x, &2) == "a" -> true; _ -> false end)
+      end
+      """
+
+      %{metamutant: meta, sites: [site], dispatch_var: var} =
+        Mutare.Transform.transform_string_with_sites(source, mutators: [:call_removal])
+
+      assert site.mutated_code =~ "fn arg1, _ ->"
+      file = "lib/imported_in_capture.ex"
+      stderr = compile_error_output(meta, ["binary_part/2", "HiddenBinaryPart", "erlang"], file)
+      assert Mutare.Poison.ids(stderr, %{file => meta}, %{file => var}) == MapSet.new([site.id])
+    end
+
     test "the import witness also protects lifted guard mutants" do
       %{metamutant: meta, sites: sites, dispatch_var: var} =
         Mutare.Transform.transform_string_with_sites(

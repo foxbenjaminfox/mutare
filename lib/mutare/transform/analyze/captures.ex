@@ -43,7 +43,7 @@ defmodule Mutare.Transform.Analyze.Captures do
   # written `filter(v1, v2)`. A truly local capture (`&local/1`) remains pruned.
 
   alias Mutare.{AST, Mutator.Dispatch}
-  alias Mutare.Transform.{Analyze.Attach, Imports}
+  alias Mutare.Transform.{Analyze.Attach, Imports, Resolve}
 
   @proj_arg :mutare_capture_arg
 
@@ -55,7 +55,7 @@ defmodule Mutare.Transform.Analyze.Captures do
   """
   @spec offer(Macro.t(), Macro.t(), Macro.t(), [term()]) :: Macro.t()
   def offer(node, left, right, mutators) do
-    with {:ok, arity} <- arity(right),
+    with {:ok, arity} <- Resolve.capture_arity(right),
          {:ok, synth, args} <- synth_call(left, arity),
          [_ | _] = muts <- capture_mutations(synth, args, arity, mutators) do
       Attach.put_candidates(node, Attach.build_candidates(node, muts))
@@ -82,11 +82,6 @@ defmodule Mutare.Transform.Analyze.Captures do
   defp integer_arity?(n) when is_integer(n), do: true
   defp integer_arity?({:__block__, _meta, [n]}) when is_integer(n), do: true
   defp integer_arity?(_), do: false
-
-  # The arity literal `N` from the `/N` separator (a bare int or a Sourceror `:__block__`).
-  defp arity(n) when is_integer(n) and n >= 0, do: {:ok, n}
-  defp arity({:__block__, _meta, [n]}) when is_integer(n) and n >= 0, do: {:ok, n}
-  defp arity(_other), do: :error
 
   # Build the equivalent N-ary call from a **remote** ref by filling N placeholder args into the
   # (zero-arg) call node, or from an imported bare ref by turning its stamped `&fun/N` metadata

@@ -83,6 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "compile-poisoning". `Mutare.Schema.build/2` raises
   `Mutare.Schema.UnparseableSourceError`, and the schema's `:skipped` field is gone. A
   file that is not UTF-8 is reported the same way, in place of a stacktrace.
+- `Mutare.Analyze.collect_expression/3`, called on a standalone tree, attributes a mutation
+  only where the tree fixes both ends of the edit. The parser keeps no width for a
+  placeholder, so an edit that ends in one, such as `&1 + &2` in `&(&1 + &2)`, now has `nil`
+  attribution where it had a range that was wrong for a spelling like `&02`; so does one
+  that starts or ends at a parenthesized `!` or `not`, as in `&(!&1)`. Pass the complete
+  source as `%{source: source}` to have those positions recovered and every such mutation
+  attributed. A host's callback is unaffected: its subtree comes from the file's own pass.
 
 ### Fixed
 
@@ -102,10 +109,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converting a literal to `~c` could invoke a custom sigil.
 - A survivor diff that replaces a quoted keyword key preserves the space after
   the colon. Counting the colon twice could make the patched source invalid.
-- `Mutare.Analyze.collect_expression/3` returns a compiling rebuild for a mutant
-  that takes a placeholder out of a capture. `&{&1, 5}` with the tuple emptied
-  came back as `&{}`; it is now the `fn` the capture abbreviates,
-  `fn _mutare_capture1 -> {} end`, of the capture's arity.
 - A parser exception that a mutator, or Mutare itself, raises while analyzing a file
   that parsed is raised as the bug it is. It used to be taken for a file that does not
   parse, so the file was left unmutated and the run went on without its mutants.
@@ -134,6 +137,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file that holds an empty single-quoted charlist (`''`) is mutated. A mutant on
   the charlist, or on an expression that begins or ends with it (`x == ''`), made the
   scan of that file raise.
+- A survivor inside a capture is shown as a patch that compiles to the mutant that ran. A
+  mutant that removes a capture's last mention of a placeholder (`&(&1 > 3)` with the
+  comparison forced to `true`, `&{&1, 5}` emptied to `{}`) was shown as `&(true)` or `&{}`,
+  which do not compile; one that removed only the highest (`&foo(&1, bar(&2) > 3)` to
+  `&foo(&1, true)`) was shown as a capture of fewer arguments than the mutant took. Such
+  a mutant is now shown over the whole capture, as the function it stands for:
+  `fn _ -> true end`, `fn arg1, _ -> foo(arg1, true) end`. Its line, its `# mutare:ignore`
+  labels and its verdict are unchanged. The function takes as many arguments as the compiled
+  capture, including any placeholders a custom mutator introduces in another live branch.
+  A mutant keeps its narrow diff if it preserves both the written placeholders and the
+  compiled arity. For hosts, a rebuild from `Mutare.Analyze.collect_expression/3` holds
+  the same function where it held the capture (`&{}` for `&{&1, 5}` with the tuple
+  emptied), even if a host supplies a synthetic fragment that Mutare cannot locate in the
+  source. Collection applies a nested host's wrap and splice to the rebuilt function body
+  and preserves the host's source attribution in the patch.
+- A survivor's diff is whole where a parenthesized `not in` begins at a parenthesized
+  receiver (`((m || %{})[:k] not in xs) == y`). Elixir's parser records no position for
+  the outer parentheses there, so the patch started inside them and did not compile.
 
 ## [0.6.1] - 2026-12-21
 

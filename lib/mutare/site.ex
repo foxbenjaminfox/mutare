@@ -116,7 +116,7 @@ defmodule Mutare.Site do
     * `:variant` — one or more ignore labels; when absent, the mutator callback
       derives the variant
     * `:classified` — the `{original, mutated}` pair that callback derives it from, when that
-      is not the reported pair
+      is not the reported pair, or `:delete` for a deletion reported as a wider replacement
     * `:render?` — render `original_code` and `mutated_code` immediately; defaults
       to `true`
     * `:summary?` — build the lightweight live-progress summary; defaults to
@@ -337,9 +337,7 @@ defmodule Mutare.Site do
   @doc """
   Builds an in-place site for a return-expression replacement.
 
-  The recorded family name comes from `mutator`. `:render?` controls immediate
-  source rendering and defaults to `true`; `:summary?` controls the live-progress
-  summary and defaults to `false`.
+  Takes the same options as `in_place/7`. Return constants record no AST forms.
   """
   @spec return_value(
           pos_integer(),
@@ -351,30 +349,9 @@ defmodule Mutare.Site do
           keyword()
         ) :: t()
   def return_value(id, file, range, original_node, mutated_node, mutator, opts \\ []) do
-    render? = Keyword.get(opts, :render?, true)
-    summary? = Keyword.get(opts, :summary?, false)
-
-    %{
-      base_site(id, file, range)
-      | mutator: mutator.name,
-        kind: :in_place,
-        operation: :replace,
-        original_form: nil,
-        mutated_form: nil,
-        original_code: maybe_render(original_node, render?, range),
-        mutated_code:
-          mutated_node
-          |> maybe_render(render?, range)
-          |> Parenthesize.in_position(original_node, mutated_node),
-        summary: replace_summary(mutator.name, original_node, mutated_node, summary?),
-        variant: Mutare.Mutator.Dispatch.variant(mutator, {:replace, original_node, mutated_node})
-    }
+    site = in_place(id, file, range, original_node, mutated_node, mutator, opts)
+    %{site | original_form: nil, mutated_form: nil}
   end
-
-  # Render a node to source, or `nil` in lazy mode (`render?` false). The single gate the
-  # node-rendering constructors share so deferral is one decision, not three.
-  defp maybe_render(_node, false, _range), do: nil
-  defp maybe_render(node, true, range), do: render_source_code(node, code_renderer(range))
 
   # The one body behind the replace-site constructors — in-place and lifted sites differ only in
   # `kind`: both are a node replacement recorded with the original/mutated nodes, their AST
@@ -382,7 +359,16 @@ defmodule Mutare.Site do
   # rendered code, and the optional `:note`/`:variant` the delivery layer threads through.
   defp replace(id, file, range, original_node, mutated_node, mutator, kind, opts) do
     variant = opts[:variant]
-    {classified, classified_as} = opts[:classified] || {original_node, mutated_node}
+
+    # What the variant label is classified from: the pair the mutator was shown, or `:delete`
+    # for a deletion reported as a wider replacement.
+    change =
+      case opts[:classified] do
+        nil -> {:replace, original_node, mutated_node}
+        :delete -> :delete
+        {classified, classified_as} -> {:replace, classified, classified_as}
+      end
+
     render? = Keyword.get(opts, :render?, true)
     summary? = Keyword.get(opts, :summary?, false)
 
@@ -410,8 +396,7 @@ defmodule Mutare.Site do
           |> Parenthesize.in_position(original_node, mutated_node),
         summary: replace_summary(mutator.name, original_node, mutated_node, summary?),
         note: opts[:note],
-        variant:
-          Mutare.Mutator.Dispatch.variant(mutator, {:replace, classified, classified_as}, variant)
+        variant: Mutare.Mutator.Dispatch.variant(mutator, change, variant)
     }
   end
 

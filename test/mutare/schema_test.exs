@@ -415,6 +415,27 @@ defmodule Mutare.SchemaTest do
     :code.delete(module)
   end
 
+  test "a restated return keeps the tail's selection position and ignore labels", %{root: root} do
+    write(root, "lib/a.ex", """
+    defmodule ReturnLine do
+      def f do
+        &Enum.map(&1, fn x ->
+          x + &2 # mutare:ignore[return_value:empty]
+        end)
+      end
+    end
+    """)
+
+    schema = Schema.build(root, mutators: [:return_value], lines: [{"lib/a.ex", 4, 7}])
+
+    assert [
+             %{line: 4, column: 7, variant: ["empty"], ignored: true},
+             %{line: 4, column: 7, variant: ["sentinel"], ignored: false}
+           ] = schema.sites
+
+    assert Enum.all?(schema.sites, &(&1.range.start[:line] == 3))
+  end
+
   test "a line selection reaches a pipe stage's mutant that is reported over the whole pipe",
        %{root: root} do
     # The transposed stage patches lines 3–5 but is keyed at its own line, 5.

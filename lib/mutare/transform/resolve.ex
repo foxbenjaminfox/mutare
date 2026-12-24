@@ -66,7 +66,7 @@ defmodule Mutare.Transform.Resolve do
   def annotate(ast, registry, opts \\ []) do
     ast
     |> NodeIds.stamp()
-    |> OperandPositions.stamp()
+    |> OperandPositions.stamp(opts[:source])
     |> walk(Environment.new(registry, opts))
   end
 
@@ -770,9 +770,17 @@ defmodule Mutare.Transform.Resolve do
     ArgumentError -> nil
   end
 
-  defp capture_arity(n) when is_integer(n) and n >= 0, do: {:ok, n}
-  defp capture_arity({:__block__, _meta, [n]}) when is_integer(n) and n >= 0, do: {:ok, n}
-  defp capture_arity(_node), do: :error
+  # Both import resolution and capture mutation synthesize an argument per
+  # position. A literal in parsed syntax need not be a legal BEAM arity.
+  @max_arity Reflection.max_arity()
+  @doc false
+  @spec capture_arity(Macro.t()) :: {:ok, arity()} | :error
+  def capture_arity(node) do
+    case Mutare.AST.unwrap_literal(node) do
+      n when n in 0..@max_arity -> {:ok, n}
+      _ -> :error
+    end
+  end
 
   defp placeholder_args(0), do: []
   defp placeholder_args(arity), do: List.duplicate({:_, [], nil}, arity)

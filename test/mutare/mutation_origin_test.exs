@@ -10,6 +10,8 @@ defmodule Mutare.MutationOriginTest do
     defmacro plain(expression), do: expression
     defmacro options(pairs), do: pairs
     defmacro deletable(pairs), do: pairs
+    defmacro inner({:>, _, _} = comparison), do: comparison
+    defmacro inner({:^, _, [value]}), do: value
   end
 
   defmodule Adapter do
@@ -23,10 +25,16 @@ defmodule Mutare.MutationOriginTest do
     def name, do: :origin_adapter
     def variants, do: [:replacement, :drop]
 
-    def call_routes,
-      do: [{DSL, :hosted, 1, [:hosted]}, {DSL, :options, 1, [:hosted]}, {DSL, :plain, 1, [:raw]}]
+    def call_routes do
+      [
+        {DSL, :hosted, 1, [:hosted]},
+        {DSL, :inner, 1, [:hosted]},
+        {DSL, :options, 1, [:hosted]},
+        {DSL, :plain, 1, [:raw]}
+      ]
+    end
 
-    def hosted_macros, do: [{DSL, :hosted, 1}, {DSL, :options, 1}]
+    def hosted_macros, do: [{DSL, :hosted, 1}, {DSL, :inner, 1}, {DSL, :options, 1}]
 
     def mutate(node, context) do
       case Mutare.Calls.resolved_call_to(node, DSL, :plain) do
@@ -43,6 +51,30 @@ defmodule Mutare.MutationOriginTest do
       mutations = Analyze.collect_expression(inner, context.mutators, context)
       wrap = fn node -> quote do: (fn value -> value end).(unquote(node)) end
       [Target.new(inner, mutations, &replace_argument/2, wrap: wrap)]
+    end
+
+    def host(%Call{name: :inner, arguments: [comparison]}, _context) do
+      pin = fn value -> {:^, [], [value]} end
+
+      mutants =
+        for value <- [AST.literal(true), nil],
+            do: Mutation.new(value, attribution: Mutation.at(comparison, pin.(value)))
+
+      wrap = fn branch -> quote do: Function.identity(unquote(branch)) end
+      splice = fn call, selector -> replace_argument(call, pin.(selector)) end
+      [Target.new(comparison, mutants, splice, wrap: wrap)]
+    end
+
+    def host(%Call{name: :options, arguments: [[{key, value} = pair]]}, _context) do
+      replacement = Mutare.AST.literal(7)
+
+      mutant =
+        Mutation.new({key, replacement},
+          attribution: Mutation.at(value, replacement),
+          variant: :replacement
+        )
+
+      [Target.new(pair, [mutant], &replace_argument(&1, [&2]))]
     end
 
     def host(%Call{name: :options, arguments: [pairs]}, _context) do
@@ -121,6 +153,149 @@ defmodule Mutare.MutationOriginTest do
 
     assert Enum.map(mutations, &{&1.producer, &1.node, &1.note, &1.variant}) ==
              Analyze.expression_mutations(original, [Mutare.Mutators.Arithmetic])
+  end
+
+  test "a collected capture delivers the function its attribution describes" do
+    original = Sourceror.parse_string!("&{&1, &2 > 2}")
+    mutations = Analyze.collect_expression(original, [Mutare.Mutators.Conditional])
+    assert [_, _] = mutations
+
+    for mutation <- mutations do
+      assert mutation.node == mutation.attribution.mutated
+      {fun, _} = Code.eval_quoted(mutation.node)
+      assert fun.(:kept, 3) == {:kept, mutation.variant == ["true"]}
+    end
+  end
+
+  test "standalone collection needs the spelling for a lost capture end" do
+    for {source, args} <- [{"&(!&1)", [false]}, {"& &2 > 3 and &01", [true, 4]}] do
+      original = Sourceror.parse_string!(source)
+      mutators = [Mutare.Mutators.Conditional]
+      bare = Analyze.collect_expression(original, mutators)
+      located = Analyze.collect_expression(original, mutators, %{source: source})
+      assert length(bare) == length(located)
+      assert bare != []
+
+      for {mutation, with_source} <- Enum.zip(bare, located) do
+        assert mutation.attribution == nil
+        {fun, _} = Code.eval_quoted(mutation.node)
+        at = with_source.attribution
+        patch = Mutare.Report.patch_range(source, at.range, Sourceror.to_string(at.mutated))
+        {patched, _} = Code.eval_string(patch)
+        assert apply(fun, args) == apply(patched, args)
+      end
+    end
+  end
+
+  test "a recorded closing parenthesis fixes the end even without the placeholder token" do
+    source = "&(&2 > 3 and &01)"
+
+    mutations =
+      Analyze.collect_expression(Sourceror.parse_string!(source), [Mutare.Mutators.Conditional])
+
+    assert mutations != []
+
+    for mutation <- mutations do
+      assert Mutare.Report.patch_range(source, mutation.attribution.range, "fn") == "fn"
+    end
+  end
+
+  test "standalone collection accounts for identifiers before the supplied subtree" do
+    name = "cafe\u0301"
+
+    for prefix <- [name, ~s({"#{name}", #{name}, #{name}}), ~s("#{name}")],
+        capture <- ["&(&1 > 2)", "&(!&0x01)", "&( # comment (\n !&1)"] do
+      source = "foo(#{prefix}, #{capture}, :ok)"
+      {:foo, _, [_, subtree, _]} = Sourceror.parse_string!(source)
+
+      [truth, _] =
+        Analyze.collect_expression(subtree, [Mutare.Mutators.Conditional], %{source: source})
+
+      at = truth.attribution
+      patch = Mutare.Report.patch_range(source, at.range, Sourceror.to_string(at.mutated))
+      assert patch == "foo(#{prefix}, fn _ -> true end, :ok)"
+    end
+  end
+
+  test "an enclosing comparison needs the missing opening parenthesis of a negation" do
+    source = "(!a) == b"
+    tree = Sourceror.parse_string!(source)
+    mutators = [Mutare.Mutators.Conditional]
+    [_, _, truth, _] = Analyze.collect_expression(tree, mutators)
+    assert truth.attribution == nil
+    [_, _, located, _] = Analyze.collect_expression(tree, mutators, %{source: source})
+    assert Mutare.Report.patch_range(source, located.attribution.range, "true") == "true"
+  end
+
+  test "a restated capture keeps the host's pin in both the patch and the lowered call" do
+    capture = "(&{&1, inner(&2 > 0)}).(:kept, n)"
+
+    for expression <- [capture, "plain(#{capture})"] do
+      src = source(expression)
+      [truth, nothing] = SourcePatch.assert_patches(src, [Adapter], run: [-1], run: [1])
+      assert truth.mutated_code == "fn arg1, _ -> {arg1, inner(^true)} end"
+      assert nothing.mutated_code == "fn arg1, _ -> {arg1, inner(^nil)} end"
+      %{metamutant: program} = Mutare.transform_string(src, mutators: [Adapter])
+      assert program =~ "Function.identity(true)"
+    end
+  end
+
+  test "a restated capture keeps the piped operand of a relayed stage edit" do
+    for capture <- [
+          "&{&1, hosted(&1 |> Map.get(:x, &2))}",
+          "&plain(&1 |> Map.get(:x, &2))",
+          "&hosted(plain(&1 |> (Map.get(:x, &2) |> List.wrap())))"
+        ] do
+      src = source("(#{capture}).(n, :fallback)")
+
+      assert [%{mutated_code: "fn arg1, _ -> " <> _}] =
+               SourcePatch.assert_patches(src, [Adapter, :default_drop],
+                 run: [%{x: 1}],
+                 run: [%{}]
+               )
+    end
+  end
+
+  test "a hosted keyword pair can attribute its replacement to just the value" do
+    src = source("(&options(keep: &1)).(n)")
+    assert [%{variant: ["replacement"]}] = SourcePatch.assert_patches(src, [Adapter], run: [3])
+  end
+
+  for expression <- [
+        "(&options(keep: &1, drop: &2)).(n, :second)",
+        "hosted((&options(keep: &1, drop: &2)).(n, :second))"
+      ] do
+    test "a hosted capture replaces the whole keyword list in #{expression}" do
+      src = source(unquote(expression))
+
+      assert [%{variant: ["replacement"]} = replace, %{variant: ["drop"]} = drop] =
+               SourcePatch.assert_patches(src, [Adapter], run: [3])
+
+      # Check the adapter's intended values independently of agreement with the patch.
+      {[module], _} = Mutare.Test.compile_metamutant(src, [Adapter])
+
+      assert Mutare.Test.with_active_mutant(replace.id, fn -> module.run(3) end) ==
+               [keep: 7, drop: :second]
+
+      assert Mutare.Test.with_active_mutant(drop.id, fn -> module.run(3) end) == [keep: 3]
+    end
+  end
+
+  for expression <- [
+        "plain((&(&1 > 2)).(n))",
+        "hosted({n, (&{&1, &2 > 2}).(:kept, n)})",
+        "hosted((&{&1, hosted(&2 > 2)}).(:kept, n))"
+      ] do
+    test "a collected capture keeps its arity through #{expression}" do
+      sites =
+        SourcePatch.assert_patches(source(unquote(expression)), [Adapter, :conditional],
+          run: [1],
+          run: [3]
+        )
+
+      assert [%{variant: ["true"]}, %{variant: ["false"]}] = sites
+      assert Enum.all?(sites, &String.starts_with?(&1.mutated_code, "fn "))
+    end
   end
 
   for template <- ["EXPR", "hosted(EXPR)", "hosted(plain(hosted(EXPR)))"] do

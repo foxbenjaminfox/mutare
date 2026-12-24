@@ -20,14 +20,18 @@ defmodule Mutare.Reflection do
 
   def exports?(_term, _fun, _arity), do: false
 
+  @max_arity 255
+
+  @doc "The largest arity the BEAM supports."
+  @spec max_arity() :: arity()
+  def max_arity, do: @max_arity
+
   # Whether a loaded `module` defines `fun` at a node's **argument count**, which is not always
   # an arity: a `%{}`, `{}` or `<<>>` literal is a node with one argument per element. Nothing
   # can be defined past 255 arguments, so the answer there is `false` — which
   # `function_exported?/3` gives and `macro_exported?/3` raises instead of giving. Every reading
   # of a written call's provider asks here, so a large literal table resolves as any other
   # special form does.
-  @max_arity 255
-
   @spec defines?(module(), atom(), non_neg_integer(), :functions | :macros | :any) :: boolean()
   def defines?(_module, _fun, count, _kind) when count > @max_arity, do: false
   def defines?(module, fun, arity, :functions), do: function_exported?(module, fun, arity)

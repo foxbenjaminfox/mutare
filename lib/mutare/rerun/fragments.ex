@@ -4,9 +4,9 @@ defmodule Mutare.Rerun.Fragments do
   # Correspondence within one file. The planner supplies a whole run of clauses
   # or a whole statement, including the arguments to a module-level DSL block.
   # Use the written tree, before lifting or selector emission. The resolved tree
-  # carries file-wide node ids. In the written tree a rewritten pipe and
-  # its stage share one id. Count every metadata-bearing position within
-  # the fragment, using the id only to look up its first occurrence.
+  # carries file-wide node ids. Count every metadata-bearing position within
+  # the fragment, including both a pipe and its stage, using the id only
+  # to look up its first occurrence.
   # The hash includes the actual edit, since context outside the fragment
   # can change which replacements a mutator offers. Where the edit is a mutator's
   # own account of a larger rewrite (`Report`'s `delivered`), it includes the
@@ -80,7 +80,7 @@ defmodule Mutare.Rerun.Fragments do
           {:replace, _, replacement} -> {:replace, syntax(replacement)}
         end
 
-      delivered = report.delivered && syntax(report.delivered)
+      delivered = with {:attributed, node} <- report.delivered, do: syntax(node)
       key = digest({owner, original, replacement, delivered})
       edits = Map.update(state.edits, {owner, key}, id, fn _ -> :ambiguous end)
       %{state | edits: edits}

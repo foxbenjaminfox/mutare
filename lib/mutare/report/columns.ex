@@ -70,6 +70,27 @@ defmodule Mutare.Report.Columns do
   @spec line(t(), pos_integer()) :: String.t()
   def line(%__MODULE__{lines: lines}, number), do: elem(lines, number - 1)
 
+  @doc "How many lines the source has."
+  @spec line_count(t()) :: pos_integer()
+  def line_count(%__MODULE__{lines: lines}), do: tuple_size(lines)
+
+  @doc """
+  The column the tokenizer gives a token that starts at `byte` of a 1-based line: the
+  inverse of a start's offset, for a position found by reading the source.
+  """
+  @spec column(t(), pos_integer(), non_neg_integer()) :: pos_integer()
+  def column(%__MODULE__{anchors: anchors} = columns, line, byte) do
+    anchors
+    |> Map.get(line, [])
+    |> Enum.take_while(fn {_column, start, _} -> start <= byte end)
+    |> List.last({1, 0, :token})
+    |> column_after(line(columns, line), byte)
+  end
+
+  # Code since the last anchor is one column to the code point, as in `place/3`.
+  defp column_after({at, from, _}, text, byte) when is_integer(at),
+    do: at + (text |> binary_part(from, byte - from) |> String.to_charlist() |> length())
+
   @doc "The byte of the source a 1-based line starts at."
   @spec line_start(t(), pos_integer()) :: non_neg_integer()
   def line_start(%__MODULE__{lines: lines}, number) do

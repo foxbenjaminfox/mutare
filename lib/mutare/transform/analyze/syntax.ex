@@ -8,6 +8,39 @@ defmodule Mutare.Transform.Analyze.Syntax do
 
   alias Mutare.AST
 
+  @doc "Keep keyword syntax when a fresh atom replaces a key in a source pair."
+  @spec replace_key({Macro.t(), Macro.t()}, Macro.t()) :: {Macro.t(), Macro.t()}
+  def replace_key({original, value}, key) do
+    # Without the marker an interpolated key becomes the invalid `[:mutare => value]`.
+    with {_, meta, _} <- original,
+         :keyword <- meta[:format],
+         atom when is_atom(atom) <- AST.unwrap_literal(key) do
+      {AST.keyword_key(atom), value}
+    else
+      _ -> {key, value}
+    end
+  end
+
+  @doc "Let the formatter normalize a changed value, including newly quoted subexpressions."
+  @spec replace_value({Macro.t(), Macro.t()}, Macro.t()) :: {Macro.t(), Macro.t()}
+  # Code.Normalizer treats a wrapped atom key as proof the value already has
+  # formatter metadata, and `Mutare.AST.Formatter` keeps a key the source wrote.
+  # Keep that key and normalize the rebuilt expression with Sourceror's escaping
+  # convention, on the key's line: the formatter boundary takes a wrapped key
+  # with no line (a block's `do`) for a generated one. A block's arrows are
+  # clauses, not a list literal, and the formatter already descends into block
+  # bodies. A generated key is left to the boundary, which has the value visited.
+  # The normalizer is undocumented Elixir, unchanged in this from 1.13 to 1.20.
+  def replace_value({{:__block__, meta, [atom]} = key, _}, value) when is_atom(atom) do
+    line = meta[:line]
+
+    if line == nil or clause_list?(value),
+      do: {key, value},
+      else: {key, Code.Normalizer.normalize(value, escape: false, line: line)}
+  end
+
+  def replace_value({key, _}, value), do: {key, value}
+
   # The try-style body blocks whose clause bodies are *return paths*
   # (`rescue`/`catch`/`else`). Their left side is always a match, and their tails
   # return — unlike `:after`, whose value `try` discards (so it is no return path
