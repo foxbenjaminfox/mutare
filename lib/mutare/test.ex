@@ -392,14 +392,7 @@ defmodule Mutare.Test do
   @spec with_active_mutant(non_neg_integer(), (-> result)) :: result when result: var
   def with_active_mutant(id, fun) when is_integer(id) and id >= 0 and is_function(fun, 0) do
     isolate_selector()
-    previous = Selector.active()
-    Selector.put(id)
-
-    try do
-      fun.()
-    after
-      Selector.put(previous)
-    end
+    Selector.with_selection(id, fun)
   end
 
   @doc """

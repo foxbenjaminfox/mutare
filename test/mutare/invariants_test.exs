@@ -272,7 +272,7 @@ defmodule Mutare.InvariantsTest do
       module("""
       case mutare_active do
         _ when :erlang.orelse(
-                 :erlang."=:="(mutare_active, 0),
+                 :erlang."=<"(mutare_active, 0),
                  :erlang.andalso(
                    :erlang.is_integer(mutare_active),
                    :erlang.andalso(

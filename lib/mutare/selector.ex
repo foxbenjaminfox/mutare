@@ -20,13 +20,33 @@ defmodule Mutare.Selector do
   slot, the file as an **atom** (`namespace_key/1`): every instrumented function
   compares it on entry, and an atom compares in one instruction where a path string
   of equal length is read byte by byte. `Mutare.Metamutant` projects the slot to the
-  local integer for the active file, `0` at baseline, or `:inactive` for other files.
+  local integer for the active file, the stored baseline, or `:inactive` for other files.
   Thus only one file can be active and inactive files still short-circuit coverage
   before its tracking-flag read. `put/1` and `active/0` speak the string form.
   Standalone transforms continue to select by plain integer, including `:start_id`.
   The bootstrap combines `MUTARE_ACTIVE_MUTANT` (the local integer) with
   `MUTARE_MUTANT_NAMESPACE` (the file); the runner translates report ids before
   setting these. An absent namespace retains standalone integer selection.
+
+  ## Two baselines
+
+  With no mutant active the slot holds one of two values, and which one is as constant
+  for the run as the selection is, so the bootstrap decides it in the same place:
+
+    * `baseline/0` (`0`) where coverage may be recorded: the probe's VM, and any VM the
+      bootstrap never ran in (the slot's default — Mutare's own tests select it too).
+      A coverage record there goes on to read its readiness flag.
+    * `idle_baseline/0` (`-1`) in every other bootstrapped VM with no mutant: the green
+      baseline run and each later run that checks a selection with no mutant. Nothing can
+      record there, and a coverage record learns that from the id it already holds — its
+      comparison with `baseline/0` fails, as it does under a mutant — instead of
+      reading the readiness flag at every site.
+
+  Both baselines run the instrumented code, and no selector, gate or exclusion names
+  either. Every baseline is at or below `baseline/0` and every mutant id above it, so one
+  comparison tells the two kinds apart (`Mutare.Transform.CleanRegion`). The runner still
+  asks for a baseline run by `baseline/0`. `active/0` returns that same id for either
+  baseline, so `with_selection/2` saves and restores the slot itself.
 
   This module defines both sides of that contract: `Mutare.Metamutant` uses its key
   and baseline when building selectors, while `Mutare.Sandbox` renders
@@ -66,6 +86,8 @@ defmodule Mutare.Selector do
   @env_var "MUTARE_ACTIVE_MUTANT"
   @namespace_env "MUTARE_MUTANT_NAMESPACE"
   @baseline 0
+  # Below `@baseline`, as the moduledoc's ordering needs.
+  @idle_baseline -1
   # An atom holds at most 255 characters; a longer path keeps its string form.
   @atom_limit 255
   # The env var that lets a sandbox suite-under-test select on a private key (see
@@ -126,9 +148,16 @@ defmodule Mutare.Selector do
   def environment(id) when is_integer(id) and id >= 0,
     do: [{@env_var, Integer.to_string(id)}, {@namespace_env, nil}]
 
-  @doc "The baseline id (no mutant active)."
+  @doc "The baseline id (no mutant active), stored where coverage may be recorded."
   @spec baseline() :: non_neg_integer()
   def baseline, do: @baseline
+
+  @doc """
+  The baseline the bootstrap stores in a VM that is not the coverage probe: no mutant is
+  active and nothing records (see "Two baselines" in the moduledoc).
+  """
+  @spec idle_baseline() :: neg_integer()
+  def idle_baseline, do: @idle_baseline
 
   @doc """
   The form a file namespace takes in the stored selection and in the projection generated
@@ -147,6 +176,9 @@ defmodule Mutare.Selector do
   project prefixes and umbrella helpers preserve the first value, even if target
   code later changes the environment.
 
+  With no mutant selected it stores `baseline/0` where the probe's environment variable
+  (`Mutare.Coverage.Recorder.env_var/0`) is set and `idle_baseline/0` elsewhere.
+
   `Mutare.Sandbox` renders this AST directly into project prefixes and the test
   bootstrap fallback, so the target does not need Mutare as a dependency.
   """
@@ -156,6 +188,8 @@ defmodule Mutare.Selector do
     env_var = @env_var
     namespace_env = @namespace_env
     baseline = @baseline
+    idle_baseline = @idle_baseline
+    coverage_env = Mutare.Coverage.Recorder.env_var()
     atom_limit = @atom_limit
 
     quote do
@@ -179,6 +213,13 @@ defmodule Mutare.Selector do
             namespace when is_binary(namespace) and namespace != "" and mutare_id > 0 ->
               {namespace, mutare_id}
 
+            _ when mutare_id == unquote(baseline) ->
+              case System.get_env(unquote(coverage_env)) do
+                nil -> unquote(idle_baseline)
+                "" -> unquote(idle_baseline)
+                _ -> unquote(baseline)
+              end
+
             _ ->
               mutare_id
           end
@@ -194,19 +235,39 @@ defmodule Mutare.Selector do
   # `:mutare_active`. That key isolation is why this is no longer `# mutare:ignore`d:
   # exercising `put/1` used to clobber the harness's active mutant (a false
   # survivor), but now it cannot, so its guard is honestly killable when dogfooding.
-  def put(id) when is_integer(id) and id >= 0 do
-    :persistent_term.put(key(), id)
+  def put(id), do: put(key(), id)
+
+  defp put(key, id) when is_integer(id) and id >= 0 do
+    :persistent_term.put(key, id)
   end
 
-  def put({namespace, id})
-      when is_binary(namespace) and namespace != "" and is_integer(id) and id > 0 do
-    :persistent_term.put(key(), {namespace_key(namespace), id})
+  defp put(key, {namespace, id})
+       when is_binary(namespace) and namespace != "" and is_integer(id) and id > 0 do
+    :persistent_term.put(key, {namespace_key(namespace), id})
   end
 
-  @doc "The active mutant id for in-process execution (`0` if unset)."
+  @doc "Run `fun` with `id` selected, then restore the exact stored selection, even if unset."
+  @spec with_selection(Mutare.RuntimeId.t(), (-> result)) :: result when result: var
+  def with_selection(id, fun) when is_function(fun, 0) do
+    key = key()
+    previous = :persistent_term.get(key, :unset)
+    put(key, id)
+
+    try do
+      fun.()
+    after
+      case previous do
+        :unset -> :persistent_term.erase(key)
+        stored -> :persistent_term.put(key, stored)
+      end
+    end
+  end
+
+  @doc "The active mutant id for in-process execution (`0` if unset or at either baseline)."
   @spec active() :: Mutare.RuntimeId.t()
   def active do
     case :persistent_term.get(key(), @baseline) do
+      @idle_baseline -> @baseline
       {namespace, id} when is_atom(namespace) -> {Atom.to_string(namespace), id}
       selection -> selection
     end

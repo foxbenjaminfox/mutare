@@ -7,7 +7,7 @@ defmodule Mutare.Transform.CleanRegion do
   # source: the instrumented one the emit walk produced, and the source itself.
   #
   #     case mutare_active do
-  #       _ when mutare_active == 0 or (is_integer(mutare_active) and
+  #       _ when mutare_active <= 0 or (is_integer(mutare_active) and
   #                first <= mutare_active and mutare_active <= last) ->
   #         <instrumented>
   #
@@ -15,11 +15,14 @@ defmodule Mutare.Transform.CleanRegion do
   #         <the source, uninstrumented>
   #     end
   #
-  # Baseline and probe (id zero) keep the instrumented implementation, so coverage
-  # positions and their timing are unchanged. The interval is deliberately conservative:
-  # an exclusion needs the exact id set, whereas choosing the slower implementation for an
-  # ignored, unselected, or poisoned hole costs only time. Another file's selection
-  # projects to `:inactive` (`Mutare.Metamutant.subject_ast/1`) and takes the clean branch.
+  # Both baselines (`Mutare.Selector`, "Two baselines": the probe's zero and every other
+  # unmutated run's `-1`) keep the instrumented implementation, so coverage positions and
+  # their timing are unchanged, and the baseline run checks the code a mutant run executes.
+  # No id is below one, and `:inactive` orders above every number. The interval is
+  # deliberately conservative: an exclusion needs the exact id set, whereas choosing the
+  # slower implementation for an ignored, unselected, or poisoned hole costs only time.
+  # Another file's selection projects to `:inactive` (`Mutare.Metamutant.subject_ast/1`)
+  # and takes the clean branch.
   #
   # Two deliveries build regions: a lifted group's dispatcher chooses between its base
   # clauses and a relocated clean clause group (`Mutare.Transform.LiftedEmit`, named by
@@ -38,7 +41,9 @@ defmodule Mutare.Transform.CleanRegion do
 
   alias Mutare.AST
   alias Mutare.Coverage.Recorder
-  alias Mutare.Transform.GuardBuild
+  alias Mutare.Selector
+
+  @baseline Selector.baseline()
 
   defmodule Decision do
     @moduledoc false
@@ -97,7 +102,7 @@ defmodule Mutare.Transform.CleanRegion do
   def relocated_name(base), do: :"#{base}_original"
 
   @doc """
-  The region `case`: `instrumented` for baseline and for an active id inside `range`,
+  The region `case`: `instrumented` for either baseline and for an active id inside `range`,
   `clean` otherwise. `var` must already be bound to the active id where the result lands.
 
   The guard uses only special forms and explicit `:erlang` calls, like every generated
@@ -116,7 +121,8 @@ defmodule Mutare.Transform.CleanRegion do
         ])
       ])
 
-    guard = AST.erlang_call(:orelse, [GuardBuild.gate(0, var), inside])
+    baseline = AST.erlang_call(:"=<", [active, AST.literal(@baseline)])
+    guard = AST.erlang_call(:orelse, [baseline, inside])
 
     {:case, [],
      [
@@ -167,8 +173,8 @@ defmodule Mutare.Transform.CleanRegion do
 
   defp read_guard(guard, var) do
     with {:ok, [baseline, inside]} <- AST.erlang_call_args(guard, :orelse),
-         {:ok, [{^var, _, _}, zero]} <- AST.erlang_call_args(baseline, :"=:="),
-         {:ok, 0} <- AST.literal_value(zero),
+         {:ok, [{^var, _, _}, highest]} <- AST.erlang_call_args(baseline, :"=<"),
+         {:ok, @baseline} <- AST.literal_value(highest),
          {:ok, [_is_integer, bounds]} <- AST.erlang_call_args(inside, :andalso),
          {:ok, [lower, upper]} <- AST.erlang_call_args(bounds, :andalso),
          {:ok, [{^var, _, _}, first_node]} <- AST.erlang_call_args(lower, :>=),

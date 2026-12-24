@@ -26,9 +26,11 @@ defmodule Mutare.Coverage.Recorder do
 
   Probe mode (`:mutare_probe`) is immutable after initialization. Recording
   readiness (`:mutare_track`) becomes true only after table setup. They have
-  different lifetimes: a function or closure can span table setup, so only mode
-  is a candidate for hoisting. Keeping readiness in the per-site gate also keeps
-  early target code from calling the helper before it is loadable. The helper
+  different lifetimes: a function or closure can span table setup, so readiness
+  stays a read at each site, where it also keeps early target code from calling the
+  helper before it is loadable. Mode is the part a site need not read: the selector
+  bootstrap, which runs beside `mode_ast/1`, stores the baseline a record acts on only
+  in the probe (`Mutare.Selector`, "Two baselines"). The helper
   checks table existence again for direct calls and fixture table replacement.
 
   A process that selects on a private key (`Mutare.Selector.process_key/0`, which
@@ -76,10 +78,16 @@ defmodule Mutare.Coverage.Recorder do
     * per-mutant runs (a local id in the selected file, `:inactive` elsewhere)
       short-circuit on the comparison with zero —
       ~zero hot-loop cost;
-    * the baseline green run and Mutare's own unit tests (recording disabled)
-      short-circuit on the persistent-term read — the helper is never *called*;
-    * only the probe run (`MUTARE_COVERAGE` set → `:mutare_track` true,
-      `mutare_active == 0`) records.
+    * so does every other sandbox run that is not the probe — the baseline green run
+      and each later run with no mutant — because the bootstrap stores
+      `Mutare.Selector.idle_baseline/0` there and zero only in the probe: whether a VM
+      is the probe is as constant as its selection, so the selection carries it and no
+      site reads a flag to learn it;
+    * a VM the bootstrap never ran in, Mutare's own unit tests among them (zero selected,
+      recording disabled), short-circuits on the persistent-term read — the helper is
+      never *called*;
+    * only the probe run (`MUTARE_COVERAGE` set → `mutare_active == 0`, then
+      `:mutare_track` true once the tables exist) records.
 
   They are `case`s, not `and`s: the record is spliced into the target's own modules,
   where a narrowed or replaced `Kernel` import would redefine `and` under it, and
@@ -270,9 +278,9 @@ defmodule Mutare.Coverage.Recorder do
   @doc "The coverage gate, independent of the helper payload and its recognition."
   @spec gate_ast(atom()) :: Macro.t()
   def gate_ast(var) do
-    active_zero = AST.erlang_call(:"=:=", [{var, [], nil}, literal(0)])
+    recording = AST.erlang_call(:"=:=", [{var, [], nil}, literal(Mutare.Selector.baseline())])
     track_read = {{:., [], [:persistent_term, :get]}, [], [literal(track_key()), literal(false)]}
-    when_true(active_zero, track_read)
+    when_true(recording, track_read)
   end
 
   @doc "The helper call carrying this record's literal runtime ids."

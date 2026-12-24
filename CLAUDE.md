@@ -273,7 +273,9 @@ These span modules, so no single moduledoc holds them. Internalize them before s
 - **The selection/coverage/timeout/owner-death contracts are split across modules and baked into
   generated code.** The `:persistent_term` selection key, `MUTARE_ACTIVE_MUTANT`, and
   `MUTARE_MUTANT_NAMESPACE` live in
-  `Mutare.Selector`; the timeout and owner-death env vars + watchers in
+  `Mutare.Selector`, as do the two values a baseline is stored as (`0` where coverage may be
+  recorded, `-1` in every other unmutated sandbox run — NOTES "Whether a run is the probe is
+  part of its selection"); the timeout and owner-death env vars + watchers in
   `Mutare.Sandbox.Command.Invocation` and their exit codes in `Mutare.Sandbox.Command.Exit`; the
   coverage contract (`MUTARE_COVERAGE`, immutable probe mode, recording readiness, the ETS tables, `:mutare_cov`, the dump
   file) in `Mutare.Coverage.Recorder`. The failure witness (`MUTARE_FAILURE_WITNESS`, the formatter and

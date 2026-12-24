@@ -35,6 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still sets the least any cap can be, and `--timeout` still sets one cap for every run.
   A timeout under the tighter cap counts only if the same tests finish under it with no
   mutant active; otherwise the mutant is decided under the old cap.
+- A run with no mutant active that is not the coverage probe no longer reads the coverage
+  flag at every mutation site it executes. That is a plain baseline and each later run
+  that checks a selection with no mutant. A plain baseline runs under `--baseline-runs`
+  above 1, where some mutant will run the whole suite, after a probe that was not green,
+  and under a `test` alias kept whole; a run whose probe serves as its baseline has none
+  to gain from. Only the coverage probe can record, and the sandbox now says which run it
+  is in the selection it stores at boot, so every other unmutated run stops where a mutant
+  run already stopped. Measured on generated arithmetic, a call through 10 mutation sites
+  costs a third of what it did at baseline and one through 100 a seventh; a suite gains by
+  the share of its baseline spent at mutation sites. The coverage probe and the mutant
+  runs execute what they did. Caps scaled from the baseline's time shorten with it.
 
 ### Fixed
 

@@ -4,6 +4,7 @@ defmodule Mutare.Transform.CleanFunctionTest do
 
   alias Mutare.Coverage.Recorder
   alias Mutare.{Manifest, Report, Selector, Transform}
+  alias Mutare.Transform.CleanRegion
 
   @fixture Mutare.CleanFunctionFixture
   @source """
@@ -40,6 +41,8 @@ defmodule Mutare.Transform.CleanFunctionTest do
       Process.put(:clean_coverage, ids ++ Process.get(:clean_coverage, []))
       true
     end
+
+    def hit(_namespace, ids), do: hit(ids)
   end
 
   defmodule Syntax do
@@ -141,6 +144,47 @@ defmodule Mutare.Transform.CleanFunctionTest do
     Selector.put(other.id)
     assert {{:returned, _}, [{1, -6}]} = outcome(1)
     assert Process.get(:clean_coverage) == []
+  end
+
+  test "a region keeps its instrumented implementation at either baseline and inside its interval" do
+    region = CleanRegion.select(:mutare_active, {3, 5}, :instrumented, :clean)
+    chosen = fn active -> region |> Code.eval_quoted(mutare_active: active) |> elem(0) end
+
+    for active <- [Selector.idle_baseline(), Selector.baseline(), 3, 4, 5] do
+      assert chosen.(active) == :instrumented, "#{inspect(active)} must stay instrumented"
+    end
+
+    # A mutant of another region, of another file, and a standalone build under a file's
+    # selection.
+    for active <- [1, 2, 6, :inactive, {:"lib/a.ex", 4}] do
+      assert chosen.(active) == :clean, "#{inspect(active)} must run the source"
+    end
+  end
+
+  test "the idle baseline behaves as the recording one does, and records nothing" do
+    for opts <- [[], [runtime_namespace: "lib/clean.ex", start_id: 200]] do
+      result = transform(opts)
+      assert result.metamutant =~ "_original("
+      compile_observed(@fixture, result.metamutant, Sink)
+      :persistent_term.put(Recorder.track_key(), true)
+
+      Selector.put(Selector.baseline())
+      Process.put(:clean_coverage, [])
+      recording = outcomes()
+      recorded = Process.get(:clean_coverage)
+      assert recorded != []
+
+      # Stored by the sandbox bootstrap alone, so `Selector.put/1` does not take it.
+      :persistent_term.put(Selector.key(), Selector.idle_baseline())
+      Process.put(:clean_coverage, [])
+      assert outcomes() == recording
+      assert Process.get(:clean_coverage) == []
+
+      # Recording was withheld by the selection, not by a stale read of the flag.
+      Selector.put(Selector.baseline())
+      assert outcomes() == recording
+      assert Enum.sort(Process.get(:clean_coverage)) == Enum.sort(recorded)
+    end
   end
 
   test "namespaced intervals use local ids and recover omitted mutations without losing identity" do

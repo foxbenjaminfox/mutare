@@ -125,6 +125,24 @@ defmodule Mutare.RuntimeIdTest do
     Selector.put(0)
   end
 
+  test "the projection passes either baseline through and takes no standalone selection" do
+    subject = Metamutant.subject_ast("lib/a.ex")
+
+    project = fn stored ->
+      :persistent_term.put(Selector.key(), stored)
+      subject |> Code.eval_quoted() |> elem(0)
+    end
+
+    assert project.(Selector.baseline()) == Selector.baseline()
+    assert project.(Selector.idle_baseline()) == Selector.idle_baseline()
+    # A plain positive integer selects a standalone transform, which this file is not.
+    assert project.(1) == :inactive
+    # Only an integer is a baseline: a coverage record compares the projection exactly.
+    assert project.(0.0) == :inactive
+    assert project.(-1.0) == :inactive
+    Selector.put(0)
+  end
+
   test "namespace selector recognition survives literal-encoded parsing and key isolation" do
     namespace = "apps/core/lib/a.ex"
     subject = Metamutant.subject_ast(namespace)

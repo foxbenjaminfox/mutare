@@ -8,6 +8,7 @@ defmodule Mutare.TestTest do
   alias Mutare.MutationSite
   alias Mutare.Mutator.Spec
   alias Mutare.Mutators.{Arithmetic, ClauseDrop, CollectionArity, Relational, ReturnValue}
+  alias Mutare.Selector
 
   doctest Mutare.Test
 
@@ -271,6 +272,30 @@ defmodule Mutare.TestTest do
   end
 
   describe "with_active_mutant/2" do
+    test "restores the exact stored selection on return and on error" do
+      key = isolate_selector()
+      on_exit(fn -> :persistent_term.erase(key) end)
+
+      for stored <- [Selector.idle_baseline(), Selector.baseline(), 3, {:"lib/a.ex", 3}] do
+        :persistent_term.put(key, stored)
+        assert with_active_mutant(7, &Selector.active/0) == 7
+        assert :persistent_term.get(key) == stored
+
+        assert_raise RuntimeError, "boom", fn ->
+          with_active_mutant(7, fn -> raise "boom" end)
+        end
+
+        assert :persistent_term.get(key) == stored
+      end
+    end
+
+    test "leaves an uninitialized slot available to the bootstrap" do
+      key = isolate_selector()
+      :persistent_term.erase(key)
+      assert with_active_mutant(7, &Selector.active/0) == 7
+      assert :persistent_term.get(key, :unset) == :unset
+    end
+
     test "drives a chosen mutant live and restores the baseline after" do
       {[mod], sites} =
         compile_metamutant("defmodule Q do\n  def n, do: 1 + 1\nend", [Arithmetic])

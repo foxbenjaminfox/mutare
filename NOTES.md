@@ -11082,7 +11082,10 @@ Grouping undercuts even the pre-namespace dump: local ids stay below 256 and enc
 bytes, where report ids above 255 take five. Test names, repeated once per id in `by_test`, make
 up most of the three-test row.
 
-### Hoist the per-site coverage tracking read `[investigated; lifecycle prerequisite]`
+### Hoist the per-site coverage tracking read `[investigated; not taken]`
+
+*(Superseded 2026-12-23: the read is not hoisted. A run that cannot record learns so from
+its selection — "Whether a run is the probe is part of its selection".)*
 
 **2026-09-12:** the emitter plumbing is more straightforward after the explicit
 binding-reference handoff and the dispatch-name handoff to Manifest. But the
@@ -11133,7 +11136,7 @@ still recognises a coverage record by its literal tracking-key read, and
 recognition contract must change with emission despite the dispatch-name simplification.
 No production hoist was retained from this investigation.
 
-### Coverage emission and startup boundaries `[done; hoist still pending]`
+### Coverage emission and startup boundaries `[done]`
 
 **2026-09-12 follow-up:** the prerequisites are now explicit, without retaining the
 scratch hoist above. `Transform.CoverageEmit.record/3` is the scope-aware entry point
@@ -11168,6 +11171,8 @@ still becomes true only after the test-helper process creates the capture tables
 The per-site readiness gate remains unchanged. This matters even before a hoist:
 early project code must not call a helper that is not loadable yet. A future hoist can
 cache mode while keeping readiness dynamic; it must not cache the late tracking flag.
+(What was built instead caches neither: "Whether a run is the probe is part of its
+selection".)
 This work does not begin recording startup-only execution or claim the scratch
 benchmark's gains for the new implementation.
 
@@ -17874,3 +17879,81 @@ container starts a line later still gets the notice; `ignore-file` and regions a
 
 Not done: folding one container's survivors into one finding in the report. An untested
 11-key match still prints up to 55 diffs that say one thing.
+
+### Whether a run is the probe is part of its selection (2026-12-23)
+
+A coverage record's gate is `active =:= 0`, then a read of the readiness flag, then the
+helper. A mutant run stops at the comparison. A baseline run passed it at every site and
+paid the flag read to learn what was settled before it started: it is not the probe.
+
+**Not taken: hoisting the read** ("Hoist the per-site coverage tracking read"). After the
+September split only probe *mode* can be cached per activation; readiness still has to be
+read where a record fires. Caching mode needs a second bound variable, and the emitter has
+nowhere cheap to bind it:
+- an ordinary selector's record reads the catch-all's own rebinding of the active id, which
+  a catch-all pattern cannot extend with a second value, so every such record would turn
+  to a scope binding with its own reference count (an unread prologue warns);
+- a lifted dispatcher threads the id as the base function's first parameter, so mode would
+  be a second one — a new head for `LiftedEmit` to build and `CleanRegion.read/2` to
+  recognise — or a prologue in every lifted clause;
+- head defaults, the `rescue`/`after` blocks of an in-place clause and nested runtime
+  modules have no binding and would keep the read;
+- tests turn recording on under a private readiness key and have no private mode key.
+
+**Taken.** Selection and mode are initialized side by side in the project prefix and have
+one lifetime, so the bootstrap folds one into the other: with no mutant selected it stores
+`Selector.baseline/0` (`0`) where `MUTARE_COVERAGE` is set and `Selector.idle_baseline/0`
+(`-1`) elsewhere. The gate is unchanged and now fails at its comparison in every unmutated
+run but the probe. Nothing new is cached in a function, so the cases that sank the scratch
+hoist (a closure built, or a worker waiting, before tracking starts) cannot arise: a record
+reads the id its function already held, and the probe's `0` goes on to read readiness as
+before. `coverage_startup_runner_test` asserts the stored value from `Application.start/2`
+in the baseline, the probe and a mutant run, beside its closure and worker.
+
+- **`0` stays the baseline that may record.** It is the slot's default, so a VM the
+  bootstrap never ran in (a peer node) behaves as before, and Mutare's own tests, which
+  select `0` and set the readiness flag, needed no change.
+- **Both baselines run the instrumented code.** The idle one must not take the clean
+  branch another file's `:inactive` takes: the baseline's time is what every cap is scaled
+  from, and the baseline is where a suite that depends on what the metamutant shows to
+  reflection has to fail. So the region guard's `active =:= 0` became `active =< 0`. No id
+  is below one and `:inactive` orders above every number, which leaves a mutant run's
+  comparisons as they were.
+- **The projection admits the baselines by a guard, not by literals.** Its `0 -> 0` clause
+  became `id when is_integer(id) and id =< 0 -> id`. A `-1` literal was tried first:
+  `AST.literal(-1)` is the parser's unary minus over `1`, which compiles from rendered
+  source and fails in a pattern compiled as an AST (`cannot invoke remote function
+  :erlang.-/1 inside a match`), as the tests that evaluate the projection directly do. The
+  `is_integer` test keeps what the compiler knows of the projection: an integer or
+  `:inactive`. A plain positive integer stays `:inactive` under a namespace.
+- **Not an atom.** A third value the region guard must admit beside `0` costs every mutant
+  run's region entry one more comparison; an integer below `0` shares the one it has.
+
+Per call of a generated function, one process, `+S 4:4`, Elixir 1.20.5 / OTP 27,
+metamutants rendered from HEAD and from this change, 11 samples of 100,000 calls in
+shuffled order, medians in ns. Namespaced; N sequential `x = x + <integer>` statements
+under `:arithmetic`, in place and behind a guard (`:relational` added, so the function is
+lifted). The probe rows use the written helper with a warmed seen-cache in an unlabeled
+process. The machine was shared (load average 11 falling to 7 on 16 cores), so read the
+ratios and not the third digit.
+
+| Shape | Selectors | Baseline, before → after | Probe | Mutant in this file | Mutant in another file |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| in place | 1 | 62.5 → 55.3 | 452.9 → 458.9 | 55.8 → 57.0 | 64.4 → 58.7 |
+| in place | 10 | 217.9 → 69.1 | 4,407 → 4,576 | 63.7 → 64.1 | 63.6 → 63.7 |
+| in place | 100 | 1,934 → 262.4 | 43,708 → 41,064 | 203.2 → 203.8 | 104.5 → 96.3 |
+| lifted | 1 | 57.7 → 45.8 | 704.1 → 757.0 | 47.9 → 47.6 | 39.7 → 40.1 |
+| lifted | 10 | 168.7 → 56.2 | 3,207 → 3,406 | 41.0 → 40.8 | 31.7 → 32.0 |
+| lifted | 100 | 1,062 → 163.9 | 30,243 → 29,890 | 227.1 → 237.7 | 99.2 → 101.3 |
+
+The baseline drops to about what a mutant run in the same file costs, at every site —
+lifted, in place and inline alike. The probe and the mutant runs moved within the noise
+(the probe by under 8% in both directions). These are mechanism measurements: a suite
+gains in proportion to the time its baseline spends at mutation sites.
+
+The runs that gain are the ones with no mutant and no probe: the baseline, the stage and
+partition checks, a selection's cap-fit check. A run whose probe is its baseline ("The
+probe is the baseline") has no plain one, and gains in the checks alone. A shorter baseline
+also tightens the cap scaled from it. That is sound for the reason the gain is confined: no
+mutant run ever made the read the baseline stopped making, and the baseline still executes
+the instrumented code of every file where a mutant run executes one file's.

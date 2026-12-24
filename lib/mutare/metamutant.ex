@@ -51,8 +51,12 @@ defmodule Mutare.Metamutant do
         {:"lib/example.ex", mutare_local_id} when :erlang.is_integer(mutare_local_id) ->
           mutare_local_id
 
-        0 ->
-          0
+        mutare_local_id
+        when :erlang.andalso(
+               :erlang.is_integer(mutare_local_id),
+               :erlang."=<"(mutare_local_id, 0)
+             ) ->
+          mutare_local_id
 
         _ ->
           :inactive
@@ -60,8 +64,10 @@ defmodule Mutare.Metamutant do
 
   This projection is hoisted with the read in function bodies; default arguments
   and other inline positions keep it self-contained. Local gates and exclusions
-  remain integer-based. `:inactive` differs from baseline so other files' coverage
-  gates short-circuit without consulting the tracking flag. `subject?/2` recognises
+  remain integer-based. The second clause passes either baseline through as stored
+  (`Mutare.Selector`, "Two baselines"). `:inactive` differs from both so other files'
+  coverage gates short-circuit without consulting the tracking flag, as the idle
+  baseline's do in its own file. `subject?/2` recognises
   the complete projection, including after literal-encoded reparse. Its inner case
   has no positive integer branches and therefore contributes no mutant to Manifest.
   """
@@ -112,9 +118,19 @@ defmodule Mutare.Metamutant do
     key = AST.literal(Mutare.Selector.namespace_key(namespace))
     selected = {:when, [], [{key, local}, AST.erlang_call(:is_integer, [local])]}
 
+    # Either baseline (`Mutare.Selector`, "Two baselines") passes through as it is stored.
+    # One guard admits both and no literal names the negative one, which a pattern built
+    # as an AST cannot hold (`Mutare.AST.literal/1` writes it as a unary minus). A plain
+    # positive integer is a standalone selection, and so no selection in this file.
+    unmutated =
+      AST.erlang_call(:andalso, [
+        AST.erlang_call(:is_integer, [local]),
+        AST.erlang_call(:"=<", [local, AST.literal(@baseline)])
+      ])
+
     clauses = [
       {:->, [], [[selected], local]},
-      {:->, [], [[AST.literal(@baseline)], AST.literal(@baseline)]},
+      {:->, [], [[{:when, [], [local, unmutated]}], local]},
       {:->, [], [[{:_, [], nil}], AST.literal(:inactive)]}
     ]
 
@@ -160,16 +176,20 @@ defmodule Mutare.Metamutant do
     with true <- AST.key_atom(key) == :do,
          [
            {:->, _, [[{:when, _, [pair, guard]}], returned]},
-           {:->, _, [[baseline_pattern], baseline_value]},
+           {:->, _, [[{:when, _, [unmutated, baseline_guard]}], baseline_value]},
            {:->, _, [[{:_, _, _}], inactive]}
          ] <- clauses,
          {namespace, {name, _, context}} <- AST.unwrap_literal(pair),
          true <-
            namespace_key?(AST.unwrap_literal(namespace)) and is_atom(name) and is_atom(context),
          {:ok, [{^name, _, ^context}]} <- AST.erlang_call_args(guard, :is_integer),
-         {^name, _, ^context} <- returned do
-      subject?(read) and AST.unwrap_literal(baseline_pattern) == @baseline and
-        AST.unwrap_literal(baseline_value) == @baseline and
+         {^name, _, ^context} <- returned,
+         {^name, _, ^context} <- unmutated,
+         {^name, _, ^context} <- baseline_value,
+         {:ok, [is_integer, at_most]} <- AST.erlang_call_args(baseline_guard, :andalso),
+         {:ok, [{^name, _, ^context}]} <- AST.erlang_call_args(is_integer, :is_integer),
+         {:ok, [{^name, _, ^context}, highest]} <- AST.erlang_call_args(at_most, :"=<") do
+      subject?(read) and AST.literal_value(highest) == {:ok, @baseline} and
         AST.unwrap_literal(inactive) == :inactive
     else
       _ -> false

@@ -148,6 +148,13 @@ defmodule Mutare.CoverageStartupRunnerTest do
             mode = :persistent_term.get(:mutare_probe, :unset)
             expected_mode = System.get_env("MUTARE_COVERAGE") not in [nil, ""]
             if mode != expected_mode, do: raise("mode not initialized before application startup")
+            # No mutant: the probe alone stores the baseline a coverage record acts on.
+            unmutated = System.get_env("MUTARE_ACTIVE_MUTANT") in [nil, "", "0"]
+            selection = :persistent_term.get(:mutare_active, :unset)
+            # Compared as text: a negative literal here would be an arithmetic mutant.
+            if unmutated and inspect(selection) != (if mode, do: "0", else: "-1"),
+              do: raise("baseline \#{inspect(selection)} stored with probe mode \#{mode}")
+            if not unmutated and not is_tuple(selection), do: raise("no mutant selected")
             if :ets.whereis(:mutare_cov_agg) != :undefined, do: raise("tables have the wrong owner")
             :persistent_term.put(:startup_mode, mode)
             :persistent_term.put(:startup_closure, StartupCapture.make())
@@ -184,9 +191,11 @@ defmodule Mutare.CoverageStartupRunnerTest do
           test "prestarted code" do
             assert :persistent_term.get(:mutare_probe) == :persistent_term.get(:startup_mode)
             fun = :persistent_term.get(:startup_closure)
-            assert fun.(3) == 5
+            result = fun.(3)
+            assert result == 5, "closure returned \#{result}"
             send(:persistent_term.get(:startup_worker), {:go, self()})
-            assert_receive {:value, 3}
+            assert_receive {:value, value}
+            assert value == 3, "worker returned \#{value}"
           end
         end
         """
@@ -195,7 +204,10 @@ defmodule Mutare.CoverageStartupRunnerTest do
     assert {:ok, run} =
              Mutare.run(root, sandbox: sandbox, keep_sandbox: true, mutators: [:arithmetic])
 
-    assert Enum.map(run.results, & &1.status) == [:killed, :killed]
+    # Startup failures also count as kills. Each mutant must reach its own assertion.
+    assert [%{status: :killed, output: closure}, %{status: :killed, output: worker}] = run.results
+    assert closure =~ "closure returned 1"
+    assert worker =~ "worker returned -1"
 
     assert {:ok, coverage} =
              Coverage.read_dump(
