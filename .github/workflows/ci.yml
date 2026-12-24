@@ -110,3 +110,23 @@ jobs:
       - run: mix compile --warnings-as-errors
 
       - run: mix test
+
+  # Install this checkout by path into a fresh project that resolves its own
+  # dependencies, outside the locked build and its caches. The script says what
+  # it checks, and what a path install cannot reach.
+  consumer-install:
+    name: Consumer path install via Igniter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      HEX_COOLDOWN: "7d"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Set up Elixir / OTP
+        uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
+        with:
+          elixir-version: "1.19"
+          otp-version: "27"
+
+      - run: bash .github/consumer-install.sh
