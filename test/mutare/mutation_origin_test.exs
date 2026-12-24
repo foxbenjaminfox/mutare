@@ -168,7 +168,10 @@ defmodule Mutare.MutationOriginTest do
   end
 
   test "standalone collection needs the spelling for a lost capture end" do
-    for {source, args} <- [{"&(!&1)", [false]}, {"& &2 > 3 and &01", [true, 4]}] do
+    for {source, args, lost?} <- [
+          {"&(!&1)", [false], not negation_parentheses_parsed?()},
+          {"& &2 > 3 and &01", [true, 4], true}
+        ] do
       original = Sourceror.parse_string!(source)
       mutators = [Mutare.Mutators.Conditional]
       bare = Analyze.collect_expression(original, mutators)
@@ -177,9 +180,9 @@ defmodule Mutare.MutationOriginTest do
       assert bare != []
 
       for {mutation, with_source} <- Enum.zip(bare, located) do
-        assert mutation.attribution == nil
-        {fun, _} = Code.eval_quoted(mutation.node)
         at = with_source.attribution
+        assert range(mutation.attribution) == if(lost?, do: nil, else: at.range)
+        {fun, _} = Code.eval_quoted(mutation.node)
         patch = Mutare.Report.patch_range(source, at.range, Sourceror.to_string(at.mutated))
         {patched, _} = Code.eval_string(patch)
         assert apply(fun, args) == apply(patched, args)
@@ -222,10 +225,22 @@ defmodule Mutare.MutationOriginTest do
     tree = Sourceror.parse_string!(source)
     mutators = [Mutare.Mutators.Conditional]
     [_, _, truth, _] = Analyze.collect_expression(tree, mutators)
-    assert truth.attribution == nil
     [_, _, located, _] = Analyze.collect_expression(tree, mutators, %{source: source})
     assert Mutare.Report.patch_range(source, located.attribution.range, "true") == "true"
+
+    assert range(truth.attribution) ==
+             if(negation_parentheses_parsed?(), do: located.attribution.range)
   end
+
+  # Elixir 1.21's parser records where the parentheses around a negation are. Before it
+  # they are in the source alone, and an edge that depends on them is lost without it.
+  defp negation_parentheses_parsed? do
+    {:__block__, meta, [_negation]} = Sourceror.parse_string!("(!a)")
+    Keyword.has_key?(meta, :closing)
+  end
+
+  defp range(nil), do: nil
+  defp range(%Mutation.Attribution{range: range}), do: range
 
   test "a restated capture keeps the host's pin in both the patch and the lowered call" do
     capture = "(&{&1, inner(&2 > 0)}).(:kept, n)"

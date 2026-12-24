@@ -30,7 +30,8 @@ defmodule Mutare.Transform.NodeRange do
   so a correction made to the argument reaches every node the argument ends.
 
   Two forms require the source. The parser discards the token of a placeholder
-  like `&0x1`, and the innermost parentheses around a negation like `(!x)`.
+  like `&0x1` and, before Elixir 1.21, the innermost parentheses around a negation
+  like `(!x)`.
   `Resolve.OperandPositions` recovers both in post-order so each operand's
   extent is known when looking for the next pair of parentheses.
 

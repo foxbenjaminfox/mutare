@@ -74,9 +74,9 @@ defmodule Mutare.Analyze do
   For a standalone Sourceror tree, pass `%{source: source}` as the third argument to recover
   positions the parser discards. Pass the complete original source, since even an identifier
   before the subtree can affect its columns. The AST alone cannot distinguish a trailing
-  `&1` from `&01` or locate the opening parenthesis in `(!a) == b`. When either edge of
-  an edit depends on such missing text, the mutation still carries the rebuilt expression
-  and its `attribution` is `nil`.
+  `&1` from `&01` or, before Elixir 1.21, locate the opening parenthesis in `(!a) == b`.
+  When either edge of an edit depends on such missing text, the mutation still carries the
+  rebuilt expression and its `attribution` is `nil`.
   """
   @spec collect_expression(Macro.t(), [Spec.t() | module()], map()) :: [Mutation.t()]
   defdelegate collect_expression(subtree, mutators, context \\ %{}), to: Collect
