@@ -48,8 +48,9 @@ defmodule Mutare.SchemaExclusionPropertyTest do
 
         (named == bad and shell_flags(message) == entries and scanned == good)
         |> when_fail(
-          IO.inspect(%{named: named, entries: entries, scanned: scanned, good: good},
-            label: "exclusion"
+          IO.puts(
+            "exclusion: " <>
+              inspect(%{named: named, entries: entries, scanned: scanned, good: good})
           )
         )
       after
