@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A new family, `compare_boundary`, is on by default. An equality test against `:lt` or
+  `:gt` gets the mutant that changes the operator and the atom together:
+  `Date.compare(a, b) == :lt` becomes `Date.compare(a, b) != :gt`, as `a < b` becomes
+  `a <= b`, and `!= :lt` becomes `== :gt`. It differs from the original only on `:eq`, so
+  it survives where no test compares equal values. `convention` (`== :gt`) and
+  `relational` (`!= :lt`) both leave that gap. It applies to `==`, `!=`, `===` and `!==`
+  with the atom on either side, in bodies and guards, whatever produced the value
+  (`Version.compare/2`, `Decimal.compare/2`, a variable). A project that tests comparison
+  results this way has one more mutant per test and may see new survivors;
+  `# mutare:ignore[compare_boundary]` suppresses one. A `case` over the result is not
+  covered.
 - `temporal_order` gives `before?/2` and `after?/2` of `Date`, `Time`, `DateTime` and
   `NaiveDateTime` a second mutant, the boundary neighbour: `Date.before?(a, b)` becomes
   `not Date.after?(a, b)`, as `a < b` becomes `a <= b`. It differs from the original only
@@ -47,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Under `not` or `!`, a custom mutator's replacement of `a == b` by `!=` over *other*
+  operands is no longer dropped. The complementary operator was taken for the duplicate of
+  the negation's own removal whatever its operands; it is one only over the same operands.
 - Scanning a file no longer prints Elixir's `"not expr1 in expr2" is deprecated` warning
   for source that does not contain it. Mutare asks the parser how a replacement starting
   with `not` would read as the left operand of `in`, and the parser's warning about that

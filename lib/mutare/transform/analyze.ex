@@ -704,7 +704,7 @@ defmodule Mutare.Transform.Analyze do
       inner =
         inner_raw
         |> do_analyze_call_node(env)
-        |> drop_negation_redundant_candidates(op)
+        |> drop_negation_redundant_candidates(inner_raw)
 
       Attach.offer({neg, meta, [inner]}, node, env.mutators)
     end
@@ -823,13 +823,13 @@ defmodule Mutare.Transform.Analyze do
   # (`===` → `==`) is neither, so it survives — `not (a == b)` ≢ `a === b`. Per mutation and
   # top-node scoped (via `Candidate.update_candidates/2`, a no-op when the node carries no
   # candidates).
-  defp drop_negation_redundant_candidates(node, op),
-    do: reject_candidates(node, &negation_redundant?(&1, op))
+  defp drop_negation_redundant_candidates(node, original),
+    do: reject_candidates(node, &negation_redundant?(&1, original))
 
-  defp negation_redundant?(%Candidate.InPlace{mutated: mutated}, op),
-    do: Suppression.negation_redundant?(mutated, op)
+  defp negation_redundant?(%Candidate.InPlace{mutated: mutated}, original),
+    do: Suppression.negation_redundant?(mutated, original)
 
-  defp negation_redundant?(_candidate, _op), do: false
+  defp negation_redundant?(_candidate, _original), do: false
 
   # (5) **An operand swap the enclosing expression cannot observe** (`DateTime.compare(a, b)
   # == :eq`), or observes only as a sibling mutant does (`Date.diff(a, b) > 0` swapped is

@@ -153,7 +153,7 @@ defmodule Mutare.Transform.Tag do
   # `not` ≡ Logical's strip and Conditional on the inner ≡ the outer's `true`/`false`.
   # (Ordering operators are excluded — their boundary/reversal swaps survive negation as
   # new mutants.) The inner node *is* offered, but with those two negation-redundant
-  # mutations dropped (`offer_negation_survivors/4`): a strictness relaxation
+  # mutations dropped (`offer_negation_survivors/3`): a strictness relaxation
   # (`===` → `==`, `Mutare.Mutators.StrictEquality`, guard-legal) is neither the complement
   # nor a constant, so `not (a == b)` ≢ `a === b` survives. Mirrors the body-side clause in
   # `Mutare.Transform.Analyze`.
@@ -172,7 +172,7 @@ defmodule Mutare.Transform.Tag do
 
       {inner, acc} =
         {op, op_meta, [left, right]}
-        |> offer_negation_survivors(op, acc, mutators)
+        |> offer_negation_survivors(acc, mutators)
         |> drop_redundant_swap(raw_inner)
 
       offer_target({:not, meta, [inner]}, acc, mutators)
@@ -382,13 +382,13 @@ defmodule Mutare.Transform.Tag do
   # mutations: the polarity complement (Relational, ≡ Logical's strip) and the `true`/`false`
   # constants (Conditional, ≡ the outer's). A strictness relaxation (`===` → `==`) is neither,
   # so it stays. Mirrors `Mutare.Transform.Analyze.drop_negation_redundant_candidates/2`.
-  defp offer_negation_survivors(node, op, acc, mutators) do
-    muts = Enum.reject(mutations(node, mutators), &negation_redundant_mutation?(&1, op))
+  defp offer_negation_survivors(node, acc, mutators) do
+    muts = Enum.reject(mutations(node, mutators), &negation_redundant_mutation?(&1, node))
     tag_node(node, muts, acc)
   end
 
-  defp negation_redundant_mutation?(%Dispatch.Result{node: mutated}, op),
-    do: Suppression.negation_redundant?(mutated, op)
+  defp negation_redundant_mutation?(%Dispatch.Result{node: mutated}, original),
+    do: Suppression.negation_redundant?(mutated, original)
 
   # The guard twin of `Mutare.Transform.Analyze`'s case (5): drop the operand swap of an operand
   # `raw` cannot observe (`a - b == 0`, `abs(a - b) < 1`), or observes only as a mutant that was

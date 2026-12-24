@@ -25,6 +25,7 @@ defmodule Mutare.Mutators do
     bitwise: Mutare.Mutators.Bitwise,
     relational: Mutare.Mutators.Relational,
     strict_equality: Mutare.Mutators.StrictEquality,
+    compare_boundary: Mutare.Mutators.CompareBoundary,
     logical: Mutare.Mutators.Logical,
     integer: Mutare.Mutators.IntegerLiteral,
     boolean: Mutare.Mutators.BooleanLiteral,

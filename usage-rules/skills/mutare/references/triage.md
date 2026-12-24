@@ -14,6 +14,7 @@ records what each family's survivors usually mean in practice.
 |---|---|---|
 | `relational`, `integer`, `float` | No test sits on the boundary value, or no test pins the constant (a limit, a threshold, a default). | Inputs exactly at the boundary and one step either side. |
 | `temporal_order` | `before?` ↔ `after?` (`direction`) survives when no test compares two different values. `not after?` for `before?` (`boundary`) survives when no test compares equal values, so nothing says whether the limit itself is included. | Two different values, and an equal pair. If a tie cannot matter (two timestamps of the current time), suppress `temporal_order:boundary` with that reason. |
+| `compare_boundary` | `compare(a, b) == :lt` → `!= :gt` (and its three mirror images): no test compares equal values, so nothing says whether the limit itself is included. | An equal pair. If a tie cannot matter, or a neighbouring test already decides it (`c == :lt or c == :eq`), suppress it with that reason. |
 | `conditional`, `if_condition` | In the tests, this condition never decides the outcome. In an `a and b and c` chain, some conjunct is never the only one that fails. | An input where this condition alone flips the result. |
 | `logical` | No test has operands that disagree, where `and` and `or` give different answers. | One operand true, the other false. |
 | `arithmetic` | `+`↔`-` survives when an operand is always 0 in the tests; `*`↔`/` when it is always 1. | Non-trivial operands. |

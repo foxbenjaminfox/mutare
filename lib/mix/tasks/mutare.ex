@@ -72,9 +72,9 @@ defmodule Mix.Tasks.Mutare do
 
   All families run by default. Run `mix mutare --list-mutators` to print the catalog. Select a subset with `--mutators a,b,c` (or the `:mutators` key in `.mutare.exs`); list `builtins` to keep the whole default set and add to it — `--mutators builtins,relational` is every built-in, while `--mutators relational` is *only* the relational family. The family atoms, by kind:
 
-    * Operators — `arithmetic`, `operand_swap`, `bitwise`, `relational`, `strict_equality`, `logical`, `list`, `conditional`
+    * Operators — `arithmetic`, `operand_swap`, `bitwise`, `relational`, `strict_equality`, `compare_boundary`, `logical`, `list`, `conditional`
     * Literals — `integer`, `boolean`, `string`, `float`, `atom`, `convention`, `charlist`, `word_list`, `string_sigil`, `map`, `tuple`, `bitstring`, `bitstring_spec`, `regex`, `datetime`, `alias`
-    * Calls (rewrite or drop a stdlib/remote call) — `collection`, `collection_arity`, `string_call`, `string_byte`, `map_keyword`, `keyword_delete`, `map_set`, `period_boundary`, `call_removal`, `default_drop`, `mode_swap`, `numeric`, `math`, `integer_call`
+    * Calls (rewrite or drop a stdlib/remote call) — `collection`, `collection_arity`, `string_call`, `string_byte`, `map_keyword`, `keyword_delete`, `map_set`, `period_boundary`, `temporal_order`, `call_removal`, `default_drop`, `mode_swap`, `numeric`, `math`, `integer_call`
     * Structural — `return_value`, `if_condition`, `pattern_swap`, `pattern_wildcard`, `rescue_type`, `guard_drop`
     * Behaviour-aware — `genserver` (swaps an OTP callback's return tuple; fires only inside a `@behaviour GenServer` module)
 

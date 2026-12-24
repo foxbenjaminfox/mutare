@@ -11,32 +11,42 @@ defmodule Mutare.Transform.SuppressionTest do
 
   describe "negation_redundant?/2" do
     test "a true/false constant re-negates to the source (≡ Conditional under the outer not)" do
-      assert S.negation_redundant?(AST.literal(true), :==)
-      assert S.negation_redundant?(AST.literal(false), :==)
+      assert S.negation_redundant?(AST.literal(true), op(:==))
+      assert S.negation_redundant?(AST.literal(false), op(:==))
     end
 
     test "the polarity complement of the equality op is redundant (≡ Relational's flip)" do
-      assert S.negation_redundant?(op(:!=), :==)
-      assert S.negation_redundant?(op(:===), :!==)
+      assert S.negation_redundant?(op(:!=), op(:==))
+      assert S.negation_redundant?(op(:===), op(:!==))
     end
 
     test "a strictness relaxation (=== → ==) is NOT redundant — it survives" do
-      refute S.negation_redundant?(op(:==), :===)
+      refute S.negation_redundant?(op(:==), op(:===))
     end
   end
 
   describe "polarity_complement?/2" do
     test "true only for the operator's complement" do
-      assert S.polarity_complement?(op(:!=), :==)
-      assert S.polarity_complement?(op(:==), :!=)
-      refute S.polarity_complement?(op(:==), :==)
+      assert S.polarity_complement?(op(:!=), op(:==))
+      assert S.polarity_complement?(op(:==), op(:!=))
+      refute S.polarity_complement?(op(:==), op(:==))
+    end
+
+    test "over the same operands, whatever their metadata" do
+      written = {:==, [line: 1], [{:a, [line: 1], nil}, {:__block__, [line: 1], [:lt]}]}
+
+      assert S.polarity_complement?({:!=, [], [{:a, [], nil}, AST.literal(:lt)]}, written)
+
+      # `not (a != :gt)` is `a == :gt`, not the `a == :lt` the strip leaves.
+      refute S.polarity_complement?({:!=, [], [{:a, [], nil}, AST.literal(:gt)]}, written)
     end
 
     test "false for an unknown op (no complement) and for a non-operator node" do
-      refute S.polarity_complement?(op(:==), :not_an_op)
+      refute S.polarity_complement?(op(:==), op(:not_an_op))
       # non-`{op, meta, args}` node → the fallback clause
-      refute S.polarity_complement?({:a, [], nil}, :==)
-      refute S.polarity_complement?(:bare_atom, :==)
+      refute S.polarity_complement?({:a, [], nil}, op(:==))
+      refute S.polarity_complement?(:bare_atom, op(:==))
+      refute S.polarity_complement?(op(:!=), :bare_atom)
     end
   end
 

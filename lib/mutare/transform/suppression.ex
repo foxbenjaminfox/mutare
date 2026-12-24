@@ -74,26 +74,30 @@ defmodule Mutare.Transform.Suppression do
   @equality_complements %{:== => :!=, :!= => :==, :=== => :!==, :!== => :===}
 
   @doc """
-  Whether `mutated` re-negates to its source under an outer `not` — a `true`/`false` constant
-  (Conditional, ≡ the outer's) or the polarity complement of equality operator `op` (Relational's
-  flip ≡ Logical's strip). A strictness relaxation (`===` → `==`) is neither, so it survives.
+  Whether `mutated` re-negates to its source `original` (an equality node) under an outer
+  `not` — a `true`/`false` constant (Conditional, ≡ the outer's) or the polarity complement of
+  `original` (Relational's flip ≡ Logical's strip). A strictness relaxation (`===` → `==`) is
+  neither, so it survives.
   """
-  @spec negation_redundant?(Macro.t(), atom()) :: boolean()
-  def negation_redundant?(mutated, op),
+  @spec negation_redundant?(Macro.t(), Macro.t()) :: boolean()
+  def negation_redundant?(mutated, original),
     do:
       boolean_literal?(mutated, true) or boolean_literal?(mutated, false) or
-        polarity_complement?(mutated, op)
+        polarity_complement?(mutated, original)
 
   @doc """
-  Whether `mutated` is the polarity complement of equality operator `op` — `{complement, _, _}`,
-  the flip that re-negates to `op` under a `not`. A relaxation (`===` → `==`) is `{:==, _, _}`,
-  never the complement of `===` (`:!==`), so it is correctly *not* redundant.
+  Whether `mutated` is the polarity complement of the equality node `original`: the
+  complementary operator over the **same operands**, metadata aside — the flip that re-negates
+  to `original` under a `not`. A relaxation (`===` → `==`) is `{:==, _, _}`, never the
+  complement of `===` (`:!==`), so it is correctly *not* redundant. Neither is a complement
+  over other operands (`c == :lt` → `c != :gt`, `Mutare.Mutators.CompareBoundary`): under the
+  `not` that is `c == :gt`, which the strip does not produce.
   """
-  @spec polarity_complement?(Macro.t(), atom()) :: boolean()
-  def polarity_complement?({mop, _meta, _args}, op),
-    do: mop == Map.get(@equality_complements, op)
+  @spec polarity_complement?(Macro.t(), Macro.t()) :: boolean()
+  def polarity_complement?({mop, _meta, margs}, {op, _meta0, args}),
+    do: mop == Map.get(@equality_complements, op) and strip(margs) == strip(args)
 
-  def polarity_complement?(_node, _op), do: false
+  def polarity_complement?(_node, _original), do: false
 
   @doc """
   Whether `mutated` is the literal boolean `bool` (`AST.literal/1`'s `{:__block__, _, [bool]}`

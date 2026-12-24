@@ -17924,8 +17924,63 @@ Elixir deprecates, so the tokenizer's warning went to stderr for source that hel
 thing. The probe now parses with `emit_warnings: false`. The answer was already right:
 that position is parenthesized.
 
-Not done: `Date.compare(a, b) == :lt` has the same gap. `ConventionAtom` gives `== :gt`
-and Relational `!= :lt`, which is `>=` and dies to any test. The neighbour is `!= :gt`,
-the atom and the operator changed together, so it belongs to a mutation of the comparison
-conditioned on the `compare` beneath it, the shape OperandSwap's exclusions already
-recognise. A `case` over the three atoms would need `:eq` moved between clauses.
+`Date.compare(a, b) == :lt` had the same gap, closed separately: "A test against `:lt`
+or `:gt` takes its boundary neighbour".
+
+
+### A test against `:lt` or `:gt` takes its boundary neighbour (2026-12-24)
+
+The third spelling of `a < b` is `compare(a, b) == :lt`, and it had the gap the predicates
+had. Of the four tests `{==, !=} × {:lt, :gt}` make of one comparison, two were reachable
+from the written one, and the third is the neighbour:
+
+|                                   | `:lt` | `:eq` | `:gt` |
+| --------------------------------- | ----- | ----- | ----- |
+| `c == :lt`, the original          | true  | false | false |
+| `c == :gt`, ConventionAtom        | false | false | true  |
+| `c != :lt`, Relational            | false | true  | true  |
+| `c != :gt`, the neighbour         | true  | true  | false |
+
+ConventionAtom's agrees with the original on `:eq`, and Relational's differs on every
+result, so any test kills it. `CompareBoundary` changes the operator and the atom together.
+
+**A family of its own.** Each of the three owners in reach would have been bent by it.
+- *Relational* owns the node, but labels a mutant by its resulting operator: `!=` would
+  name both `c != :lt` and `c != :gt`, and the one a user wants to suppress alone (a
+  timestamp against the current time) is the second.
+- *ConventionAtom* owns the atoms, but its pairs are configurable and two-valued ones have
+  no boundary: `r == :ok` → `r != :error` is the same program.
+- *TemporalOrder* owns the meaning for calendar types, and `Version.compare` and
+  `Decimal.compare` are not temporal.
+
+So it sits beside StrictEquality, which is the same kind of split: one more thing to do to
+an equality node, with one owner.
+
+**It does not ask where the value came from.** OperandSwap's `compare` rules resolve the
+call, because they mutate the call. This mutates the test, and the result is as often in a
+variable (`result = DateTime.compare(a, b)`, then `result == :lt`) or from a module no
+table lists. ConventionAtom already reads `:lt`/`:gt` as the convention with nothing
+resolved. The cost is where the convention does not hold: a comparator that never returns
+`:eq` makes the mutant the same program, and a tokenizer's `token == :lt` gets a mutant
+that means nothing but dies at once.
+
+**The negation rule compared operators only.** Under a `not`, an equality node's polarity
+complement is withheld as Logical's strip (`Suppression.polarity_complement?/2`), and that
+was decided by the operator alone: any `!=` for a `==`. Relational was the only built-in
+producer of one, so it was right by coincidence. `not (c == :lt)` → `not (c != :gt)` is
+`c == :gt`, which the strip does not make, and the rule dropped it, as it would have
+dropped a custom mutator's. It now asks for the complement over the same operands,
+metadata aside, on the body and guard paths both.
+
+**Left alone.**
+- *Membership.* `compare(a, b) in [:lt, :eq]` has its neighbour already: AtomLiteral's
+  `:eq` → `:mutare` removes the tie from the list.
+- *A neighbouring test that decides the tie.* In `c == :lt or c == :eq` the mutant is the
+  same program, as Relational's `a <= b` is in `a < b or a == b`. A mutator is not told its
+  parent, and the directive is the answer.
+- *`Kernel.==(c, :lt)`*, written as a call or piped, which no operator family reads.
+
+Not done: patterns. `case compare(a, b) do :lt -> x; _ -> y end` still has no mutant that
+needs a tie. A pattern has no complement, so the neighbour is `:eq` joining the `:lt`
+clause (`r when r != :gt -> x`), a clause-head rewrite. With all three atoms written out
+the gap is already closed by the `:eq` clause's own mutants, which only a tie reaches.

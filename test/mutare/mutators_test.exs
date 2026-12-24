@@ -55,7 +55,8 @@ defmodule Mutare.MutatorsTest do
 
       assert Mutators.all() ==
                [Arithmetic, OperandSwap, Mutare.Mutators.Bitwise] ++
-                 [Relational, StrictEquality, Logical, IntegerLiteral, BooleanLiteral] ++
+                 [Relational, StrictEquality, Mutare.Mutators.CompareBoundary] ++
+                 [Logical, IntegerLiteral, BooleanLiteral] ++
                  [Conditional, IfCondition] ++
                  [List] ++
                  [Collection, CollectionArity, StringCall, StringByte, MapKeyword] ++
@@ -84,7 +85,8 @@ defmodule Mutare.MutatorsTest do
 
       assert Mutators.families() ==
                [:arithmetic, :operand_swap, :bitwise] ++
-                 [:relational, :strict_equality, :logical, :integer, :boolean, :conditional] ++
+                 [:relational, :strict_equality, :compare_boundary] ++
+                 [:logical, :integer, :boolean, :conditional] ++
                  [:if_condition, :list] ++
                  [:collection, :collection_arity, :string_call, :string_byte] ++
                  [:map_keyword, :keyword_delete, :map_set, :period_boundary, :temporal_order] ++
