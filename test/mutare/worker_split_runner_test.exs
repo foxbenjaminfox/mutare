@@ -71,7 +71,7 @@ defmodule Mutare.WorkerSplitRunnerTest do
                ] ++ opts
              )
 
-    assert Enum.all?(run.results, &match?(%Result{status: :killed}, &1))
+    assert Enum.all?(run.results, &match?(%Result{status: :killed, selection: :tests}, &1))
     assert length(run.results) == 6
     assert_received {:phase, {:run_config, config}}
     config
@@ -120,9 +120,20 @@ defmodule Mutare.WorkerSplitRunnerTest do
           defmodule CalcTest do
             use ExUnit.Case
 
-            test "all of it" do
-              assert {Calc.a(1), Calc.b(1), Calc.c(1), Calc.d(1), Calc.e(1), Calc.f(1)} ==
-                       {2, 0, 2, 4, -2, 4}
+            test "shared checks" do
+              assert {Calc.a(1), Calc.c(1), Calc.d(1), Calc.e(1), Calc.f(1)} ==
+                       {2, 2, 4, -2, 4}
+
+              if System.schedulers_online() > 1, do: assert(Calc.b(1) == 0)
+            end
+          end
+          """,
+          "test/single_test.exs" => """
+          defmodule SingleTest do
+            use ExUnit.Case
+
+            test "one scheduler" do
+              if System.schedulers_online() == 1, do: assert(Calc.b(1) == 0)
             end
           end
           """
@@ -146,8 +157,22 @@ defmodule Mutare.WorkerSplitRunnerTest do
       # The arm of several, which only the first probe took.
       assert statuses[6] == [:no_coverage, :no_coverage]
 
+      # b/1 runs under both trims but changes covering files. Refreshing only the
+      # aggregate would send its mutant to CalcTest, where it would survive.
+      assert %Result{selection: :tests, status: :killed} =
+               Enum.find(run.results, &(&1.site.line == 10))
+
       assert run.results |> Enum.reject(&(&1.site.line in [4, 6])) |> Enum.map(& &1.status) ==
                List.duplicate(:killed, 5)
+    end
+
+    test "a red trial keeps the original division and its selection" do
+      %{project: project, sandbox: sandbox} =
+        project(:red_trial, "assert System.schedulers_online() > 1")
+
+      {workers, schedulers} = Parallelism.resolve(nil, nil, @budget)
+      assert %{workers: ^workers, schedulers: ^schedulers} = run(project, sandbox, [])
+      assert_received {:phase, :worker_trial}
     end
   end
 
