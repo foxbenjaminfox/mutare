@@ -59,6 +59,7 @@ defmodule Mutare.Mutators do
     bitstring_spec: Mutare.Mutators.BitstringSpec,
     regex: Mutare.Mutators.RegexLiteral,
     datetime: Mutare.Mutators.DateTimeLiteral,
+    strftime: Mutare.Mutators.StrftimeFormat,
     alias: Mutare.Mutators.AliasLiteral,
     return_value: Mutare.Mutators.ReturnValue,
     pattern_swap: Mutare.Mutators.PatternSwap,

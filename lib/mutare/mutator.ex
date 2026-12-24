@@ -393,6 +393,8 @@ defmodule Mutare.Mutator do
   `Mutare.Mutators.IntegerLiteral` marks the millisecond/`:infinity` timeout arguments of `Process.sleep`,
   `GenServer.call`, `Task.await`, `Task.async_stream`'s `:timeout` option, … and skips them, so a
   near-unkillable off-by-one on a duration is never minted.
+  A mark can equally say where a family *does* mutate: `Mutare.Mutators.StrftimeFormat` marks the
+  format argument of `Calendar.strftime/2,3` and reads a string as a format only there.
 
   Called once per resolved instance (like `c:init/1`) with that instance's `config` — so a mutator
   can extend its built-in marks with positions from its own options. Return a list of declarations,

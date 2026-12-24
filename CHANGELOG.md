@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A `strftime` mutator family for the format string of `Calendar.strftime/2,3`. It
+  exchanges `%H` with `%I`, `%m` with `%d` and `%M` with `%S`, and adds or removes the
+  `-` padding flag on `%d`, `%m`, `%H`, `%I` and `%j`. Each of these prints what the
+  original prints for some values (an hour from 1 to 12, the first of January, a day from
+  the 10th), so a survivor says that no test formats a value that tells the two apart.
+  Only a format written as a string literal in the call is mutated. The `argument_marks:`
+  option names a format argument of your own functions with the label
+  `:strftime_format`, and `# mutare:ignore[strftime:padding]` suppresses one kind. On by
+  default, so a run over code that formats dates has more mutants than before.
+
 ### Changed
 
 - `pattern_swap` exchanges two variables only when they sit at most ten places apart among

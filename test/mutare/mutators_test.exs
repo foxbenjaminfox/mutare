@@ -74,7 +74,8 @@ defmodule Mutare.MutatorsTest do
                  [AtomLiteral] ++
                  [CharlistLiteral, WordListLiteral, StringSigilLiteral] ++
                  [MapLiteral, TupleLiteral, BitstringLiteral, Mutare.Mutators.BitstringSpec] ++
-                 [RegexLiteral, DateTimeLiteral, AliasLiteral, ReturnValue, PatternSwap] ++
+                 [RegexLiteral, DateTimeLiteral, Mutare.Mutators.StrftimeFormat] ++
+                 [AliasLiteral, ReturnValue, PatternSwap] ++
                  [PatternWildcard, RescueType, GuardDrop, Mutare.Mutators.ClauseDrop] ++
                  [Mutare.Mutators.GenServer]
     end
@@ -95,6 +96,7 @@ defmodule Mutare.MutatorsTest do
                  [:bitstring_spec, :regex] ++
                  [
                    :datetime,
+                   :strftime,
                    :alias,
                    :return_value,
                    :pattern_swap,

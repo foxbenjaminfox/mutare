@@ -17867,3 +17867,57 @@ container starts a line later still gets the notice; `ignore-file` and regions a
 
 Not done: folding one container's survivors into one finding in the report. An untested
 11-key match still prints up to 55 diffs that say one thing.
+
+### strftime formats: only the mutants the sentinel does not already kill `[done]` (2026-12-24)
+
+`Mutare.Mutators.StrftimeFormat` mutates the directives of a `Calendar.strftime/2,3` format.
+Its table is short on purpose, and the rule that shortens it is worth keeping for the next
+family over a format mini-language.
+
+**The rule.** `StringLiteral` already replaces the format with `""` and `"mutare"`, and a
+test that reads the formatted text at all kills both. A directive mutant earns its run only
+if some suite kills those two and still lets it live, which needs the mutant to print the
+original's text for part of the input domain. `%Y`→`%y`, `%a`→`%A`, `%p`→`%P`, `%z`→`%Z` and
+removing a directive print different text for every value, so they die with the sentinel
+(a suite that asserts `=~ "2024"` lets them live, but that is weak assertions on any string,
+not something this family knows about). What is left is three kinds, each a statement about
+the fixtures: `%H`↔`%I` (hours 1 to 12), `%m`↔`%d` and `%M`↔`%S` (the two fields equal, as on
+the first of January or at `:00:00`), and the `-` flag (a value that fills the width).
+`strftime_format_test` holds the rule as a test: every mutant of a set of formats must agree
+with the original on one of a dozen values and differ on another.
+
+**Proposed and dropped, by the same rule.** `%m`↔`%M` is the typo everyone has made, but it
+agrees only where the month equals the minute, which nothing draws a fixture towards, and
+`%M` raises for a `Date`; `%b`↔`%B` agree only in May. Both are killed by nearly every suite
+that kills the sentinel. `%m`↔`%d` was not in the first sketch and belongs more than either:
+fixtures are drawn to the first of January. `%H`↔`%M` (midnight) was left out to keep `%H` at
+two mutants; `%M`↔`%S` already asks whether the time fields can be told apart. Padding stops
+at `%d`, `%m`, `%H`, `%I` and `%j`: a minute or second is not written unpadded, and `%y`
+differs only in the first ten years of a century, so those would be survivors nobody acts on.
+
+**One direction per pair.** `"%Y-%m-%d"` → `"%Y-%d-%d"` and → `"%Y-%m-%m"` survive exactly
+the same fixtures under an exact assertion, so the exchange is offered at the first
+directive of the pair only. Two mutants that can only live or die together are one finding
+printed twice and one run wasted.
+
+**A mark, not a call match.** The family could have matched the call and rebuilt it with a
+new argument. It declares the format position as an argument mark instead
+(`:strftime_format`, see "Argument marks") and mutates the string literal offered there.
+The site is then the literal, so the diff is the format and nothing else, a pipe stage needs
+no thought, and a project's wrapper (`MyApp.Format.date(at, "%Y-%m-%d")`) is one
+`argument_marks:` entry away. This is the first family to read a mark as "mutate here"
+rather than "leave this alone"; the facility needed no change for it.
+
+**Validity is the runtime's to say.** A malformed format is not a compile error, so nothing
+here can poison the build, but a mutant that raised `ArgumentError` on every call would be a
+kill that says nothing. The tokenizer is deliberately loose (`%`, a flag, digits, one byte)
+and `Calendar.strftime/3` itself is run over the original and over each candidate with a
+value that has every field; a format it rejects, including another library's dialect behind
+a configured mark, gets no mutants. The mutable conversions are letters, so a modifier the
+tokenizer misreads as a conversion costs that directive its mutants and nothing else.
+
+Not done: a format held in a module attribute (`@date_format "%Y-%m-%d"`, the common
+idiom) or a variable. The attribute's value is compile-time and pruned whole, and its read
+at the call is not a literal, so the family offers nothing there. Reaching it would mean
+carrying attribute values to their reads, which is a transform feature, not this family's.
+Interpolated formats, `~s` formats and HEEx templates are out for the same kind of reason.

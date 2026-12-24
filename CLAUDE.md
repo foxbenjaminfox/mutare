@@ -445,6 +445,7 @@ contract docs on the behaviour. Capability behaviours are declared alongside `Mu
 | Identify the calls a DSL region embeds (a nested query, a registered macro) — the region is the host's syntax, so the host asks | `Mutare.Analyze.resolve/2` with the callback context, then `Mutare.Calls`' readers; shallow — a nested routed call's own regions need asking again | `analyze_test.exs` (`ResolvingHost`) |
 | Deployment requirement (routed library must be loadable) | `required_modules/0` (checked once at startup, on mutators and extensions) | `environment_fixtures.ex` |
 | Leave a call-argument position alone *value-aware* (mark it, then decide) | `argument_marks/1` (declare `{mod, fun, arity, positions, label}`, config-aware) + read `Mutare.Mutator.marked?/2` in `mutate/2`; users extend any declared label's table with the `argument_marks:` option. To hold a position back from **every** family whatever its value, route it `:raw` (`call_routes/0`) instead — no mark needed | `IntegerLiteral` timeout table (`transform_duration_test.exs`) |
+| Mutate a literal only where a call gives it a meaning (a format string) | `argument_marks/1` + `marked?/2` again, with the reaction inverted: `mutate/2` offers only at the marked position, and users add their own functions' positions with `argument_marks:` | `StrftimeFormat` (`strftime_format_test.exs`) |
 | Per-kind `# mutare:ignore` qualifier | `variants/0` (opt-in) + tag via `Mutation.tagged/2` *or* `variant/2` | (value & operator families) |
 
 `Mutare.Test`'s source helpers run the `verify_invariants` checks by default;
