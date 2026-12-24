@@ -4,6 +4,9 @@ defmodule Mutare.Report.JsonTest do
   alias Mutare.{Report.Json, Result, Site}
   alias Mutare.Run.BrokenPartition
 
+  # The source the fixture sites are in: its third line holds their `a >= b` at column 5.
+  @source "defmodule A do\n  def f(a, b) do\n    a >= b\n  end\nend\n"
+
   defp site(id, opts) do
     %Site{
       id: id,
@@ -31,7 +34,7 @@ defmodule Mutare.Report.JsonTest do
     }
   end
 
-  defp decode(results, sources \\ %{"lib/a.ex" => "a >= b"}, opts \\ []) do
+  defp decode(results, sources \\ %{"lib/a.ex" => @source}, opts \\ []) do
     results |> Json.render(sources, opts) |> JSON.decode!()
   end
 
@@ -39,7 +42,7 @@ defmodule Mutare.Report.JsonTest do
     pending = [site(3, file: "lib/a.ex"), site(1, file: "lib/b.ex", mutated_code: "a - b")]
 
     doc =
-      decode([result(:killed, id: 2)], %{"lib/a.ex" => "a >= b", "lib/b.ex" => "a + b"},
+      decode([result(:killed, id: 2)], %{"lib/a.ex" => @source, "lib/b.ex" => @source <> "# b\n"},
         pending: pending
       )
 
@@ -50,7 +53,7 @@ defmodule Mutare.Report.JsonTest do
              doc["files"]["lib/b.ex"]["mutants"]
 
     refute Map.has_key?(mutant, "duration")
-    assert doc["files"]["lib/b.ex"]["source"] == "a + b"
+    assert doc["files"]["lib/b.ex"]["source"] == @source <> "# b\n"
   end
 
   test "emits the schema envelope: version, thresholds, files" do
@@ -61,16 +64,40 @@ defmodule Mutare.Report.JsonTest do
   end
 
   test "thresholds collapse onto the gate when :min_score is set" do
-    doc = decode([result(:survived)], %{"lib/a.ex" => "a >= b"}, min_score: 70)
+    doc = decode([result(:survived)], %{"lib/a.ex" => @source}, min_score: 70)
     assert doc["thresholds"] == %{"high" => 70, "low" => 70}
   end
 
+  test "location counts UTF-16 code units, as the viewer reads its source; position keeps " <>
+         "Elixir's column" do
+    source = """
+    defmodule Thumb do
+      def run, do: {"👍🏽", 1}
+    end
+    """
+
+    [site | _] = Mutare.Transform.transform_string_with_sites(source, mutators: [:integer]).sites
+
+    [mutant] =
+      decode([%Result{site: site, status: :survived}], %{"nofile" => source})["files"][
+        "nofile"
+      ]["mutants"]
+
+    # `👍🏽` is one column to Elixir and four code units to JavaScript.
+    assert mutant["position"] == %{"line" => 2, "column" => 22}
+
+    assert mutant["location"] == %{
+             "start" => %{"line" => 2, "column" => 25},
+             "end" => %{"line" => 2, "column" => 26}
+           }
+  end
+
   test "a file carries language, source, and its mutants" do
-    doc = decode([result(:survived)], %{"lib/a.ex" => "the source"})
+    doc = decode([result(:survived)])
     file = doc["files"]["lib/a.ex"]
 
     assert file["language"] == "elixir"
-    assert file["source"] == "the source"
+    assert file["source"] == @source
     assert [mutant] = file["mutants"]
     assert mutant["id"] == "1"
     assert mutant["mutatorName"] == "relational"
@@ -210,7 +237,7 @@ defmodule Mutare.Report.JsonTest do
     doc =
       decode(
         [result(:survived, id: 1, file: "lib/a.ex"), result(:killed, id: 2, file: "lib/b.ex")],
-        %{"lib/a.ex" => "aaa", "lib/b.ex" => "bbb"}
+        %{"lib/a.ex" => @source, "lib/b.ex" => @source}
       )
 
     assert map_size(doc["files"]) == 2
@@ -224,7 +251,7 @@ defmodule Mutare.Report.JsonTest do
     rangeless = %{site(7, []) | range: nil}
     result = %Result{site: rangeless, status: :survived, duration_ms: nil}
 
-    doc = Json.render([result], %{"lib/a.ex" => "a >= b"}) |> JSON.decode!()
+    doc = Json.render([result], %{"lib/a.ex" => @source}) |> JSON.decode!()
     mutant = hd(doc["files"]["lib/a.ex"]["mutants"])
 
     assert mutant["location"] == %{
@@ -258,7 +285,7 @@ defmodule Mutare.Report.JsonTest do
       ]
 
       mutants =
-        decode(results, %{"lib/a.ex" => "a >= b"}, broken_partitions: [@broken])["files"][
+        decode(results, %{"lib/a.ex" => @source}, broken_partitions: [@broken])["files"][
           "lib/a.ex"
         ]["mutants"]
 

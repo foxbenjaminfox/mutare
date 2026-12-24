@@ -3,6 +3,9 @@ defmodule Mutare.Report.HtmlTest do
 
   alias Mutare.{Report.Html, Result, Site}
 
+  # The fixture site is the `a >= b` on the third line.
+  @source "defmodule A do\n  def f(a, b) do\n    a >= b\n  end\nend\n"
+
   defp result do
     %Result{
       status: :survived,
@@ -31,7 +34,7 @@ defmodule Mutare.Report.HtmlTest do
   end
 
   test "produces an HTML document hosting the report web component" do
-    html = Html.render([result()], %{"lib/a.ex" => "a >= b"})
+    html = Html.render([result()], %{"lib/a.ex" => @source})
 
     assert html =~ "<!DOCTYPE html>"
     assert html =~ "<mutation-test-report-app"
@@ -40,7 +43,7 @@ defmodule Mutare.Report.HtmlTest do
   end
 
   test "embeds a decodable report-schema JSON payload" do
-    html = Html.render([result()], %{"lib/a.ex" => "a >= b"})
+    html = Html.render([result()], %{"lib/a.ex" => @source})
     doc = html |> payload() |> JSON.decode!()
 
     assert doc["schemaVersion"] == "1.0"
@@ -48,10 +51,11 @@ defmodule Mutare.Report.HtmlTest do
   end
 
   test "neutralises </ in embedded source so the inline script can't break out, staying valid JSON" do
-    html = Html.render([result()], %{"lib/a.ex" => ~s(y = "</script>")})
+    source = @source <> ~s(y = "</script>")
+    html = Html.render([result()], %{"lib/a.ex" => source})
 
     assert html =~ "<\\/script>"
     doc = html |> payload() |> JSON.decode!()
-    assert doc["files"]["lib/a.ex"]["source"] == ~s(y = "</script>")
+    assert doc["files"]["lib/a.ex"]["source"] == source
   end
 end

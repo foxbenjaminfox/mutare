@@ -89,7 +89,7 @@ defmodule Mutare.Report.EventsTest do
     assert event["replacement"] == ""
   end
 
-  test "a range's columns count graphemes" do
+  test "a range's columns count graphemes in a string" do
     # `é` is two bytes, and `👍🏽` two code points but one grapheme: a column counted in bytes or
     # code points would land past the `a + b` it names.
     source = """
@@ -111,6 +111,113 @@ defmodule Mutare.Report.EventsTest do
 
     {before, _rest} = split_at(source, 2, event["range"]["start"]["column"])
     assert String.ends_with?(before, ~s({"é👍🏽", ))
+  end
+
+  test "patches and events account for unquoted names inside and after an interpolation" do
+    source = ~S"""
+    defmodule Words do
+      def run(किताब) do
+        {"#{किताब}", :किताब, [किताब: 1]}
+      end
+    end
+    """
+
+    assert_integer_patches(source, ["a"])
+  end
+
+  test "patches and events locate the integer after a string starting with a combining mark" do
+    source = """
+    defmodule Mark do
+      def run, do: {"\u0301", 1}
+    end
+    """
+
+    assert_integer_patches(source, [])
+  end
+
+  test "each string segment starts a new grapheme, even after an interpolation" do
+    source = """
+    defmodule Segments do
+      def run(x), do: {:"\u0301", ~s(\u0301), "e\u0301", "\u0301\#{x}\u0301\u0302", 1}
+    end
+    """
+
+    assert_integer_patches(source, ["a"])
+  end
+
+  test "a name written decomposed is as many columns as its code points" do
+    # The token carries the composed name, one code point shorter than the source.
+    source = """
+    defmodule Decomposed do
+      def run(e\u0301), do: {e\u0301, :e\u0301, [e\u0301: e\u0301], 1}
+    end
+    """
+
+    assert_integer_patches(source, ["a"])
+  end
+
+  test "a string's graphemes start afresh after an escaped quote, an escaped interpolation " <>
+         "and a backslash" do
+    source = """
+    defmodule Escapes do
+      def run, do: {"\\"\u0301", "\\\#{\u0301", ~S(\\\u0301), ~s(\\)\u0301), 1}
+    end
+    """
+
+    assert_integer_patches(source, [])
+  end
+
+  test "a heredoc line's graphemes start after its indentation" do
+    source = """
+    defmodule Heredoc do
+      def run(x) do
+        \"""
+        \u0301\#{x}\u0301 \#{1}
+        \"""
+      end
+    end
+    """
+
+    assert_integer_patches(source, ["a"])
+  end
+
+  test "a range that ends at a literal ends where the literal does" do
+    # Sourceror counts a literal's end in graphemes of its text, and the tokenizer its
+    # start in columns: the patch must take the whole literal and nothing past it.
+    for literal <- [
+          ~s("\u0301"),
+          ~s("\\"\u0301"),
+          ~s("a\#{x}\u0301"),
+          ~s(:"\u0301"),
+          ~s(~s[\u0301\#{x}\u0301]),
+          ~s(~r/\u0301/u),
+          "किताब",
+          ":किताब",
+          "e\u0301"
+        ] do
+      source = """
+      defmodule Ends do
+        def run(x, किताब, e\u0301), do: {x == #{literal}, किताब, e\u0301}
+      end
+      """
+
+      assert [_ | _] = Mutare.Test.SourcePatch.assert_patches(source, [:relational], [])
+
+      for site <- Transform.transform_string_with_sites(source, mutators: [:relational]).sites do
+        event = Events.mutant(%Result{site: site, status: :survived}, source, 1)
+        assert event.original == "x == #{literal}"
+      end
+    end
+  end
+
+  defp assert_integer_patches(source, args) do
+    assert [_, _] = Mutare.Test.SourcePatch.assert_patches(source, [:integer], run: args)
+
+    for site <- Transform.transform_string_with_sites(source, mutators: [:integer]).sites do
+      event = Events.mutant(%Result{site: site, status: :survived}, source, 1)
+      assert event.original == "1"
+      assert Mutare.Report.patch(site, source) == String.replace(source, "1", event.replacement)
+    end
   end
 
   test "a deletion's replacement is empty" do

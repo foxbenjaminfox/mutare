@@ -118,6 +118,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   region was the whole span the mutation rewrites, which starts at the pipe's first line,
   so a `# mutare:ignore` placed at the annotation suppressed nothing and a
   `--line FILE:LINE:COLUMN` copied from it selected nothing.
+- A survivor's diff, and its `original` and `replacement` in the event log, are placed
+  correctly on a line that holds a grapheme of several code points: a name in a script
+  with combining signs (`{किताब, 1}`), a name written with a combining mark, or a string
+  in which a combining mark follows the opening quote, an interpolation, an escaped quote
+  or a heredoc's indentation. The patch landed a column or more to the right of the
+  mutant, so the diff showed source the mutant never was (`{é, 1}2end`).
+- SARIF regions and the `location` of the JSON and HTML reports count their columns in
+  UTF-16 code units, which is how their readers count: the SARIF run declares
+  `columnKind: utf16CodeUnits`, and the report viewer walks its source as a JavaScript
+  string. A character outside the Basic Multilingual Plane, or a grapheme of several code
+  points in a string, used to move the annotation or the highlight of every mutant after
+  it on the line: three columns to the left after `"👍🏽"`. The human report, `--line`,
+  the JSON `position` and the event log keep Elixir's source columns.
 - A file that holds an empty single-quoted charlist (`''`) is mutated. A mutant on
   the charlist, or on an expression that begins or ends with it (`x == ''`), made the
   scan of that file raise.

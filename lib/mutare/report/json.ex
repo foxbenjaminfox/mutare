@@ -4,7 +4,7 @@ defmodule Mutare.Report.Json do
 
   This is the lossless machine format: every mutant (not just survivors) is emitted, keyed by file, with its location and status. A mutant the run has no result for — a report written before the run finished, or after it stopped early — is emitted as `Pending`, so a partial report never reads as a complete one. Mutare's `Mutare.Result` statuses map exactly onto the schema's `MutantStatus` vocabulary (see `status/1`), so the report drops straight into the existing ecosystem — `Mutare.Report.Html` embeds this same document into the report web component, and it can be uploaded to the Stryker dashboard unchanged.
 
-  Two fields locate a mutant. The schema's `location` is the source span its `replacement` text replaces. Mutare adds `position`, a `{line, column}` point: where the mutant *is*, the location the human report prints and `--line` selects by. Its line is the one `# mutare:ignore` reads. Usually `position` is where `location` starts. A mutant whose replacement must cover more text than it changes is the exception: removing a pipe stage, for instance, rewrites the whole pipe but is positioned at the stage.
+  Two fields locate a mutant. The schema's `location` is the source span its `replacement` text replaces, its columns counted in UTF-16 code units of the line, which is how the viewer reads them. Mutare adds `position`, a `{line, column}` point: where the mutant *is*, the location the human report prints and `--line` selects by. Its line is the one `# mutare:ignore` reads. Usually `position` is where `location` starts. A mutant whose replacement must cover more text than it changes is the exception: removing a pipe stage, for instance, rewrites the whole pipe but is positioned at the stage.
 
   Under `:partition_env` (`--partition-db` or `--partition-env`), Mutare also adds each mutant's `partition`, the one its run used. A kill on a partition whose environment failed the tests with no mutant active (`Mutare.Run`'s `:broken_partitions`) carries a `statusReason` saying the kill may be false.
 
@@ -12,7 +12,7 @@ defmodule Mutare.Report.Json do
   """
 
   alias Mutare.{Result, Site}
-  alias Mutare.Report.HarnessDiagnostic
+  alias Mutare.Report.{Columns, HarnessDiagnostic}
   alias Mutare.Result.Status
   alias Mutare.Run.BrokenPartition
 
@@ -68,11 +68,17 @@ defmodule Mutare.Report.Json do
     entries
     |> Enum.group_by(&site(&1).file)
     |> Map.new(fn {file, file_entries} ->
+      # A file whose source the caller has not got keeps the columns its sites record.
+      columns = if source = sources[file], do: Columns.new(source)
+
       {file,
        %{
          language: "elixir",
-         source: Map.get(sources, file, ""),
-         mutants: file_entries |> Enum.sort_by(&site(&1).id) |> Enum.map(&mutant(&1, broken))
+         source: source || "",
+         mutants:
+           file_entries
+           |> Enum.sort_by(&site(&1).id)
+           |> Enum.map(&mutant(&1, broken, columns))
        }}
     end)
   end
@@ -80,16 +86,16 @@ defmodule Mutare.Report.Json do
   defp site(%Result{site: site}), do: site
   defp site(%Site{} = site), do: site
 
-  defp mutant(%Site{} = site, _broken) do
+  defp mutant(%Site{} = site, _broken, columns) do
     site
-    |> base_mutant()
+    |> base_mutant(columns)
     |> Map.put(:status, "Pending")
     |> put_present(:description, site.note)
   end
 
-  defp mutant(%Result{site: site} = result, broken) do
+  defp mutant(%Result{site: site} = result, broken, columns) do
     site
-    |> base_mutant()
+    |> base_mutant(columns)
     |> Map.put(:status, Status.fetch!(result.status).json)
     |> put_present(:statusReason, status_reason(result, broken))
     |> put_present(:description, site.note)
@@ -100,12 +106,12 @@ defmodule Mutare.Report.Json do
     |> put_present(:partition, result.partition)
   end
 
-  defp base_mutant(%Site{} = site) do
+  defp base_mutant(%Site{} = site, columns) do
     %{
       id: to_string(site.id),
       mutatorName: to_string(site.mutator),
       replacement: site.mutated_code || "",
-      location: location(site.range)
+      location: location(site.range, columns)
     }
     |> put_present(:position, position(site))
   end
@@ -141,9 +147,14 @@ defmodule Mutare.Report.Json do
 
   # Every real `Site` carries a range; this default only guards the typespec's
   # `range: nil` corner so a malformed site can't crash the whole report.
-  defp location(nil), do: %{start: %{line: 1, column: 1}, end: %{line: 1, column: 1}}
+  defp location(nil, _columns),
+    do: %{start: %{line: 1, column: 1}, end: %{line: 1, column: 1}}
 
-  defp location(range) do
+  # The viewer walks the source as a JavaScript string, so a column it is given counts
+  # UTF-16 code units: an Elixir column would move the highlight on a line with `👍🏽` in it.
+  defp location(range, columns) do
+    range = if columns, do: Columns.utf16(columns, range), else: range
+
     %{
       start: %{line: range.start[:line], column: range.start[:column]},
       end: %{line: range.end[:line], column: range.end[:column]}

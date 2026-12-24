@@ -39,9 +39,9 @@ defmodule Mutare.Report.Events do
         `range.start` and `range.end` (1-based, `end` exclusive), and `replacement` the text that
         takes its place, exactly as the human report's diff applies it. A replacement may cover
         more than it changes: removing a pipe stage rewrites the whole pipe, while `line` and
-        `column` point at the stage. A column, here and in `column`, counts graphemes, as
-        Elixir's columns do — not bytes, code points or UTF-16 units — so on a line with
-        non-ASCII text, slice by graphemes or find `original` on the line;
+        `column` point at the stage. Columns are Elixir's source columns, which count a code
+        point of code and a grapheme of a string's text: on a line that holds a grapheme of
+        several code points, find `original` on the line and do not slice by column;
       * `duration_ms`, `selection` — how long the mutant's test runs took, and which tests
         the run that decided its verdict ran (`tests`, `files`, `app` or `suite`): a mutant
         that tried its covering tests before the whole suite counts both runs' time, under

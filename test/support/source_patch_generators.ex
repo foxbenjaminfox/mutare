@@ -69,6 +69,9 @@ defmodule Mutare.Test.SourcePatchGenerators do
       :alias_key,
       :charlist,
       :empty_charlist,
+      :clustered_name,
+      :decomposed_name,
+      :marked_string,
       :repeated_do,
       :anonymous_block
     ]
@@ -343,6 +346,23 @@ defmodule Mutare.Test.SourcePatchGenerators do
   # the pair it keys, and last in the call that looks it up.
   defp operand(:empty_charlist),
     do: {"Map.get(%{'' => left = F.tick(n, :left)}, '')", ["left"], []}
+
+  # A name whose graphemes are several code points each, which the tokenizer counts a column
+  # apiece and Sourceror a column a grapheme: everything after it on the line is placed by
+  # `Mutare.Report.Columns`, and so is the end of a range it ends.
+  defp operand(:clustered_name), do: {"(किताब = F.tick(n, :left))", ["किताब"], []}
+
+  # The same name written decomposed, a letter and its combining mark: the token carries the
+  # composed spelling, one code point shorter than the source.
+  defp operand(:decomposed_name), do: {"(e\u0301tat = F.tick(n, :left))", ["e\u0301tat"], []}
+
+  # A combining mark wherever the tokenizer starts a string's graphemes afresh and a count of
+  # the line's does not: after the opening quote, after an escaped quote and after an
+  # interpolation. First in the pair it keys, and last in the call that looks it up.
+  defp operand(:marked_string) do
+    key = ~s("\u0301\\"\u0301\#{0}\u0301")
+    {"Map.get(%{#{key} => left = F.tick(n, :left)}, #{key})", ["left"], []}
+  end
 
   # Options led by `do:` that are not a block: a second `do:`, and a call on a function
   # value, which block syntax would turn into a remote call with no parentheses.

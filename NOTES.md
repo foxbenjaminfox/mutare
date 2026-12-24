@@ -8073,6 +8073,62 @@ would pass containment alone. If either check fails, core warns and reports the 
 node. The transform property soak (`transform_property_test.exs`) checks both requirements
 for every generated site.
 
+### A range's columns are two counts, and a report reads them as bytes `[done]`
+
+A range's start is a token's, as Elixir's tokenizer counted it. Its end is its last token's,
+which `NodeRange` takes from a closing delimiter where there is one and otherwise counts as
+Sourceror does. The two do not count alike:
+
+- **The tokenizer** gives code one column to the code point, a name written decomposed
+  included (`e` and U+0301 are two). Inside a string, charlist, quoted atom or sigil it
+  gives one to each grapheme its scanner clusters, and the scanner starts afresh after the
+  opening delimiter, after an interpolation, after an escaped delimiter or `\#{`, after a
+  backslash and after a heredoc line's indentation.
+- **Sourceror** adds the graphemes of a token's text to the column the token started at.
+
+A line sliced by graphemes (`Sourceror.patch_string/2`, `String.slice/3`) agrees with
+neither once it holds a grapheme of several code points. `{किताब, 1}` has its `1` at column
+9 and at the seventh grapheme, and the survivor's diff for `def run(é), do: {é, 1}`, the
+name decomposed, read `{é, 1}2end`. So `Report.Columns` answers in bytes of the line, and
+`Report.patch_range/3` splices by them. That also retired its CRLF window, which existed
+because `patch_string` counts a CRLF as two line breaks.
+
+`Columns` places each token of such a line after the one before it, which code allows
+and a literal's text does not. For the text it replays `elixir_interpolation:extract/6`
+over the source. The replay finds where each interpolation and the closing delimiter are;
+the column of an interpolation it takes from the tokenizer's own token, and counts only the
+column a literal ends at. An end is then read from the last token that starts before it:
+that many graphemes on, as it was counted, or the literal's own end where that token is a
+literal. A position *inside* a literal's text is one no range Mutare records has, and on
+such a line `Columns` does not answer for it. A host that ranges a fragment of a string's
+text would be the first to need it.
+
+Not taken:
+
+- **A correction per kind of token**, which this began as: a name's code points less its
+  graphemes, and one for a combining mark that opens a string. Each case was found by
+  example, and the next three were not: a decomposed name (the token carries the composed
+  spelling, so its width is not the source's), a mark after `\"` or a backslash, and one
+  after a heredoc's indentation.
+- **Asking the tokenizer where a token is.** It reports columns and never an offset.
+  `extract/6` returns the rest of its input, but takes the tokenizer's private scope
+  record. Tokenizing a prefix and reading where it stopped fails wherever the cut falls
+  inside code.
+- **Ends the tokenizer would give, from `NodeRange`.** It has the AST alone, and a name's
+  written width is not in it.
+
+`columns_property_test.exs` holds the replay to the tokenizer: on generated lines every
+integer and name the tokenizer finds must be the text of the bytes `Columns` gives for it.
+The ends are held by the source-patch recipes, which have a clustered name, a decomposed
+one and a marked string among their operands.
+
+A report then states its columns in the unit of its reader. SARIF's are UTF-16 code units
+and the run says so (`columnKind`; the specification has no default, and requires the
+property of a run with results). The JSON report's `location` is in the same unit, because
+the viewer walks its source as a JavaScript string: an Elixir column put the highlight
+three columns left of a mutant that follows `"👍🏽"`. The JSON `position`, the event log and
+`--line` keep Elixir's columns, which are what a user copies from the human report.
+
 ## Dogfooding findings (M1)
 
 Running `mix mutare` on Mutare's own `lib` (24 mutants, 14 killed) surfaced:

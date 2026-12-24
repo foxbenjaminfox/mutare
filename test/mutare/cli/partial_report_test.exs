@@ -20,7 +20,13 @@ defmodule Mutare.CLI.PartialReportTest do
     }
   end
 
-  defp schema(n), do: %Schema{sites: Enum.map(1..n, &site/1), sources: %{"lib/a.ex" => "a + b"}}
+  # Site `id` is the `a` on line `id` of the source.
+  defp schema(n) do
+    %Schema{
+      sites: Enum.map(1..n, &site/1),
+      sources: %{"lib/a.ex" => String.duplicate("a + b\n", n)}
+    }
+  end
 
   defp result(id), do: %Result{site: site(id), status: :killed, duration_ms: 1}
 

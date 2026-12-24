@@ -80,6 +80,8 @@ defmodule Mutare.Report.SarifTest do
     assert [run] = log["runs"]
     assert run["tool"]["driver"]["name"] == "Mutare"
     assert [%{"id" => "surviving-mutant"}] = run["tool"]["driver"]["rules"]
+    # A run with results states the unit of its columns: the specification has no default.
+    assert run["columnKind"] == "utf16CodeUnits"
   end
 
   test "emits one warning-level result per surviving mutant; killed/other are omitted" do
@@ -175,6 +177,7 @@ defmodule Mutare.Report.SarifTest do
       Enum.zip(sites, regions)
     end
 
+    # In the ASCII fixture, one grapheme is one UTF-16 code unit.
     defp text(source, region) do
       lines =
         source
@@ -222,6 +225,69 @@ defmodule Mutare.Report.SarifTest do
       assert [{_, region}] = regions(source, mutators: [:call_removal])
       assert region["startLine"] == 3
       assert text(source, region) == "abs()"
+    end
+
+    test "a stage containing or following a multi-unit grapheme uses UTF-16 columns" do
+      source = """
+      defmodule Chain do
+        def run(s) do
+          s
+          |> (String.replace("a", "b")
+              |> String.trim("👍🏽") |> String.downcase()
+              |> String.trim(
+                   "🙂"))
+        end
+      end
+      """
+
+      assert [{_, trim}, {site, downcase}, {_, multiline}] =
+               regions(source, mutators: [Mutare.Mutators.CallRemoval])
+
+      # 👍🏽 occupies one column for selection and four in SARIF.
+      assert Site.position(site) == "5:32"
+      assert trim == %{"startLine" => 5, "startColumn" => 12, "endLine" => 5, "endColumn" => 31}
+
+      assert downcase == %{
+               "startLine" => 5,
+               "startColumn" => 35,
+               "endLine" => 5,
+               "endColumn" => 52
+             }
+
+      assert multiline == %{
+               "startLine" => 6,
+               "startColumn" => 12,
+               "endLine" => 7,
+               "endColumn" => 19
+             }
+    end
+
+    test "identifiers and strings with combining marks use their own tokenizer widths" do
+      source = """
+      defmodule Words do
+        def run(किताब) do
+          {किताब, 1}
+          {"किताब", किताब, "👍🏽", 1}
+        end
+      end
+      """
+
+      assert [{_, first}, {_, first}, {_, mixed}, {_, mixed}] =
+               regions(source, mutators: [:integer])
+
+      assert first == %{"startLine" => 3, "startColumn" => 13, "endLine" => 3, "endColumn" => 14}
+      assert mixed == %{"startLine" => 4, "startColumn" => 30, "endLine" => 4, "endColumn" => 31}
+    end
+
+    test "a combining mark at the start of a string counts separately from its quote" do
+      source = """
+      defmodule Mark do
+        def run, do: {"\u0301", 1}
+      end
+      """
+
+      assert [{_, region}, {_, region}] = regions(source, mutators: [:integer])
+      assert region == %{"startLine" => 2, "startColumn" => 22, "endLine" => 2, "endColumn" => 23}
     end
 
     test "every region starts at the site's position and lies inside its range" do

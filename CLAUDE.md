@@ -228,7 +228,7 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
   read once, by `Sandbox.Command.Output.macro_expansion_stacks/1`, for `Hint` and `Poison` alike.
   Recovery stops when no new mutant or clean region can be dropped, or the retry bound is
   reached — `Hint` then renders a copy-pasteable `call_routes:` snippet for named macros.
-- **`Mutare.Report`** (+ `Live`, `Json`/`Html`/`Sarif`, `Events`) — the default human reporter
+- **`Mutare.Report`** (+ `Live`, `Json`/`Html`/`Sarif`, `Events`, `Columns`) — the default human reporter
   diffs each surviving mutant against the **original** source. `Live` is the live stderr
   progress — the `GenServer`, the output modes, and the terminal writes; every line's text is the
   pure `Live.Lines` — and the machine reporters are pure renderers selected via `:reporters`.
@@ -394,8 +394,11 @@ These span modules, so no single moduledoc holds them. Internalize them before s
   (`Mutare.Site.Parenthesize`, from the operator position `Resolve.OperandPositions` stamps).
   Check either with `SourcePatch.assert_patches/4`, never by string equality — NOTES "A
   replacement is rendered without its context". Patch through `Report.patch_range/3`, never
-  `Sourceror.patch_string/2` itself, which misplaces a range in a CRLF source and indents the
-  lines of a string inside a multi-line replacement.
+  `Sourceror.patch_string/2` itself, which misplaces a range in a CRLF source, indents the
+  lines of a string inside a multi-line replacement, and slices a line by graphemes. A
+  range's columns are not graphemes, nor one count: anything that reads source at a range
+  asks `Mutare.Report.Columns` for bytes (or its UTF-16 columns, for a reader that counts
+  those) — NOTES "A range's columns are two counts, and a report reads them as bytes".
 - **Two line spaces, decoupled.** Poison works in metamutant-line space (via `Manifest`); the report
   works in original-line space. They never need relating — don't reintroduce a mapping. (Coverage
   uses neither; it keys by mutant id.)

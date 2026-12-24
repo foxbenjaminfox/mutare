@@ -2,13 +2,13 @@ defmodule Mutare.Report do
   @moduledoc """
   Renders mutation results for the human report.
 
-  Diffs are patched against the original source via `Sourceror.patch_string` at the site's recorded range, so untouched source stays byte-identical and a survivor reads as a precise source-range change. A replacement is parenthesized where its position would otherwise reread it (`!(a == b)` → `(a == b)` beside a `|>`, a `-1` for the `0.75` of `-0.75`), on the assumption that binary operators are spaced as `mix format` writes them: in unformatted `a-0`, a `-1` replacement is patched as `a--1`.
+  Diffs are patched into the original source at the site's recorded range, by byte, so untouched source stays byte-identical and a survivor reads as a precise source-range change. A replacement is parenthesized where its position would otherwise reread it (`!(a == b)` → `(a == b)` beside a `|>`, a `-1` for the `0.75` of `-0.75`), on the assumption that binary operators are spaced as `mix format` writes them: in unformatted `a-0`, a `-1` replacement is patched as `a--1`.
 
   The mutation score and tallies in the report come from `Mutare.Score`, which also implements the CI gates; this module only renders.
   """
 
   alias Mutare.{Result, Score, Site}
-  alias Mutare.Report.HarnessDiagnostic
+  alias Mutare.Report.{Columns, HarnessDiagnostic}
   alias Mutare.Result.Status
   alias Mutare.Run.BrokenPartition
   alias Mutare.Transform.NodeRange
@@ -20,47 +20,27 @@ defmodule Mutare.Report do
   @doc false
   @spec patch_range(String.t(), map(), String.t()) :: String.t()
   def patch_range(source, range, change) do
-    if String.contains?(source, "\r\n") do
-      # Sourceror.patch_string counts CRLF as two line breaks. Give it only
-      # the affected lines, keeping the first line's indentation. Every
-      # newline inside that window is replaced anyway. Leave the original
-      # line endings on either side intact, even in a mixed file.
-      span = range.end[:line] - range.start[:line] + 1
-      {before, tail} = Enum.split(String.split(source, "\n"), range.start[:line] - 1)
-      {lines, rest} = Enum.split(tail, span)
-      window = lines |> Enum.join("\n") |> String.replace("\r\n", "\n")
+    columns = Columns.new(source, [range.start[:line], range.end[:line]])
+    {from, to} = Columns.offsets(columns, range)
+    landing = columns |> Columns.line(range.start[:line]) |> binary_part(0, from)
+    from = Columns.line_start(columns, range.start[:line]) + from
+    to = Columns.line_start(columns, range.end[:line]) + to
 
-      local = %{
-        start: [line: 1, column: range.start[:column]],
-        end: [line: span, column: range.end[:column]]
-      }
-
-      Enum.join(before ++ [patch_lines(window, local, change) | rest], "\n")
-    else
-      patch_lines(source, range, change)
-    end
-  end
-
-  defp patch_lines(text, range, change) do
-    change = indented(change, text, range)
-    Sourceror.patch_string(text, [Sourceror.Patch.new(range, change, false)])
+    binary_part(source, 0, from) <>
+      indented(change, landing) <> binary_part(source, to, byte_size(source) - to)
   end
 
   # A replacement that spans lines is rendered from column 1, so the lines after its first
-  # take the indentation of the line it lands on, as `Sourceror.patch_string/2` would give
-  # them. A line that continues a string or sigil is that literal's text, though, and is left
-  # as it is: indented, the patch would show a string the mutant never held.
-  defp indented(change, text, range) do
+  # take the indentation of the line it lands on. A line that continues a string or sigil is
+  # that literal's text, though, and is left as it is: indented, the patch would show a string
+  # the mutant never held. `landing` is the text of that line before the replacement.
+  defp indented(change, landing) do
     case String.split(change, "\n") do
       [_one_line] ->
         change
 
       [first | rest] ->
-        landing = text |> String.split("\n") |> Enum.at(range.start[:line] - 1)
-
-        [indentation] =
-          Regex.run(~r/^(?:  )*/, String.slice(landing, 0, range.start[:column] - 1))
-
+        [indentation] = Regex.run(~r/^(?:  )*/, landing)
         literal = literal_continuations(change)
 
         rest
