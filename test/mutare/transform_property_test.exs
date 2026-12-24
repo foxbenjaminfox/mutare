@@ -75,7 +75,8 @@ defmodule Mutare.TransformPropertyTest do
               Gen.transform_opts(verify_invariants: true)
             )
 
-          renders_valid?(metamutant, source) and mutants_observable?(sites, source, metamutant)
+          renders_valid?(metamutant, source) and mutants_observable?(sites, source, metamutant) and
+            mutants_positioned?(sites, source, metamutant)
       end
     end
   end
@@ -104,6 +105,37 @@ defmodule Mutare.TransformPropertyTest do
         report_failure(
           "equivalent mutant (rendered identically to the original)",
           {site.mutator, site.original_code},
+          source,
+          metamutant
+        )
+
+        false
+    end
+  end
+
+  # A mutant is positioned inside the span it patches: where a reporter marks the finding
+  # (`Mutare.Site.position_range/1`, a SARIF region) is part of what the diff shows changing,
+  # and starts where the site is keyed.
+  defp mutants_positioned?(sites, source, metamutant) do
+    point = &{&1[:line], &1[:column]}
+
+    misplaced =
+      Enum.find(sites, fn site ->
+        position = Mutare.Site.position_range(site)
+
+        not (point.(site.range.start) <= point.(position.start) and
+               point.(position.start) < point.(position.end) and
+               point.(position.end) <= point.(site.range.end))
+      end)
+
+    case misplaced do
+      nil ->
+        true
+
+      site ->
+        report_failure(
+          "mutant positioned outside its range",
+          {site.mutator, Mutare.Site.position_range(site), site.range},
           source,
           metamutant
         )

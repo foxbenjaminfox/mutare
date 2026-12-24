@@ -24,9 +24,11 @@ defmodule Mutare.Mutator.Mutation do
     Build through `Mutare.Mutator.Mutation.at/2` and `Mutare.Mutator.Mutation.at_drop/1`.
 
     Collected mutations also carry the core-resolved `range` and `position`: the source
-    footprint and, when different, the location used for line selection and suppression
-    (for example a stage whose replacement spans its whole pipe). Preserve these fields
-    when relaying a mutation; adapters need not set them.
+    footprint and, when different, the span inside it where the mutant is — its start is the
+    location used for line selection and suppression, the whole of it what a SARIF finding
+    marks (for example a stage whose replacement spans its whole pipe). An insertion carries
+    a zero-width `range` and leaves `position` unset. Preserve these fields when relaying
+    a mutation; adapters need not set them.
     """
 
     @enforce_keys [:operation, :original, :mutated]
@@ -38,14 +40,14 @@ defmodule Mutare.Mutator.Mutation do
             original: Macro.t(),
             mutated: Macro.t(),
             range: Sourceror.Range.t() | nil,
-            position: keyword() | nil
+            position: Sourceror.Range.t() | nil
           }
     @type deletion :: %__MODULE__{
             operation: :delete,
             original: Macro.t(),
             mutated: nil,
             range: Sourceror.Range.t() | nil,
-            position: keyword() | nil
+            position: Sourceror.Range.t() | nil
           }
   end
 

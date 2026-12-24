@@ -3,17 +3,18 @@ defmodule Mutare.Transform.Candidate.Report do
 
   # The reporting description every candidate carries, built once where the candidate is
   # constructed and independent of how the candidate executes: the textual edit, the source
-  # range it patches, the position its Site is keyed at, the pair its variant label is
-  # classified from, and the producer's optional note and production-time variant tag.
+  # range it patches, the position its Site is keyed at (a span inside that range or the
+  # insertion point), the pair its variant label is classified from, and the producer's
+  # optional note and production-time variant tag.
   # `Candidate.Delivery.site/4` reads the mutation from here alone, so a candidate's struct
   # holds only what its delivery executes. Consumers never reconstruct a range.
   #
   # Two ways in. `replace/4` and `delete/3` describe an edit the constructing walk located
-  # itself — a tagged guard operator, a clause pattern, a dropped clause: it is reported where
-  # its range starts and classified as written. `new/5` describes a mutator's result: it checks
-  # an adapter's attribution once and falls back to the offered edit if it cannot place it, and
-  # a written pipe stage is reported as written but classified as the complete call the mutator
-  # saw. Deletions never ask a replacement classifier.
+  # itself, such as a return value, a clause pattern or a dropped clause. The position is
+  # the patch range. `new/5` describes a mutator's result, including a tagged guard call.
+  # It checks an adapter's attribution once and falls back to the offered edit if it cannot
+  # place it. A pipe stage is positioned as written but classified as the complete call
+  # the mutator saw. Deletions never ask a replacement classifier.
   #
   # An attribution is the one edit core takes on a mutator's word: nothing checks that the
   # clause it names changes as the returned node does. `delivered` keeps that node beside
@@ -31,7 +32,7 @@ defmodule Mutare.Transform.Candidate.Report do
   @type t :: %__MODULE__{
           edit: edit(),
           range: Sourceror.Range.t(),
-          position: keyword(),
+          position: Sourceror.Range.t(),
           classification: {:replace, Macro.t(), Macro.t()} | :delete,
           note: String.t() | nil,
           variant: Mutation.variant(),
@@ -44,15 +45,15 @@ defmodule Mutare.Transform.Candidate.Report do
   @doc "An edit replacing `original` (spanning `range`) with `mutated`, reported where it starts."
   @spec replace(Macro.t(), Macro.t(), Sourceror.Range.t(), labels()) :: t()
   def replace(original, mutated, range, labels \\ []) do
-    true = valid_range?(range)
-    replace(original, mutated, range, range.start, {original, mutated}, labels)
+    true = valid_span?(range)
+    replace(original, mutated, range, range, {original, mutated}, labels)
   end
 
   @doc "An edit deleting `original` (spanning `range`), reported where it starts."
   @spec delete(Macro.t(), Sourceror.Range.t(), labels()) :: t()
   def delete(original, range, labels \\ []) do
-    true = valid_range?(range)
-    delete(original, range, range.start, labels)
+    true = valid_span?(range)
+    delete(original, range, range, labels)
   end
 
   @doc """
@@ -68,18 +69,14 @@ defmodule Mutare.Transform.Candidate.Report do
 
     case checked_attribution(attribution, original, range) do
       nil ->
-        replace(
-          original,
-          mutated,
-          range,
-          WrittenPipe.stage_position(original) || range.start,
-          {original, mutated},
-          labels
-        )
+        position =
+          if insertion?(range), do: range, else: WrittenPipe.stage_position(original) || range
+
+        replace(original, mutated, range, position, {original, mutated}, labels)
 
       {%Attribution{operation: :replace} = at, checked} ->
         position =
-          at.position || (stage? && WrittenPipe.stage_position(original)) || checked.start
+          at.position || (stage? && WrittenPipe.stage_position(original)) || checked
 
         classified = if stage?, do: {original, mutated}, else: {at.original, at.mutated}
 
@@ -89,7 +86,7 @@ defmodule Mutare.Transform.Candidate.Report do
 
       {%Attribution{operation: :delete} = at, checked} ->
         at.original
-        |> delete(checked, at.position || checked.start, labels)
+        |> delete(checked, at.position || checked, labels)
         |> standing_for(mutated, stage?)
     end
   end
@@ -136,8 +133,13 @@ defmodule Mutare.Transform.Candidate.Report do
         {:delete, original} -> Mutation.at_drop(original)
       end
 
-    %{at | range: report.range, position: report.position}
+    # An insertion has no span to override. Its range alone locates it on the next relay.
+    position = unless insertion?(report.range), do: report.position
+    %{at | range: report.range, position: position}
   end
+
+  @point_inside "Point Mutation.at/2 (or at_drop/1) at a clause inside the returned node."
+  @leave_position "Relay the :position a collected mutation carries, or leave it unset."
 
   defp checked_attribution(nil, _original, _range), do: nil
 
@@ -145,12 +147,16 @@ defmodule Mutare.Transform.Candidate.Report do
     inner = at.range || safe_range(at.original)
 
     cond do
-      not valid_range?(inner) ->
-        warn(original, "its clause is not rangeable")
+      not valid_patch?(inner, at.operation) ->
+        warn(original, "its clause is not rangeable", @point_inside)
         nil
 
-      pos(inner.start) < pos(range.start) or pos(inner.end) > pos(range.end) ->
-        warn(original, "its clause escapes the mutated node's span")
+      not within?(inner, range) ->
+        warn(original, "its clause escapes the mutated node's span", @point_inside)
+        nil
+
+      not (is_nil(at.position) or (valid_span?(at.position) and within?(at.position, inner))) ->
+        warn(original, "its position is not a span inside its clause", @leave_position)
         nil
 
       true ->
@@ -165,6 +171,14 @@ defmodule Mutare.Transform.Candidate.Report do
     _ -> nil
   end
 
+  # A host can insert text between two tokens. A deletion or an explicit attribution
+  # position must always name some source text.
+  defp valid_patch?(range, :replace), do: valid_range?(range)
+  defp valid_patch?(range, :delete), do: valid_span?(range)
+
+  defp valid_span?(range), do: valid_range?(range) and not insertion?(range)
+  defp insertion?(range), do: pos(range.start) == pos(range.end)
+
   defp valid_range?(%{start: start, end: finish}) do
     valid_position?(start) and valid_position?(finish) and pos(start) <= pos(finish)
   end
@@ -177,13 +191,16 @@ defmodule Mutare.Transform.Candidate.Report do
   end
 
   defp valid_position?(_), do: false
+
+  defp within?(inner, outer),
+    do: pos(inner.start) >= pos(outer.start) and pos(inner.end) <= pos(outer.end)
+
   defp pos(position), do: {position[:line], position[:column]}
 
-  defp warn(original, why) do
+  defp warn(original, why, remedy) do
     Diagnostics.warn(fn ->
       "ignoring a mutation :attribution because #{why}; the site will be reported at " <>
-        "`#{AST.to_string(original)}` instead. Point Mutation.at/2 (or at_drop/1) at a " <>
-        "clause inside the returned node."
+        "`#{AST.to_string(original)}` instead. #{remedy}"
     end)
   end
 end

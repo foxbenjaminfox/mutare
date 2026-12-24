@@ -89,7 +89,7 @@ defmodule Mutare.Transform.Tag do
         %{} = range ->
           Enum.map(muts, fn %Dispatch.Result{} = result ->
             report =
-              Report.replace(original, result.node, range,
+              Report.new(original, result.node, range, nil,
                 note: result.note,
                 variant: result.variant
               )
@@ -461,9 +461,7 @@ defmodule Mutare.Transform.Tag do
   # `Mutare.Transform.Resolve.ArgumentMarks` surfaced to the mutators as `context.marks` — the same
   # enrichment `Mutare.Transform.Analyze.Attach.offer/4` applies on the in-place path, so a
   # guard-safe call's marked argument (`is_integer(t)` with an `argument_marks`
-  # mark on arg 0) is declined here too, not only when the same call sits in a body. Guards and
-  # patterns are never pipe stages, so the base context is `:unpiped`; a leaf that carries no marks
-  # (the overwhelming majority) is dispatched with that base untouched.
+  # mark on arg 0) is declined here too. As in a body, a pipe stage arrives as the direct call.
   defp mutations(node, mutators),
     do: Dispatch.mutations(node, mutators, Meta.context_with_marks(%{}, node))
 

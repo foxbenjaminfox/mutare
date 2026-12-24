@@ -4,6 +4,8 @@ defmodule Mutare.Report.Sarif do
 
   A surviving mutant is a gap in the suite at a specific location, which is exactly what SARIF models — so GitHub code scanning (and other SARIF consumers) surface each survivor as an inline annotation on the PR diff. Only `:survived` results become findings; killed/skipped mutants are not actionable and are omitted. The mutation description (`Mutare.Site.describe/1`) is reused verbatim as the finding message.
 
+  A finding's `region` marks the mutant's position (`Mutare.Site.position_range/1`). Usually that is the span the mutation replaces. Removing a pipe stage rewrites the whole pipe, and its region is the stage. An insertion's region is an insertion point: its end is its start.
+
   Under `:partition_env` (`--partition-db` or `--partition-env`), a partition whose environment failed the tests with no mutant active (`Mutare.Run`'s `:broken_partitions`) becomes a warning-level tool execution notification on the run's invocation, whose descriptor the driver declares among its `notifications`: its kills may be false, so survivors may be missing from the findings.
 
   Emitted by `mix mutare --report sarif` or `mix mutare --report sarif:path.sarif`.
@@ -123,7 +125,7 @@ defmodule Mutare.Report.Sarif do
     %{
       "physicalLocation" => %{
         "artifactLocation" => %{"uri" => site.file},
-        "region" => region(site.range)
+        "region" => region(Site.position_range(site))
       }
     }
   end

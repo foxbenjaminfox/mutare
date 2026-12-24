@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   may see new survivors. The two are the variants `direction` and `boundary`:
   `# mutare:ignore[temporal_order:boundary]` suppresses the new one alone. A capture
   (`&Date.before?/2`) keeps only the flip.
+- The `position` of a collected `Mutare.Mutator.Mutation.Attribution` is a nonempty
+  `Sourceror.Range`, the span the mutant is at, where it was a `[line:, column:]` point: a
+  SARIF finding marks the whole of it. A mutator that relays a collected mutation's
+  attribution unchanged, as documented, is unaffected. One that set the field itself to a
+  point gets a warning, and its site is reported at the offered node.
 - `pattern_swap` exchanges two variables only when they sit at most ten places apart among
   the swappable variables of their tuple, list, map, keyword list or binary. Every pair
   used to be swapped, so the mutants of one pattern grew with the square of its width: 496
@@ -109,6 +114,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   escaped backslash (`\\`) as `@e`, so `lib/a\\b.ex` left `lib/a\b.ex` in the scan and
   excluded a `lib/a@eb.ex` instead. An entry that has a wildcard beside the escaped
   backslash is still read by `:filelib`.
+- A SARIF finding for a mutant that removes or transposes a pipe stage marks the stage. Its
+  region was the whole span the mutation rewrites, which starts at the pipe's first line,
+  so a `# mutare:ignore` placed at the annotation suppressed nothing and a
+  `--line FILE:LINE:COLUMN` copied from it selected nothing.
 - A file that holds an empty single-quoted charlist (`''`) is mutated. A mutant on
   the charlist, or on an expression that begins or ends with it (`x == ''`), made the
   scan of that file raise.

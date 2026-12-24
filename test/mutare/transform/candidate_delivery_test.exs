@@ -155,11 +155,14 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
 
     test "a re-homed deletion retains its checked range, selection position and carried labels" do
       original = Sourceror.parse_string!("foo(
-  bar()
+  bar(
+    baz()
+  )
 )")
-      {:foo, _, [inner]} = original
+      {:foo, _, [{:bar, _, [innermost]} = inner]} = original
       range = Mutare.Transform.NodeRange.get(original)
-      attribution = %{Mutare.Mutator.Mutation.at_drop(inner) | position: range.start}
+      position = Mutare.Transform.NodeRange.get(innermost)
+      attribution = %{Mutare.Mutator.Mutation.at_drop(inner) | position: position}
       report = Candidate.Report.new(original, original, range, attribution, variant: :drop)
       in_place = in_place(original: original, mutated: original, report: report)
       rehomed = %Candidate.MacroPattern{report: report, mutator: spec()}
@@ -167,12 +170,51 @@ defmodule Mutare.Transform.Candidate.DeliveryTest do
       for candidate <- [in_place, rehomed] do
         site = Delivery.site(7, candidate, "lib/x.ex", {true, false})
         assert site.operation == :delete
-        assert site.original_code == "bar()"
+        assert site.original_code == "bar(baz())"
         assert site.mutated_code == ""
         assert site.variant == ["drop"]
         assert site.range.start[:line] == 2
         assert {site.line, site.column} == Delivery.position(candidate)
-        assert site.line == 1
+        assert Site.position_range(site) == position
+        assert site.line == 3
+      end
+    end
+
+    test "a collected insertion relays its footprint without an empty position override" do
+      original = Sourceror.parse_string!("opts([])")
+      point = [line: 1, column: 7]
+      range = Sourceror.Range.new(point, point)
+      report = Candidate.Report.new({:__block__, [], []}, :foo, range)
+      attribution = Candidate.Report.attribution(report)
+      assert is_nil(attribution.position)
+
+      carrier = Mutare.Transform.NodeRange.get(original)
+      relayed = Candidate.Report.new(original, quote(do: opts([:foo])), carrier, attribution)
+      assert relayed.range == range
+      assert relayed.position == range
+    end
+
+    test "an attribution whose position is no span inside its clause is not placed" do
+      original = Sourceror.parse_string!("foo(
+  bar()
+)")
+      {:foo, _, [inner]} = original
+      range = Mutare.Transform.NodeRange.get(original)
+      inner_end = Mutare.Transform.NodeRange.get(inner).end
+
+      for position <- [range.start, range, Sourceror.Range.new(inner_end, inner_end)] do
+        attribution = %{Mutare.Mutator.Mutation.at_drop(inner) | position: position}
+
+        {report, diagnostics} =
+          Code.with_diagnostics(fn ->
+            Candidate.Report.new(original, original, range, attribution)
+          end)
+
+        assert [%{severity: :warning, message: warning}] = diagnostics
+        assert warning =~ "its position is not a span inside its clause"
+
+        assert %Candidate.Report{edit: {:replace, ^original, ^original}, position: ^range} =
+                 report
       end
     end
 

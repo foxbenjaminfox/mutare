@@ -22,7 +22,8 @@ defmodule Mutare.Mutator.MacroHost.Target do
 
   Options are `:wrap`, a one-argument branch wrapper, and `:range`, the source range reported for
   the site when a mutation has no attribution of its own. Mutare defaults `:wrap` to identity
-  and `:range` to the original fragment's range. A mutation's explicit attribution takes
+  and `:range` to the original fragment's range. For an insertion, set both endpoints to
+  the point where the new text belongs. A mutation's explicit attribution takes
   precedence and must lie within the target's range; it changes reporting, not the node
   passed through `:wrap` and `splice`.
   """

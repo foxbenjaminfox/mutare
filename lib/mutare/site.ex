@@ -22,6 +22,7 @@ defmodule Mutare.Site do
           file: String.t(),
           line: pos_integer() | nil,
           column: pos_integer() | nil,
+          position_end: keyword() | nil,
           range: Sourceror.Range.t() | nil,
           mutator: atom(),
           kind: :in_place | :lifted,
@@ -46,6 +47,11 @@ defmodule Mutare.Site do
     :file,
     :line,
     :column,
+    # Where the span that starts at `line`/`column` ends (`[line:, column:]`, the column
+    # exclusive, as in `range`): the two together are where the mutant *is*, the region a
+    # finding marks. That is `range` itself except for a site keyed inside its range — a
+    # whole-pipe mutant's is its stage.
+    :position_end,
     :range,
     :mutator,
     :kind,
@@ -105,8 +111,8 @@ defmodule Mutare.Site do
   Options:
 
     * `:note` — advisory text shown in reports
-    * `:position` — `[line:, column:]` to key the site at, when that is not where
-      `range` starts
+    * `:position` — the span inside `range` to key the site at, when that is not `range`
+      itself
     * `:variant` — one or more ignore labels; when absent, the mutator callback
       derives the variant
     * `:classified` — the `{original, mutated}` pair that callback derives it from, when that
@@ -155,16 +161,18 @@ defmodule Mutare.Site do
     %__MODULE__{
       id: id,
       file: file,
-      line: range.start[:line],
-      column: range.start[:column],
       range: range
     }
+    |> keyed_at(range)
   end
 
-  # A site keyed somewhere other than where its range starts: a pipe stage's mutant that patches
-  # the whole pipe is located, for `# mutare:ignore` and `--line`, at the stage.
+  # The span a site is keyed at: its range, unless a narrower one is given. A pipe stage's
+  # mutant that patches the whole pipe is located at the stage — its start for
+  # `# mutare:ignore` and `--line`, its whole span for a reporter that marks a region.
   defp keyed_at(site, nil), do: site
-  defp keyed_at(site, position), do: %{site | line: position[:line], column: position[:column]}
+
+  defp keyed_at(site, %{start: start, end: finish}),
+    do: %{site | line: start[:line], column: start[:column], position_end: finish}
 
   @doc """
   Builds a lifted deletion site for a function clause.
@@ -470,6 +478,24 @@ defmodule Mutare.Site do
     do: "#{line}:#{column}"
 
   def position(%__MODULE__{line: line}), do: "#{line}"
+
+  @doc """
+  Returns the span a site is positioned at: from its `line` and `column` to its
+  `position_end`. `position/1` prints where it starts.
+
+  A reporter that marks where a finding *is* reads this; one that splices `mutated_code` reads
+  `range`. The two are one span except for a site whose replacement covers more than it
+  changes: removing a pipe stage rewrites the whole pipe and is positioned at the stage.
+  An insertion starts and ends at the same point.
+
+      iex> site = %Mutare.Site{line: 5, column: 8, position_end: [line: 5, column: 19]}
+      iex> Mutare.Site.position_range(site)
+      %Sourceror.Range{start: [line: 5, column: 8], end: [line: 5, column: 19]}
+  """
+  @spec position_range(t()) :: Sourceror.Range.t()
+  def position_range(%__MODULE__{line: line, column: column, position_end: [_ | _] = finish})
+      when is_integer(line) and is_integer(column),
+      do: Sourceror.Range.new([line: line, column: column], finish)
 
   @doc """
   Returns a one-line description of a site.

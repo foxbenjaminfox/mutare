@@ -8025,33 +8025,53 @@ Design choices, and why:
   mutants scopes to zero sites and hits the existing `:nothing_to_mutate` fast path
   (before any compile/subprocess).
 
-### SARIF locates a whole-pipe mutant at its patch, not its position `[deferred]`
+### A position is a span, and SARIF's region is that span `[done]`
 
-A Site has two locations, and they answer different questions. Its **position**
-(`line`/`column`, `Mutare.Site.position/1`) is where the mutant *is*: what the human report
-prints and what `--line` selects by, and its line is the one `# mutare:ignore` reads. Its **range** is the span its
-`mutated_code` replaces. They differ only where a replacement must cover more than it
-changes: a whole-pipe mutant positioned at its stage (*"A pipe stage is the call it is sugar
-for"*, its "whole-pipe site" paragraph), or an attribution that sets a `position`.
+A Site has two locations, and they answer different questions. Its **position** is where
+the mutant *is*: its start (`line`/`column`, `Mutare.Site.position/1`) is what the human
+report prints and `--line` selects by, and that line is the one `# mutare:ignore` reads. Its
+**range** is the span its `mutated_code` replaces. They differ only where a replacement must
+cover more than it changes: a whole-pipe mutant positioned at its stage (*"A pipe stage is
+the call it is sugar for"*, its "whole-pipe site" paragraph), or a relayed attribution that
+carries such a position.
 
 The JSON report carries both: the schema's `location` is the range, because the
 mutation-testing-elements viewer splices `replacement` over it, and Mutare's `position`
-field is the position. SARIF still emits the **range** as the result's `region`, though a
-region answers "where is this finding", the position's question. So a code-scanning
-annotation for a removed middle stage sits on the pipe's first line. A `# mutare:ignore`
-placed there suppresses nothing (the dogfooding bug that motivated keying at the stage),
-and a `--line FILE:LINE:COLUMN` copied from the annotation selects nothing.
+field is the position's start. SARIF used to emit the **range** as the result's `region`,
+though a region answers "where is this finding", the position's question. So a
+code-scanning annotation for a removed middle stage sat on the pipe's first line: a
+`# mutare:ignore` placed there suppressed nothing (the dogfooding bug that motivated keying
+at the stage), and a `--line FILE:LINE:COLUMN` copied from the annotation selected nothing.
 
-The fix is to emit the position as the region, but a region is a span and a Site records
-only the stage's start, not its end. Two candidates:
+A region is a span, and a position was only a point. It is now a span everywhere it is
+carried: `WrittenPipe.stage_position/1` returns the stage's whole range (it had always
+computed it and kept the start), `Candidate.Report.position` and the relayed
+`Mutation.Attribution.position` hold it, and the Site records where it ends
+(`position_end`, set by the one `keyed_at/2` that sets `line` and `column`). SARIF emits
+`Mutare.Site.position_range/1`. For every other site the position is the range, so its
+region did not move.
 
-- **`startLine`/`startColumn` only.** SARIF then reads the region as running to the end of
-  that line. No new state, and enough for an annotation.
-- **Record the stage's own span on the `Site`** beside its position, and emit that. More
-  exact, at the cost of another field every constructor and attribution must carry.
+Rejected for a pipe stage:
 
-A region that runs from the position to the range's end is not a candidate: removing a
-middle stage would highlight every later stage too.
+- **`startLine`/`startColumn` only**, which SARIF reads as running to the end of that
+  line. No new state, but in a one-line pipe a removed stage would mark every stage after
+  it, and these regions would be a different shape from every other finding's.
+- **From the position to the range's end.** In a left-nested pipe that *is* the stage: the
+  rewritten call for a middle stage ranges over `left |> stage` and ends where the stage
+  does. It fails for a stage inside a right-nested group (`xs |> (a() |> b() |> c())`),
+  whose mutant is ranged over the enclosing group.
+
+A host can insert text, as when `opts([])` becomes `opts([:foo])`. Its patch starts and
+ends between the brackets. Widening it would eat a bracket. Collection relays that range
+with no position override. SARIF's region for it has its end at its start, which the
+specification calls an insertion point; a region with no end would run to the end of the
+line.
+
+An attribution's `position` crosses the public boundary, so `Candidate.Report` requires a
+nonempty span inside the attributed clause. An empty span at the clause's exclusive end
+would pass containment alone. If either check fails, core warns and reports the offered
+node. The transform property soak (`transform_property_test.exs`) checks both requirements
+for every generated site.
 
 ## Dogfooding findings (M1)
 

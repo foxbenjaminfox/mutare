@@ -99,8 +99,8 @@ defmodule Mutare.Transform.Candidate.Delivery do
   location.
   """
   @spec position(Candidate.t()) :: {pos_integer(), pos_integer()}
-  def position(%{report: %Report{position: position}}),
-    do: {position[:line], position[:column]}
+  def position(%{report: %Report{position: %{start: start}}}),
+    do: {start[:line], start[:column]}
 
   @doc """
   Build the recorded `Mutare.Site` for a claimed candidate id.
