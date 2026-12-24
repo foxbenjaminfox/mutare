@@ -208,7 +208,7 @@ defmodule Mutare.Runner.CoverageProbe do
   @spec cap(non_neg_integer() | nil, pos_integer() | nil) :: pos_integer() | nil
   def cap(_plain_ms, ms) when is_integer(ms) and ms > 0, do: ms
   def cap(nil, nil), do: nil
-  def cap(plain_ms, nil), do: max(plain_ms * 240, 100_000)
+  def cap(plain_ms, nil) when is_integer(plain_ms), do: max(plain_ms * 240, 100_000)
 
   @doc """
   Build the per-mutant test selection (see `t:selection/0`), with the coverage it was
