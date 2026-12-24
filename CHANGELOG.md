@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `temporal_order` gives `before?/2` and `after?/2` of `Date`, `Time`, `DateTime` and
+  `NaiveDateTime` a second mutant, the boundary neighbour: `Date.before?(a, b)` becomes
+  `not Date.after?(a, b)`, as `a < b` becomes `a <= b`. It differs from the original only
+  when the two values are equal, so it survives where no test compares equal values. The
+  direction flip (`Date.after?(a, b)`) agrees with the original on a tie and could not
+  show that gap, so a project that calls these predicates has one more mutant per call and
+  may see new survivors. The two are the variants `direction` and `boundary`:
+  `# mutare:ignore[temporal_order:boundary]` suppresses the new one alone. A capture
+  (`&Date.before?/2`) keeps only the flip.
 - `pattern_swap` exchanges two variables only when they sit at most ten places apart among
   the swappable variables of their tuple, list, map, keyword list or binary. Every pair
   used to be swapped, so the mutants of one pattern grew with the square of its width: 496
@@ -38,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Scanning a file no longer prints Elixir's `"not expr1 in expr2" is deprecated` warning
+  for source that does not contain it. Mutare asks the parser how a replacement starting
+  with `not` would read as the left operand of `in`, and the parser's warning about that
+  question reached the terminal.
 - A literal atom such as `:"Elixir.Post"` stays an atom in a pair. Rendering it as
   `Post` could let a local alias change the value or cause Ecto to reject a named
   binding. Fresh strings and atoms built by mutators also keep literal backslashes
