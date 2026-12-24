@@ -152,9 +152,10 @@ defmodule Mutare.Report.Json do
 
   # The viewer walks the source as a JavaScript string, so a column it is given counts
   # UTF-16 code units: an Elixir column would move the highlight on a line with `👍🏽` in it.
-  defp location(range, columns) do
-    range = if columns, do: Columns.utf16(columns, range), else: range
+  defp location(range, nil), do: span(range)
+  defp location(range, columns), do: span(Columns.utf16(columns, range))
 
+  defp span(range) do
     %{
       start: %{line: range.start[:line], column: range.start[:column]},
       end: %{line: range.end[:line], column: range.end[:column]}
