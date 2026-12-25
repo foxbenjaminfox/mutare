@@ -18568,3 +18568,29 @@ put the question where it cannot be skipped.
 Tests: `transform_resolution_poison_test.exs` — every guard delivery × the hidden name on
 either side of the rename, and a sequence whose witnessed mutant is blamed apart from the
 relational mutants beside it.
+
+### At module level a route can only withhold `[fixed]` (2026-12-25)
+
+`route_module_arg/4` honoured `:raw` and keyed refinements (fourth review of "Call routing:
+`:skip`, `:raw`, `:interior`, keyed refinements") and sent every other word to the
+module-level default. For `:expression`, `:interior` and `:pattern` that is right. For the
+adapter-grade words it was not: a block routed `:hosted`, `:interpolated` or
+`{:keyword, [:raw]}` took the runtime-body guess, so core spliced a bare selector into a
+position whose route says one does not belong — and since the macro is registered, its sites
+carry no block-macro tag for recovery to skip it by. Found by review; no shipped adapter
+routes a module-level block macro this way.
+
+Module level has no whole-call offer, no host and no pinned delivery, so what remains of
+each such word there is that it keeps core out: `:hosted` and `:interpolated` leave the
+position as written, like `:raw`. `{:keyword, …}` and keyed refinements are now both read
+through `KeywordRouting.decode/2` — the keyed walk had re-derived the reading, and gave a
+`:hosted` leading treatment's unnamed values the default — with every key raw whatever the
+decoder says, since keys are compile-time here.
+
+Open: whether a host should be consulted for a module-level block macro. Today none is, so
+a `:hosted` block there yields no mutants at all, silently. Hosting it would be the body
+guess made by the host instead of core (the macro may unquote the fragment into a function),
+but an init argument is compile-time by the same guess, and `host/2` is not told which
+position it is in.
+
+Tests: `transform_call_skip_test.exs`, "on a module-level block macro, …".

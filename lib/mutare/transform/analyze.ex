@@ -24,7 +24,7 @@ defmodule Mutare.Transform.Analyze do
 
   alias Mutare.AST
   alias Mutare.Mutator.Dispatch
-  alias Mutare.Transform.{Calls, Candidate, Meta, StructuralForms, Suppression}
+  alias Mutare.Transform.{Calls, Candidate, KeywordRouting, Meta, StructuralForms, Suppression}
 
   # The suppression operator vocabulary, in guard position (see `Suppression`'s twin-map):
   # the body path's five equivalent-sibling clauses below match on these shared `defguard`s
@@ -1181,13 +1181,16 @@ defmodule Mutare.Transform.Analyze do
   # (`:scaffold`), and the block keyword's `do`/… body is analyzed as **`:runtime`**
   # because an *unknown* DSL macro may `unquote` it into generated function bodies (so a
   # literal there could be a real runtime value). A **registered known macro** overrides
-  # that guess per argument: a `:raw` arg (`{DSL, :schema, 1, :raw}`) is left **raw** —
-  # no descent, no mutation — so core never mutates inside an opaque DSL block body and
-  # can't poison the DSL the registry was meant to exclude. `:raw` and the call-level `:skip` are
-  # honoured, and so is a **keyed refinement** over the block keyword (`[[do: :raw]]` keeps an
-  # explicitly excluded DSL body untouched while the other pairs take the module-level default —
-  # `route_module_arg/4`). The other treatments collapse to the default path, which already does
-  # the right thing: `:expression` *is* the runtime-body guess, `:interior` has nothing to
+  # that guess per argument, and at module level a route can only **withhold**: there is no
+  # whole-call offer, no host, and no pinned delivery here. A position whose word keeps core's
+  # bare selector out — `:raw` (`{DSL, :schema, 1, :raw}`), `:hosted`, `:interpolated` — is left
+  # as written: no descent, no mutation, so core never mutates inside a DSL body the registry
+  # was meant to exclude. The call-level `:skip` is honoured, and so is a keyword route over the
+  # block keyword or an option list, read through `KeywordRouting` like every other pass: a
+  # **keyed refinement** (`[[do: :raw]]` keeps an explicitly excluded DSL body untouched while
+  # the other pairs take the module-level default) and a positional `{:keyword, …}`
+  # (`route_module_arg/4`). The other treatments collapse to the default path, which already
+  # does the right thing: `:expression` *is* the runtime-body guess, `:interior` has nothing to
   # withhold (a module-level container is never offered), `:pattern` has no module-level use.
   # `Resolve` stamps `meta[:mutare_route]` for bare-imported and qualified forms alike, so both
   # route.
@@ -1245,40 +1248,45 @@ defmodule Mutare.Transform.Analyze do
   defp module_position(nil, _i), do: :expression
   defp module_position(routing, i), do: Enum.at(routing, i, :expression)
 
-  # A module-level macro argument by its position. `:raw` leaves it as written. A keyed
-  # refinement over a keyword argument (the `do:` block list, or trailing options) routes each
-  # named value by its own position and the rest by the leading treatment's reading — `:raw`
-  # stays raw, anything else is the module-level default for that pair (`pair_default`, keyed by
-  # the pair's key: a block body is the runtime guess, an option value is scaffold) — and every
-  # key stays raw (keys are compile-time here, block and data alike). A non-keyword argument
-  # takes the leading treatment alone. Every other position takes `arg_default`, the module-level
-  # guess for the whole argument.
-  defp route_module_arg(arg, :raw, _arg_default, _pair_default), do: arg
+  # A module-level macro argument by its position. A word that keeps core out of the position
+  # leaves it as written: `:raw`; `:hosted`, raw to core wherever it stands (no host is
+  # consulted at module level); and `:interpolated`, which admits a selector only `^`-pinned —
+  # a delivery module level does not have. A keyword route over a keyword argument (the `do:`
+  # block list, or trailing options) routes each value by the position `KeywordRouting` reads
+  # for it — a keyed refinement's named values by their own position and the rest by the
+  # leading treatment's reading, a positional `{:keyword, …}` by order — where a value with no
+  # withholding word takes the module-level default for its pair (`pair_default`, keyed by the
+  # pair's key: a block body is the runtime guess, an option value is scaffold). Every key
+  # stays raw whatever the decoder says of it (keys are compile-time here, block and data
+  # alike). A non-keyword argument takes the decoder's whole-argument fallback. Every other
+  # position takes `arg_default`, the module-level guess for the whole argument.
+  defp route_module_arg(arg, position, _arg_default, _pair_default)
+       when position in [:raw, :hosted, :interpolated],
+       do: arg
 
-  defp route_module_arg(arg, {:keyed, leading, pairs}, arg_default, pair_default) do
-    case CallOptions.keyword_pairs(arg) do
-      {:ok, kw_pairs, rewrap} ->
-        inner = if leading == :raw, do: :raw, else: :expression
+  defp route_module_arg(arg, {:hosted, _hosts}, _arg_default, _pair_default), do: arg
 
-        kw_pairs
-        |> Enum.map(fn {key, value} ->
-          position =
-            case List.keyfind(pairs, AST.key_atom(key), 0) do
-              {_key, position} -> position
-              nil -> inner
-            end
+  defp route_module_arg(arg, {:keyed, _, _} = routing, arg_default, pair_default),
+    do: route_module_pairs(arg, routing, arg_default, pair_default)
 
-          value_default = fn v -> pair_default.(key, v) end
-          {key, route_module_arg(value, position, value_default, pair_default)}
+  defp route_module_arg(arg, {:keyword, _} = routing, arg_default, pair_default),
+    do: route_module_pairs(arg, routing, arg_default, pair_default)
+
+  defp route_module_arg(arg, _position, arg_default, _pair_default), do: arg_default.(arg)
+
+  defp route_module_pairs(arg, routing, arg_default, pair_default) do
+    case KeywordRouting.decode(arg, routing) do
+      {:pairs, pairs, rewrap} ->
+        pairs
+        |> Enum.map(fn {{key, _key_treatment}, {value, position}} ->
+          {key, route_module_arg(value, position, &pair_default.(key, &1), pair_default)}
         end)
         |> rewrap.()
 
-      :error ->
-        route_module_arg(arg, leading, arg_default, pair_default)
+      {:whole, fallback} ->
+        route_module_arg(arg, fallback, arg_default, pair_default)
     end
   end
-
-  defp route_module_arg(arg, _position, arg_default, _pair_default), do: arg_default.(arg)
 
   # The module-level default for one keyword pair's value: a block key's body is analyzed as
   # `:runtime` (an unknown DSL may unquote it into generated functions), an option value as

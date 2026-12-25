@@ -10,6 +10,15 @@ defmodule Mutare.Test.LiteralBlockDSL do
   defmacro literal(do: 42), do: nil
 end
 
+# Module-level macros whose heads demand a body as written (`1 + 2`), for the adapter-grade
+# words on a module-level block macro: a selector spliced into the body would fail to expand.
+defmodule Mutare.Test.StrictBlockDSL do
+  defmacro hosted(do: {:+, _, [1, 2]}), do: nil
+  defmacro keyed(do: {:+, _, [1, 2]}), do: nil
+  defmacro pinned(do: {:+, _, [1, 2]}), do: nil
+  defmacro pairs(do: {:+, _, [1, 2]}, else: other), do: other
+end
+
 defmodule Mutare.TransformCallSkipTest do
   # The user-tier call-routing vocabulary beyond `:raw`: the call-level `:skip` (an inert leaf),
   # the `:interior` treatment (contents mutate, container doesn't), and keyed refinements
@@ -968,6 +977,34 @@ defmodule Mutare.TransformCallSkipTest do
     defp flip(op), do: op
   end
 
+  # An adapter routing module-level block macros with the adapter-grade words. Its host offers
+  # nothing: at module level no host is consulted, and the positions are what is under test.
+  defmodule BlockAdapter do
+    @behaviour Mutare.Mutator
+    @behaviour Mutare.CallRouting
+    @behaviour Mutare.Mutator.MacroHost
+
+    alias Mutare.Test.StrictBlockDSL
+
+    @impl Mutare.Mutator
+    def name, do: :block_adapter
+
+    @impl Mutare.CallRouting
+    def call_routes,
+      do: [
+        {StrictBlockDSL, :hosted, 1, [:hosted]},
+        {StrictBlockDSL, :keyed, 1, [[:expression, do: :hosted]]},
+        {StrictBlockDSL, :pinned, 1, [:interpolated]},
+        {StrictBlockDSL, :pairs, 1, [{:keyword, [:raw, :expression]}]}
+      ]
+
+    @impl Mutare.Mutator.MacroHost
+    def hosted_macros, do: [{StrictBlockDSL, :hosted, 1}, {StrictBlockDSL, :keyed, 1}]
+
+    @impl Mutare.Mutator.MacroHost
+    def host(_call, _context), do: []
+  end
+
   # Counts how often the literal `1` is offered — the once-per-node probe for nested keyed routes.
   defmodule OfferCounter do
     @behaviour Mutare.Mutator
@@ -1079,6 +1116,57 @@ defmodule Mutare.TransformCallSkipTest do
       # this strict macro would refuse to expand, the poison case the route exists for.
       %{sites: plain} = transform(source, mutators, [])
       assert Enum.any?(plain, &(&1.original_code == "42"))
+    end
+
+    for {macro, word} <- [
+          hosted: ":hosted",
+          keyed: "a keyed refinement's :hosted value",
+          pinned: ":interpolated"
+        ] do
+      test "on a module-level block macro, #{word} keeps core out of the body" do
+        # Each word says a bare selector does not belong in the position. Module level has no
+        # host and no pinned delivery, so what is left of the word is that the body stays as
+        # written — not the runtime-body guess an unknown macro gets.
+        source = """
+        defmodule StrictBlock do
+          require Mutare.Test.StrictBlockDSL
+          Mutare.Test.StrictBlockDSL.#{unquote(macro)} do
+            1 + 2
+          end
+        end
+        """
+
+        %{metamutant: meta, sites: sites} =
+          transform(source, [BlockAdapter, Mutare.Mutators.Arithmetic], [])
+
+        assert sites == []
+        assert_compiles(meta)
+
+        %{sites: plain} = transform(source, [Mutare.Mutators.Arithmetic], [])
+        assert [%{original_code: "1 + 2"}] = plain
+      end
+    end
+
+    test "on a module-level block macro, {:keyword, …} routes each block by its own word" do
+      source = """
+      defmodule StrictPairs do
+        require Mutare.Test.StrictBlockDSL
+        Mutare.Test.StrictBlockDSL.pairs do
+          1 + 2
+        else
+          3 + 4
+        end
+      end
+      """
+
+      %{metamutant: meta, sites: sites} =
+        transform(source, [BlockAdapter, Mutare.Mutators.Arithmetic], [])
+
+      assert [%{original_code: "3 + 4"}] = sites
+      assert_compiles(meta)
+
+      %{sites: plain} = transform(source, [Mutare.Mutators.Arithmetic], [])
+      assert ["1 + 2", "3 + 4"] = plain |> Enum.map(& &1.original_code) |> Enum.sort()
     end
 
     test "a :hosted value under a keyed refinement reaches its host" do

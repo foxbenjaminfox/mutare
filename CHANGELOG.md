@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function, these mutants ran against the replacement and were reported as a swap of the
   function Mutare believed it was. They are now dropped as `:poisoned`, as the same mutant
   already was in a function head, an `fn` or a `receive`.
+- On a module-level block macro (`my_dsl do … end` outside any function), a position an
+  adapter routes `:hosted`, `:interpolated` or through `{:keyword, …}` is no longer mutated
+  as if the macro were unrouted. A `:hosted` or `:interpolated` position is left as
+  written, and a `{:keyword, …}` route gives each block its own treatment. Only `:raw`,
+  `:skip` and keyed refinements were honoured there, so core put a selector where the
+  adapter had said one does not belong. No host is consulted at module level, as before.
 
 ## [0.6.2] - 2026-12-25
 
