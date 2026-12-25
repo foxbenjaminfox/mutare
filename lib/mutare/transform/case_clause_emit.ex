@@ -12,12 +12,16 @@ defmodule Mutare.Transform.CaseClauseEmit do
   # exactly one wins per `(id, value)` — the per-clause (C+M) analogue of head lifting. The
   # subject is evaluated once before one shared coverage record: duplicating the full hosted
   # id list into every original clause would reintroduce C×M generated payload.
+  #
+  # A mutant clause's body opens with its import witnesses (`ImportWitness`), as an interleaved
+  # `fn`/`receive` clause's does: a guard swap that renames a bare imported call is the edit
+  # they exist for, and the clause is the one range `Mutare.Manifest` gives that mutant alone.
 
   alias Mutare.AST
   alias Mutare.Coverage.Recorder
   alias Mutare.Transform.CoverageEmit
   alias Mutare.Transform.Candidate.Delivery
-  alias Mutare.Transform.{Candidate, Ctx, GuardBuild, Meta, SelectorEmit}
+  alias Mutare.Transform.{Candidate, Ctx, GuardBuild, ImportWitness, Meta, SelectorEmit}
 
   @doc """
   Rewrite a `case` with per-clause `Candidate.CaseClause`s by tupleing the scrutinee with
@@ -86,12 +90,13 @@ defmodule Mutare.Transform.CaseClauseEmit do
   One mutant clause: `{<active>, <mutant_pattern>} when <active> === <id> [and <mutant_guard>]
   -> <raw_body>`. The first tuple element binds the dispatch variable (used in the gate);
   `GuardBuild.and_into/2` ANDs the `=== <id>` gate into the clause's own (possibly `nil`) guard.
+  The body is preceded by the candidate's import witnesses, where its edit has any.
   """
   @spec mutant_clause(non_neg_integer(), Candidate.CaseClause.t(), atom()) :: Macro.t()
   def mutant_clause(id, %Candidate.CaseClause{} = c, var) do
     tuple = {Recorder.catch_all_pattern(var), c.mutant_pattern}
     head = {:when, [], [tuple, GuardBuild.and_into(GuardBuild.gate(id, var), c.mutant_guard)]}
-    {:->, [], [[head], c.raw_body]}
+    {:->, [], [[head], ImportWitness.wrap(c.raw_body, ImportWitness.for_candidate(c))]}
   end
 
   @doc """

@@ -18538,3 +18538,33 @@ harness-error guard), though nothing was skipped.
 
 Tests: "the note of a run that stopped early" in `cli/outcome_test.exs`, and the early-stop
 cases of `runner_test.exs`, which now assert the cause.
+
+### Every guard delivery carries the import witness `[fixed]` (2026-12-25)
+
+The import witness (`ImportWitness`) was spliced by each emitter separately, and two never
+did: `CaseClauseEmit`'s mutant clause, and `ClauseGuardEmit`'s guard sequence (`with`/`for`
+generators, `with`/`try` `else`, `try` `catch`, `for … reduce:`). Under a hidden
+except-plus-replacement import, `is_even(n) → is_odd(n)` in those guards compiled and ran
+against the replacement, where the same mutant in a function head, an `fn` or a `receive` is
+poisoned. Found by review; the poison test enumerated `:fn` and `:receive` only.
+
+A `case` mutant clause takes the witness in its body, as an interleaved `fn`/`receive`
+clause does. A guard sequence has no such place: its alternatives share the clause's body
+with the original, and `Manifest` gives a body line to no single mutant — a failure there
+falls to the whole construct and drops every guard mutant on it, and a bare witness in the
+block *around* the construct lies in no mutant's range at all. So the witnesses go in
+the block before the construct as a selector on the hoisted variable, `<id> -> <witness>`
+per witnessed mutant and a `nil` default. That is a shape `Manifest` already reads (a second
+`:branch` mention of the id, which `Invariants` allows), so no reader changed, and the
+failure is blamed on that mutant alone. The cost is one integer match per evaluation of a
+construct that has a witnessed guard mutant, beside the coverage record already there. The
+lifted path's rule ("an unequal import witness" keeps a guard variant in its own clause,
+"Guard-only variants share a clause") is not needed: the selector separates the members.
+
+Not done: nothing makes the next emitter remember. Each one still asks
+`ImportWitness.for_candidate/1` itself; a claim that returned the witness with the id would
+put the question where it cannot be skipped.
+
+Tests: `transform_resolution_poison_test.exs` — every guard delivery × the hidden name on
+either side of the rename, and a sequence whose witnessed mutant is blamed apart from the
+relational mutants beside it.

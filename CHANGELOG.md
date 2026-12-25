@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the survivor count, so a budget that ran out during timeout confirmation was
   reported as `max_survivors` once a confirmed timeout had brought the count to the cap,
   and a cap reached at the last mutant was noted as leaving unconfirmed timeouts.
+- A guard mutant that renames a bare imported call (`is_even(n)` to `is_odd(n)` under
+  `import Integer`) now carries its import witness in a `case` clause and in the guard of a
+  `with` or `for` generator, a `with` or `try` `else` clause, a `try` `catch` clause and a
+  `for … reduce:` clause. Where a macro Mutare cannot see had replaced the imported
+  function, these mutants ran against the replacement and were reported as a swap of the
+  function Mutare believed it was. They are now dropped as `:poisoned`, as the same mutant
+  already was in a function head, an `fn` or a `receive`.
 
 ## [0.6.2] - 2026-12-25
 

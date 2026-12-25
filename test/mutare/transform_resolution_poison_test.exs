@@ -127,13 +127,41 @@ defmodule Mutare.TransformResolutionPoisonTest do
                MapSet.new([site.id])
     end
 
-    for construct <- [:fn, :receive],
-        scope <- [:bound, :unbound],
+    # Every delivery of a guard mutant. A guard sequence (`ClauseGuardEmit`) claims nothing
+    # where the selector variable is unbound, so those constructs have no `:unbound` case.
+    @guard_sequences [:with, :with_else, :for, :for_reduce, :try_catch, :try_else]
+
+    for construct <- [:fn, :receive, :case | @guard_sequences],
+        scope <- if(construct in @guard_sequences, do: [:bound], else: [:bound, :unbound]),
         hidden <- [:is_even, :is_odd] do
       expression =
         case construct do
-          :fn -> "fn n when is_even(n) -> true; _ -> false end"
-          :receive -> "receive do n when is_even(n) -> true after 0 -> false end"
+          :fn ->
+            "fn n when is_even(n) -> true; _ -> false end"
+
+          :receive ->
+            "receive do n when is_even(n) -> true after 0 -> false end"
+
+          :case ->
+            "case :erlang.unique_integer() do n when is_even(n) -> true; _ -> false end"
+
+          :with ->
+            "with n when is_even(n) <- :erlang.unique_integer(), do: true"
+
+          :with_else ->
+            "with :none <- :erlang.unique_integer() do true else n when is_even(n) -> true; _ -> false end"
+
+          :for ->
+            "for n when is_even(n) <- [:erlang.unique_integer()], do: n"
+
+          :for_reduce ->
+            "for i <- [:erlang.unique_integer()], reduce: 0 do n when is_even(n) -> n + i; n -> n end"
+
+          :try_catch ->
+            "try do throw(:erlang.unique_integer()) catch n when is_even(n) -> true; _ -> false end"
+
+          :try_else ->
+            "try do :erlang.unique_integer() rescue _ -> false else n when is_even(n) -> true; _ -> false end"
         end
 
       definition =
@@ -204,6 +232,60 @@ defmodule Mutare.TransformResolutionPoisonTest do
 
         assert_compiles(visible)
       end
+    end
+
+    test "a guard sequence's witness blames its own mutant, not the alternatives beside it" do
+      source = """
+      defmodule HiddenSequenceEven do
+        defmacro is_even(n), do: quote(do: is_integer(unquote(n)))
+
+        defmacro __using__(_) do
+          quote do
+            import Integer, except: [is_even: 1]
+            import HiddenSequenceEven, only: [is_even: 1]
+          end
+        end
+      end
+
+      defmodule ImportedInSequence do
+        import Integer
+        use HiddenSequenceEven
+
+        def f(x) do
+          with n when is_even(n) and n > 0 <- x, do: n
+        end
+      end
+      """
+
+      opts = [mutators: [Mutare.Mutators.IntegerCall, Mutare.Mutators.Relational]]
+
+      %{metamutant: meta, sites: sites, next_id: next, dispatch_var: var} =
+        Mutare.Transform.transform_string_with_sites(source, opts)
+
+      assert {[renamed], [_ | _]} = Enum.split_with(sites, &(&1.mutator == :integer_call))
+
+      # Before anything is compiled: a loaded `HiddenSequenceEven` would let the `use`
+      # pre-pass see the import this test hides from it.
+      %{metamutant: recovered, next_id: ^next} =
+        Mutare.Transform.transform_string_with_sites(
+          source,
+          opts ++ [skip_ids: MapSet.new([renamed.id])]
+        )
+
+      on_exit(fn ->
+        for module <- [HiddenSequenceEven, ImportedInSequence] do
+          :code.purge(module)
+          :code.delete(module)
+        end
+      end)
+
+      file = "lib/imported_in_sequence.ex"
+      stderr = compile_error_output(meta, ["is_even/1", "Integer and HiddenSequenceEven"], file)
+
+      assert Mutare.Poison.ids(stderr, %{file => meta}, %{file => var}) ==
+               MapSet.new([renamed.id])
+
+      assert_compiles(recovered)
     end
   end
 end

@@ -24,6 +24,13 @@ defmodule Mutare.Transform.ClauseGuardEmit do
   # because the clauses' bindings escape. Unclaimed, they take no id and leave no site, like any
   # position never offered. Any other candidate on the node (a return-value tail, a whole-node
   # offer) keeps its ordinary selector, wrapped around the rewritten construct.
+  #
+  # An alternative has no body of its own, so a guard mutant's import witness
+  # (`ImportWitness`) cannot sit in code only that mutant runs, the way a mutant clause
+  # carries it. It goes in the same block before the construct, as a selector on the hoisted
+  # variable with one `<id> -> <witness>` clause per witnessed mutant and a `nil` default: the
+  # shape `Mutare.Manifest` already reads, so a hidden import that fails the witness is blamed
+  # on that mutant and no other. A construct with no witnessed mutant gets no such selector.
 
   alias Mutare.AST
   alias Mutare.Transform.CoverageEmit
@@ -64,7 +71,26 @@ defmodule Mutare.Transform.ClauseGuardEmit do
 
     ids = Enum.map(guards, &elem(&1, 0))
     {record, ctx} = CoverageEmit.record(ids, ctx, :enclosing)
-    {{:__block__, [], [record, rewritten]}, ctx}
+    {witnesses, ctx} = witnesses(guards, ctx)
+    {{:__block__, [], [record] ++ witnesses ++ [rewritten]}, ctx}
+  end
+
+  # The witness selector, or nothing when no guard mutant renames a bare imported call.
+  defp witnesses(guards, ctx) do
+    branches =
+      for {id, c} <- guards, witness = ImportWitness.for_candidate(c) do
+        {:->, [], [[id], ImportWitness.wrap(AST.literal(nil), witness)]}
+      end
+
+    case branches do
+      [] ->
+        {[], ctx}
+
+      _ ->
+        default = {:->, [], [[{:_, [], nil}], AST.literal(nil)]}
+        {selector, ctx} = SelectorEmit.raw_case(branches, default, ctx)
+        {[selector], ctx}
+    end
   end
 
   defp select(node, [], ctx), do: {node, ctx}
