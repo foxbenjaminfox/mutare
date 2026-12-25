@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Mutare.Run` has `:stopped` in place of the boolean `:stopped_early`. It is `:complete`,
   `:max_survivors` or `:time_budget`, the condition that ended the per-mutant phase. Code
   that read `run.stopped_early` reads `run.stopped != :complete` instead.
+- `mix igniter.install mutare` lists `Mutare.Phoenix.LiveView` under `:extensions` for a
+  project depending on `phoenix_live_view`, beside its families under `:mutators`. As an
+  extension it keeps Mutare out of LiveView's compile-time declarations (`live`,
+  `on_mount`, `attr`, `slot`, `~H`). This needs the release of `mutare_phoenix_live_view`
+  that follows 0.2.2, the first whose front module is an extension; with 0.2.2 or earlier,
+  `mix mutare` refuses the entry.
 
 ### Fixed
 

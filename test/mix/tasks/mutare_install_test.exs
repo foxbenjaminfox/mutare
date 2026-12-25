@@ -156,6 +156,21 @@ defmodule Mix.Tasks.Mutare.InstallTest do
     assert content =~ "Mutare.Plug.all()"
     assert content =~ "Mutare.Phoenix.all()"
     assert content =~ "Mutare.Phoenix.LiveView.all()"
+    # Both front modules are extensions: each routes its own library's compile-time macros.
+    assert content =~ "extensions: [Mutare.Phoenix, Mutare.Phoenix.LiveView]"
+  end
+
+  test "live_view declared without phoenix: its families and its extension, alone" do
+    # `Mutare.Phoenix.LiveView` routes `~H` itself, so it needs no `Mutare.Phoenix` beside it.
+    igniter = project([{:phoenix_live_view, "~> 1.0"}]) |> install()
+
+    assert Deps.has_dep?(igniter, :mutare_phoenix_live_view)
+    refute Deps.has_dep?(igniter, :mutare_phoenix)
+    refute Deps.has_dep?(igniter, :mutare_plug)
+
+    content = config(igniter)
+    assert content =~ "mutators: [:builtins] ++ Mutare.Phoenix.LiveView.all()"
+    assert content =~ "extensions: [Mutare.Phoenix.LiveView]"
   end
 
   # --- ecto ----------------------------------------------------------------
@@ -341,10 +356,16 @@ defmodule Mix.Tasks.Mutare.InstallTest do
 
   test "a full Phoenix app lists every extension, in registry order" do
     igniter =
-      project([{:phoenix, "~> 1.7"}, {:gettext, "~> 0.26"}, {:phoenix_ecto, "~> 4.6"}])
+      project([
+        {:phoenix, "~> 1.7"},
+        {:phoenix_live_view, "~> 1.0"},
+        {:gettext, "~> 0.26"},
+        {:phoenix_ecto, "~> 4.6"}
+      ])
       |> install()
 
-    assert config(igniter) =~ "extensions: [Mutare.Phoenix, Mutare.Gettext, Mutare.Phoenix.Ecto]"
+    assert config(igniter) =~
+             "extensions: [Mutare.Phoenix, Mutare.Phoenix.LiveView, Mutare.Gettext, Mutare.Phoenix.Ecto]"
   end
 
   test "gettext dep is dev/test-only and runtime: false" do
@@ -363,6 +384,20 @@ defmodule Mix.Tasks.Mutare.InstallTest do
     assert Deps.has_dep?(igniter, :mutare_gettext)
     assert_unchanged(igniter, ".mutare.exs")
     assert Enum.any?(igniter.notices, &(&1 =~ "extensions: [Mutare.Gettext]"))
+  end
+
+  test "existing .mutare.exs with live_view: the notice names its extension" do
+    existing = %{".mutare.exs" => ~s([paths: ["lib"]]\n)}
+
+    igniter =
+      project([{:phoenix, "~> 1.7"}, {:phoenix_live_view, "~> 1.0"}], existing) |> install()
+
+    assert_unchanged(igniter, ".mutare.exs")
+
+    assert Enum.any?(
+             igniter.notices,
+             &(&1 =~ "extensions: [Mutare.Phoenix, Mutare.Phoenix.LiveView]")
+           )
   end
 
   # --- full stack ----------------------------------------------------------

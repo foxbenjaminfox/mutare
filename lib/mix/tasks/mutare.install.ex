@@ -8,21 +8,21 @@ if Code.ensure_loaded?(Igniter) do
 
     Adds `:mutare` to your `:dev`/`:test` dependencies (`runtime: false`), then looks at what your project already depends on and wires up the matching companion packages — so a Plug/Phoenix/Ecto/Oban/Decimal/Swoosh/Gettext app gets framework-aware mutants, and a Phoenix app with browser-driven tests gets per-test selection for them, without any manual configuration:
 
-    | Detected dependency                               | Package added              | Wired into                                                             |
-    | ------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
-    | `:plug` / `:bandit` / `:plug_cowboy` / `:phoenix` | `mutare_plug`              | `:mutators` — `Mutare.Plug.all/0`                                      |
-    | `:phoenix`                                        | `mutare_phoenix`           | `:mutators` — `Mutare.Phoenix.all/0`; `:extensions` — `Mutare.Phoenix` |
-    | `:phoenix_live_view`                              | `mutare_phoenix_live_view` | `:mutators` — `Mutare.Phoenix.LiveView.all/0`                          |
-    | `:ecto_sql` / `:phoenix_ecto` / `:ecto`           | `mutare_ecto`              | `:mutators` — `{Mutare.Ecto, repo: YourRepo}`                          |
-    | `:oban` / `:oban_pro`                             | `mutare_oban`              | `:mutators` — `Mutare.Oban.all/0`                                      |
-    | `:decimal`                                        | `mutare_decimal`           | `:mutators` — `Mutare.Decimal.all/0`                                   |
-    | `:swoosh` / `:phoenix_swoosh`                     | `mutare_swoosh`            | `:mutators` — `Mutare.Swoosh.all/0`                                    |
-    | `:phoenix_swoosh`                                 | `mutare_phoenix_swoosh`    | `:mutators` — `Mutare.Phoenix.Swoosh.all/0`                            |
-    | `:gettext`                                        | `mutare_gettext`           | `:extensions` — `Mutare.Gettext`                                       |
-    | `:phoenix_ecto`                                   | `mutare_phoenix_ecto`      | `:extensions` — `Mutare.Phoenix.Ecto`                                  |
+    | Detected dependency                               | Package added              | Wired into                                                                               |
+    | ------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------- |
+    | `:plug` / `:bandit` / `:plug_cowboy` / `:phoenix` | `mutare_plug`              | `:mutators` — `Mutare.Plug.all/0`                                                        |
+    | `:phoenix`                                        | `mutare_phoenix`           | `:mutators` — `Mutare.Phoenix.all/0`; `:extensions` — `Mutare.Phoenix`                   |
+    | `:phoenix_live_view`                              | `mutare_phoenix_live_view` | `:mutators` — `Mutare.Phoenix.LiveView.all/0`; `:extensions` — `Mutare.Phoenix.LiveView` |
+    | `:ecto_sql` / `:phoenix_ecto` / `:ecto`           | `mutare_ecto`              | `:mutators` — `{Mutare.Ecto, repo: YourRepo}`                                            |
+    | `:oban` / `:oban_pro`                             | `mutare_oban`              | `:mutators` — `Mutare.Oban.all/0`                                                        |
+    | `:decimal`                                        | `mutare_decimal`           | `:mutators` — `Mutare.Decimal.all/0`                                                     |
+    | `:swoosh` / `:phoenix_swoosh`                     | `mutare_swoosh`            | `:mutators` — `Mutare.Swoosh.all/0`                                                      |
+    | `:phoenix_swoosh`                                 | `mutare_phoenix_swoosh`    | `:mutators` — `Mutare.Phoenix.Swoosh.all/0`                                              |
+    | `:gettext`                                        | `mutare_gettext`           | `:extensions` — `Mutare.Gettext`                                                         |
+    | `:phoenix_ecto`                                   | `mutare_phoenix_ecto`      | `:extensions` — `Mutare.Phoenix.Ecto`                                                    |
 
 
-    Each detected package is added as a `:dev`/`:test` dependency and wired into a generated `.mutare.exs`: a mutator package extends the `:mutators` list (alongside the `:builtins` group token, which keeps Mutare's own families on), while a non-mutating extension joins the `:extensions` list: `mutare_gettext` defines how the built-in mutators handle a library's compile-time syntax, and `mutare_phoenix_ecto` tells the coverage probe which test sent each request a browser-driven test makes, from the SQL sandbox metadata phoenix_ecto already reads. `mutare_phoenix` does both: its families join `:mutators`, and its front module — a `Mutare.CallRouting` extension that keeps Phoenix's compile-time macros (the router DSL, `~H`) out of the mutation set — joins `:extensions`. Nothing detected? You still get a starter `.mutare.exs` and a ready-to-run `mix mutare`.
+    Each detected package is added as a `:dev`/`:test` dependency and wired into a generated `.mutare.exs`: a mutator package extends the `:mutators` list (alongside the `:builtins` group token, which keeps Mutare's own families on), while a non-mutating extension joins the `:extensions` list: `mutare_gettext` defines how the built-in mutators handle a library's compile-time syntax, and `mutare_phoenix_ecto` tells the coverage probe which test sent each request a browser-driven test makes, from the SQL sandbox metadata phoenix_ecto already reads. `mutare_phoenix` and `mutare_phoenix_live_view` do both: their families join `:mutators`, and each front module joins `:extensions`, where it keeps its library's compile-time macros out of the mutation set — Phoenix's router DSL and `~H`, and LiveView's `live`, `on_mount`, `attr` and `slot` declarations, which Mutare recognises once the extension states what `use Phoenix.LiveView` and `use Phoenix.Component` import. Nothing detected? You still get a starter `.mutare.exs` and a ready-to-run `mix mutare`.
 
     If you already have a `.mutare.exs`, it is left untouched and the recommended `:mutators` / `:extensions` keys are printed as a notice for you to merge in by hand.
 
@@ -69,6 +69,11 @@ if Code.ensure_loaded?(Igniter) do
         # also a `Mutare.CallRouting` extension, so it joins `:extensions` (below) to keep
         # Phoenix's compile-time macros (router DSL, `~H`) from poisoning the build.
         phoenix: Deps.has_dep?(igniter, :phoenix),
+        # LiveView follows Phoenix's pattern: families for `:mutators`, and a front module
+        # for `:extensions` that routes LiveView's compile-time declarations (`live`,
+        # `on_mount`, `attr`/`slot`, `~H`) and states the imports its `use`s inject, which
+        # core cannot expand. It routes `~H` itself, so it stands alone in a project that
+        # declares `:phoenix_live_view` without `:phoenix`.
         phoenix_live_view: Deps.has_dep?(igniter, :phoenix_live_view),
         # A DB-backed app declares one of these in mix.exs (and pulls `:ecto` in
         # transitively); `has_dep?` only sees *declared* deps, so check each candidate
@@ -422,6 +427,7 @@ if Code.ensure_loaded?(Igniter) do
       modules =
         [
           {detected.phoenix, "Mutare.Phoenix"},
+          {detected.phoenix_live_view, "Mutare.Phoenix.LiveView"},
           {detected.gettext, "Mutare.Gettext"},
           {detected.phoenix_ecto, "Mutare.Phoenix.Ecto"}
         ]
@@ -432,17 +438,19 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     # Whether any detected dependency contributes a *mutator* family (and so a
-    # `:mutators` key). Gettext is an extension, not a mutator, so it is excluded here.
+    # `:mutators` key). Gettext and phoenix_ecto are extensions only, so they are excluded here.
     defp mutator_package?(detected),
       do:
         detected.plug or detected.phoenix or detected.phoenix_live_view or detected.ecto or
           detected.oban or detected.decimal or detected.swoosh or detected.phoenix_swoosh
 
     # Whether any detected dependency contributes a non-mutating extension (and so an
-    # `:extensions` key): Gettext, phoenix_ecto, and Phoenix — a mutator package whose front
-    # module is *also* a `Mutare.CallRouting` extension.
+    # `:extensions` key): Gettext, phoenix_ecto, and Phoenix and LiveView — mutator packages
+    # whose front modules are *also* extensions.
     defp extension_package?(detected),
-      do: detected.phoenix or detected.gettext or detected.phoenix_ecto
+      do:
+        detected.phoenix or detected.phoenix_live_view or detected.gettext or
+          detected.phoenix_ecto
 
     # --- generated file bodies -----------------------------------------------
 
