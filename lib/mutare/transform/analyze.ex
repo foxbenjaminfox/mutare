@@ -23,6 +23,7 @@ defmodule Mutare.Transform.Analyze do
   # purpose (NOTES "Analyze handlers call the descent statically").
 
   alias Mutare.AST
+  alias Mutare.CallRouting.Spec
   alias Mutare.Mutator.Dispatch
   alias Mutare.Transform.{Calls, Candidate, KeywordRouting, Meta, StructuralForms, Suppression}
 
@@ -1249,9 +1250,10 @@ defmodule Mutare.Transform.Analyze do
   defp module_position(routing, i), do: Enum.at(routing, i, :expression)
 
   # A module-level macro argument by its position. A word that keeps core out of the position
-  # leaves it as written: `:raw`; `:hosted`, raw to core wherever it stands (no host is
-  # consulted at module level); and `:interpolated`, which admits a selector only `^`-pinned —
-  # a delivery module level does not have. A keyword route over a keyword argument (the `do:`
+  # leaves it as written: the callee's syntax (`Mutare.CallRouting.Spec.syntax?/1` — `:raw`,
+  # and `:hosted`, raw to core wherever it stands; no host is consulted at module level), and
+  # `:interpolated`, which admits a selector only `^`-pinned — a delivery module level does
+  # not have, so the word is named here. A keyword route over a keyword argument (the `do:`
   # block list, or trailing options) routes each value by the position `KeywordRouting` reads
   # for it — a keyed refinement's named values by their own position and the rest by the
   # leading treatment's reading, a positional `{:keyword, …}` by order — where a value with no
@@ -1259,20 +1261,18 @@ defmodule Mutare.Transform.Analyze do
   # pair's key: a block body is the runtime guess, an option value is scaffold). Every key
   # stays raw whatever the decoder says of it (keys are compile-time here, block and data
   # alike). A non-keyword argument takes the decoder's whole-argument fallback. Every other
-  # position takes `arg_default`, the module-level guess for the whole argument.
-  defp route_module_arg(arg, position, _arg_default, _pair_default)
-       when position in [:raw, :hosted, :interpolated],
-       do: arg
-
-  defp route_module_arg(arg, {:hosted, _hosts}, _arg_default, _pair_default), do: arg
-
+  # word takes `arg_default`, the module-level guess for the whole argument.
   defp route_module_arg(arg, {:keyed, _, _} = routing, arg_default, pair_default),
     do: route_module_pairs(arg, routing, arg_default, pair_default)
 
   defp route_module_arg(arg, {:keyword, _} = routing, arg_default, pair_default),
     do: route_module_pairs(arg, routing, arg_default, pair_default)
 
-  defp route_module_arg(arg, _position, arg_default, _pair_default), do: arg_default.(arg)
+  defp route_module_arg(arg, :interpolated, _arg_default, _pair_default), do: arg
+
+  defp route_module_arg(arg, word, arg_default, _pair_default) do
+    if Spec.syntax?(word), do: arg, else: arg_default.(arg)
+  end
 
   defp route_module_pairs(arg, routing, arg_default, pair_default) do
     case KeywordRouting.decode(arg, routing) do

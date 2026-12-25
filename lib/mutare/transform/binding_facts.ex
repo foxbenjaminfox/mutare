@@ -17,6 +17,7 @@ defmodule Mutare.Transform.BindingFacts do
   # share the resolution, keyword and quote decoders, not their descent policies. `Bindings`
   # owns the surrounding scope; none of these expression-local facts decides an export alone.
 
+  alias Mutare.CallRouting.Spec
   alias Mutare.Transform.{KeywordRouting, PatternStructure, QuoteStructure, Resolve}
 
   @conditionals [:if, :unless, :and, :or, :&&, :||]
@@ -130,16 +131,14 @@ defmodule Mutare.Transform.BindingFacts do
 
   @doc """
   The bindings guaranteed to escape one argument of a routed call, read as its `treatment`
-  says: an `:expression`/`:interior` value's, a `:binding_pattern`'s pattern names, a keyword
-  treatment's pairs by their own treatments, and nothing from a position read as syntax or
-  evaluated at the callee's discretion.
+  says: a `:binding_pattern`'s pattern names, a keyword treatment's pairs by their own
+  treatments, and otherwise by the word's evaluation (`Mutare.CallRouting.Spec.evaluation/1`)
+  — an eager value's bindings (`:expression`, `:interior`), and nothing from a position the
+  callee evaluates at its discretion or does not read as a value.
   """
   @spec argument_bindings(Macro.t(), term()) :: [atom()]
   def argument_bindings(arg, treatment),
     do: arg |> argument_bindings_for(treatment, %{}) |> Enum.uniq()
-
-  defp argument_bindings_for(arg, treatment, context) when treatment in [:expression, :interior],
-    do: bound_names(arg, context)
 
   defp argument_bindings_for(arg, :binding_pattern, _context),
     do: PatternStructure.bound_var_names(arg)
@@ -150,7 +149,12 @@ defmodule Mutare.Transform.BindingFacts do
   defp argument_bindings_for(arg, {:keyword, _} = treatment, context),
     do: keyword_bindings(arg, treatment, context)
 
-  defp argument_bindings_for(_arg, _treatment, _context), do: []
+  defp argument_bindings_for(arg, word, context) do
+    case Spec.evaluation(word) do
+      :eager -> bound_names(arg, context)
+      evaluation when evaluation in [:lazy, :opaque] -> []
+    end
+  end
 
   defp keyword_bindings(arg, treatment, context) do
     case KeywordRouting.decode(arg, treatment) do
@@ -306,10 +310,12 @@ defmodule Mutare.Transform.BindingFacts do
 
   defp matched_arguments(args, _routing, context), do: matched(args, context)
 
+  # What Resolve does not walk into (`Mutare.CallRouting.Spec.syntax?/1`) is read as the
+  # macro's syntax, whether the word arrives stamped (`{:hosted, hosts}`) or as declared.
   defp matched_position(arg, treatment, context) do
     cond do
-      syntax_treatment?(treatment) -> matched(arg, syntax(context))
       keyword_treatment?(treatment) -> matched_keyword(arg, treatment, context)
+      Spec.syntax?(treatment) -> matched(arg, syntax(context))
       true -> matched(arg, context)
     end
   end
@@ -326,13 +332,6 @@ defmodule Mutare.Transform.BindingFacts do
         matched_position(arg, fallback, context)
     end
   end
-
-  # The treatments Resolve does not walk into (`Resolve.Arguments`): the region is the
-  # macro's syntax, in the stamped form (`{:hosted, hosts}`) or the declared one.
-  defp syntax_treatment?(:raw), do: true
-  defp syntax_treatment?(:hosted), do: true
-  defp syntax_treatment?({:hosted, _hosts}), do: true
-  defp syntax_treatment?(_treatment), do: false
 
   defp keyword_treatment?({:keyword, _treatments}), do: true
   defp keyword_treatment?({:keyed, _leading, _refinements}), do: true

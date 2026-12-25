@@ -14,6 +14,7 @@ defmodule Mutare.Transform.Analyze.Routed do
   # `Analyze.pattern/2`, with the whole-node offer on `Attach`.
 
   alias Mutare.AST
+  alias Mutare.CallRouting.Spec
   alias Mutare.Mutator.Dispatch
   alias Mutare.Transform.{Candidate, KeywordRouting, Meta, NodeRange, Resolve}
   alias Mutare.Transform.Analyze
@@ -141,19 +142,17 @@ defmodule Mutare.Transform.Analyze.Routed do
     end)
   end
 
-  # Route one argument by its declared treatment: `:expression` → ordinary
-  # runtime (mutate); `:pattern`/`:binding_pattern` → a match context (descend for nested
-  # runtime escapes, never mutate the pattern *in place*); `:raw` → leave the argument **as
-  # written** (no descent, no mutation — an opaque DSL value the macro accepts even though it is
-  # neither a valid expression nor a valid pattern, or a value the user simply wants left alone);
+  # Route one argument by its declared treatment: `:pattern`/`:binding_pattern` → a match
+  # context (descend for nested runtime escapes, never mutate the pattern *in place*);
   # `:interior` → descend as an expression but offer nothing on the argument's own node (its
   # contents mutate, the container doesn't — the "an emptied assigns map is a crash-kill, its
   # values are the signal" shape); a keyed refinement → the leading treatment, with named
-  # keyword values routed by their own position. `:binding_pattern` routes identically to
-  # `:pattern` here; its *extra* structural-mutant offering is delivered separately (the macro
-  # call sits in a value-discarded position — see `binding_pattern_macro/1` /
-  # `MatchPatterns.attach_macro_pattern_candidates/5`).
-  defp route_macro_arg(arg, :raw, _env), do: arg
+  # keyword values routed by their own position; `:interpolated` → mutated `^`-pinned.
+  # `:binding_pattern` routes identically to `:pattern` here; its *extra* structural-mutant
+  # offering is delivered separately (the macro call sits in a value-discarded position — see
+  # `binding_pattern_macro/1` / `MatchPatterns.attach_macro_pattern_candidates/5`). The words
+  # with no clause of their own are read by what `Mutare.CallRouting.Spec` says they mean, in
+  # the last clause: the callee's syntax is left as written, an expression is ordinary runtime.
 
   # `:interior`: analyze the argument as ordinary runtime, then drop the in-place candidates that
   # landed on the argument node *itself* — the mirror image of `:interpolated`'s
@@ -204,17 +203,6 @@ defmodule Mutare.Transform.Analyze.Routed do
         route_macro_arg(arg, fallback, env)
     end
   end
-
-  # A `:hosted` position (stamped `{:hosted, host}` by `Mutare.Transform.Resolve`) is left
-  # **raw** like `:raw` — core mutates nothing in place here (a bare selector would poison
-  # the DSL); the hosting mutator weaves its own selector via `attach_hosted_candidates/5`.
-  defp route_macro_arg(arg, {:hosted, _hosts}, _env), do: arg
-
-  # A *bare* `:hosted` should never reach routing — `Resolve.RouteStamp` rewrites hosted treatments
-  # to `{:hosted, host}` recursively. Leave it raw anyway, never the runtime catch-all below:
-  # splicing a bare selector into an unknown macro position is the one outcome the "never poison"
-  # stance forbids, so a future path that slipped a bare `:hosted` through degrades safely.
-  defp route_macro_arg(arg, :hosted, _env), do: arg
 
   # **Per-keyword-pair** routing for a keyword-list argument (classifier-only — produced by a
   # recursive keyword routing from either a static route or
@@ -272,7 +260,21 @@ defmodule Mutare.Transform.Analyze.Routed do
        when treatment in [:pattern, :binding_pattern],
        do: Analyze.pattern(arg, env)
 
-  defp route_macro_arg(arg, _expression, env), do: Analyze.annotate(arg, env)
+  # The callee's syntax (`Spec.syntax?/1`) is left **as written** — no descent, no mutation.
+  # `:raw` is an opaque DSL value the macro accepts even though it is neither a valid
+  # expression nor a valid pattern, or a value the user simply wants left alone. A `:hosted`
+  # position (stamped `{:hosted, hosts}` by `Mutare.Transform.Resolve`) is raw to core the
+  # same way — a bare selector would poison the DSL — and the hosting mutator weaves its own
+  # selector via `attach_hosted_candidates/5`. An expression (`Spec.expression?/1`) is
+  # ordinary runtime, `:lazy_expression` included: laziness is delivery's to honour. There
+  # is no third reading to fall into: a word that is neither, and has no clause above, raises
+  # rather than have a selector spliced where nothing said one may go.
+  defp route_macro_arg(arg, word, env) do
+    cond do
+      Spec.syntax?(word) -> arg
+      Spec.expression?(word) -> Analyze.annotate(arg, env)
+    end
+  end
 
   defp route_pairs(pairs, env) do
     Enum.map(pairs, fn {{key, key_treatment}, {value, value_treatment}} ->
@@ -289,7 +291,7 @@ defmodule Mutare.Transform.Analyze.Routed do
   # pattern is never offered in place, `:interpolated` because pinning a container is the compound
   # case `reject_compound_value!/2` forbids.
   defp offer_container({:__block__, _meta, _args} = routed, raw, leading, env) do
-    if Mutare.CallRouting.Spec.expression?(leading),
+    if Spec.expression?(leading),
       do: Attach.offer(routed, raw, env.mutators),
       else: routed
   end

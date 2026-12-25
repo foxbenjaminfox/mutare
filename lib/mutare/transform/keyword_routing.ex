@@ -21,7 +21,9 @@ defmodule Mutare.Transform.KeywordRouting do
   Resolve, body analysis, guard tagging, self-call rewriting and binding analysis share
   this interpretation, not a traversal. Each pass still decides what a treatment means for
   its task; the container's own offer and nested syntax scopes also remain with that pass.
-  In particular, withholding mutation does not establish whether an expression executes.
+  In particular, withholding mutation does not establish whether an expression executes:
+  how a word is evaluated, and whether it is the callee's syntax, are what
+  `Mutare.CallRouting.Spec.evaluation/1` and `Mutare.CallRouting.Spec.syntax?/1` say of it.
   """
 
   alias Mutare.AST

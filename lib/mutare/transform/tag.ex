@@ -26,6 +26,7 @@ defmodule Mutare.Transform.Tag do
   # keys. The subtleties (bitstring specs, map-key collisions) therefore live here once.
 
   alias Mutare.{AST, Mutator}
+  alias Mutare.CallRouting.Spec
   alias Mutare.Mutator.Dispatch
   alias Mutare.Transform.Analyze.CaptureForm
   alias Mutare.Transform.Candidate.Report
@@ -279,18 +280,17 @@ defmodule Mutare.Transform.Tag do
 
   # One routed argument of a guard call, by its position — the guard twin of
   # `Mutare.Transform.Analyze.Routed.route_macro_arg/3` for the positions a guard-legal value can
-  # take. `:raw`: left as written. `:interior`: walked, then the target registered for the
+  # take. `:interior`: walked, then the target registered for the
   # argument's *own* node is dropped (`strip_own_target/1`) while its descendants keep theirs —
   # `is_tuple({x, 1})` under `:interior` loses the `{x, 1} → {}` collapse but keeps the `1`'s
   # mutants. A keyed refinement over a literal keyword list: each named pair's value takes its
   # key's position; the container is offered (or not) by the leading treatment, and the keys and
   # unnamed values take the leading treatment's descendant reading (`:interior` reads as
   # `:expression` one level down — the container is the node it withholds). A non-keyword
-  # argument takes the leading treatment alone, as in the body. Everything else —
-  # `:expression`, and the positions with no guard meaning (`:pattern`/`:binding_pattern`, the
-  # adapter-grade words: a pattern or a DSL fragment is not guard-legal) — is the ordinary walk.
-  defp tag_routed_arg(arg, :raw, acc, _mutators), do: {arg, acc}
-
+  # argument takes the leading treatment alone, as in the body. Of the other words, the
+  # callee's syntax (`Spec.syntax?/1` — `:raw`, `:hosted`) is left as written, and the rest
+  # is the ordinary walk: what a guard holds is a guard expression, whatever a route calls
+  # it, so `:pattern`/`:binding_pattern` and `:interpolated` have no meaning of their own here.
   defp tag_routed_arg(arg, :interior, acc, mutators),
     do: arg |> tag_walk(acc, mutators) |> strip_own_target()
 
@@ -311,13 +311,19 @@ defmodule Mutare.Transform.Tag do
     end
   end
 
-  defp tag_routed_arg(arg, _position, acc, mutators), do: tag_walk(arg, acc, mutators)
+  # A positional keyword route is not decoded here, as it never has been: the list is walked.
+  defp tag_routed_arg(arg, {:keyword, _treatments}, acc, mutators),
+    do: tag_walk(arg, acc, mutators)
+
+  defp tag_routed_arg(arg, word, acc, mutators) do
+    if Spec.syntax?(word), do: {arg, acc}, else: tag_walk(arg, acc, mutators)
+  end
 
   # The keyword container's own offer, by the leading treatment. Only the Sourceror-wrapped
   # explicit list (`{:__block__, _, [list]}`) is a node the ordinary walk offers (the `[…] → []`
   # collapse); the bare trailing sugar is a plain list and never was.
   defp offer_container({:__block__, _meta, _args} = node, leading, acc, mutators) do
-    if Mutare.CallRouting.Spec.expression?(leading),
+    if Spec.expression?(leading),
       do: offer_target(node, acc, mutators),
       else: {node, acc}
   end

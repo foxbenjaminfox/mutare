@@ -18694,3 +18694,56 @@ a stamp that did not come from them or from `Stamp.unstamped/0`).
 
 Tests: `transform/bindings_escape_test.exs` pins each way out against a hand-written
 stamp.
+
+### What a routing word means has one owner `[done]` (2026-12-25)
+
+Ten readers interpret a routed position: `Resolve.Arguments`, `Analyze.Routed`, the
+module-level router in `Analyze`, `Tag`, `SelfCalls`, `Bindings`, `BindingFacts` (twice),
+`Conditions` and `SelectorDelivery`. `KeywordRouting` had already taken the keyword
+positions off them ("Keyword routes choose treatments once, without sharing a walker"), and
+left each the words. They read those by listing some and ending in a clause for the rest:
+`[:expression, :interior]` in three places and with `:lazy_expression` in a fourth, a
+private `syntax_treatment?/1`, and eight catch-alls. A catch-all decides for words its author
+never thought about. Two had decided wrongly for `:hosted`, which `Mutare.CallRouting`
+documents as raw to core: `Tag` walked a hosted fragment in a guard as guard code, and the
+module-level router gave a hosted `do` block the runtime-body guess. Both mutated syntax
+Resolve had kept as written, so nothing in it was resolved. No fixture reached either, and a
+mutant that failed to compile there would have been dropped as poison. The router's was
+found and fixed separately while this was in progress ("At module level a route can only
+withhold"), by naming the words that withhold there.
+
+Taken: `Mutare.CallRouting.Spec` holds one table, a row per word, each row stating three
+answers — `expression?/1` (offered whole and descended), `evaluation/1` (`:eager`, `:lazy`,
+`:opaque`) and `syntax?/1` (kept as written by Resolve, so by everyone). `treatments/0` is
+the table's keys, and a row missing an answer fails to compile, so a word cannot be added
+without all three. The functions raise for anything that is not a word. Each reader keeps its
+own walk and its own clauses for the words it treats specially (`:interior`'s strip,
+`:interpolated`'s pin, `:binding_pattern`'s names), and its last clause asks `Spec` in place
+of defaulting; `Routed`'s takes syntax as written and an expression as runtime, and raises
+for a word that is neither. The module-level router keeps the one word it withholds for a
+reason of its own, `:interpolated` (it has no pinned delivery), and asks `syntax?/1` for
+`:raw` and `:hosted`.
+
+The walkers stay separate for the reason they did under `KeywordRouting`: what a pass does
+with an eager value or a syntax region is its own, and only the fact is shared.
+
+`:opaque` covers what `SelectorDelivery`, `Conditions` and `BindingFacts` each called "not a
+value": a pattern, the callee's syntax, and `:interpolated`. The last is analyzed inside
+(under the user's `^`, or pinned), yet `Bindings` never walked it; an unstamped node reads
+as nothing bound and everything read after (`Meta.bindings/1`), which withholds a mutant
+and never mis-exports one, so it stays opaque.
+
+Behaviour moved in two places, both toward as-written. A `:hosted` position in a guard is
+no longer mutated by core (pinned in `transform_call_skip_test.exs`). A bare `:hosted`,
+which `RouteStamp` always rewrites to `{:hosted, hosts}` before a stamp reader sees it,
+would now be kept as written by `Resolve.Arguments`, `SelfCalls` and `Tag`, where it used
+to fall through to the walk. Nothing else moved: `bench/transform_diff.sh` against the
+parent commit reports 6120 identical snapshots.
+
+Left: `Tag` still does not decode a positional `{:keyword, …}` route. It now says so in a
+clause of its own; in a guard the list is walked, `:raw` values included. That is a position
+shape rather than a word, and the fix is a call to `KeywordRouting.decode/2`, as the
+module-level router makes. `Spec.adapter_graded?/1` still names the adapter-grade
+words in private clauses ending in a default; the tier could be a fourth column. And
+`BindingFacts.declared_position_names/2` still answers "no names" for every word but
+`:binding_pattern`, the one word that declares any.

@@ -27,7 +27,8 @@ defmodule Mutare.Transform.SelectorDelivery do
   #   * **written as a pipe** — the closure pays only where it can be rendered under a `|>`.
   #     Applied to a directly nested call it would nest as deep as the call does, and wrap a
   #     closure around every nested operator; directly nested calls are not written thirty deep.
-  #   * **argument 0 is a value** — unrouted, or routed `:expression`/`:interior`. The closure
+  #   * **argument 0 is a value** — unrouted, or routed a word the callee evaluates eagerly
+  #     (`Mutare.CallRouting.Spec.evaluation/1`: `:expression`, `:interior`). The closure
   #     evaluates the piped value ahead of the call, what an ordinary call does with its first
   #     argument, and a call is ordinary in every respect its route does not address
   #     (`Mutare.CallRouting`, "Ordinary calls"). `:lazy_expression` is the route's way of saying
@@ -76,6 +77,7 @@ defmodule Mutare.Transform.SelectorDelivery do
   # `delivery/2` decides, `branch/3` places and rebinds one candidate's branch, and `layers/5`
   # builds the selector or selectors through the emitter's own builder.
 
+  alias Mutare.CallRouting.Spec
   alias Mutare.Transform.{BindingFacts, Bindings, Calls, Candidate, Ctx, Meta}
   alias Mutare.Transform.Candidate.Delivery
 
@@ -182,7 +184,11 @@ defmodule Mutare.Transform.SelectorDelivery do
 
   # An unrouted call is a function, whose every argument is a value.
   defp value_position?(nil), do: true
-  defp value_position?([zero | _rest]), do: zero in [:expression, :interior]
+
+  # A keyword route reads each pair its own way, and says of no argument that it is one value.
+  defp value_position?([{:keyword, _treatments} | _rest]), do: false
+  defp value_position?([{:keyed, _leading, _refinements} | _rest]), do: false
+  defp value_position?([zero | _rest]), do: Spec.evaluation(zero) == :eager
 
   # A skipped call keeps only the mutants that replace it whole, as a function's tail.
   # mutare:ignore[boolean] equivalent — those keep no argument 0, so they never ride the closure

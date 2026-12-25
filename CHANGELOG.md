@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written, and a `{:keyword, …}` route gives each block its own treatment. Only `:raw`,
   `:skip` and keyed refinements were honoured there, so core put a selector where the
   adapter had said one does not belong. No host is consulted at module level, as before.
+- A `:hosted` position of a call in a guard is left as written. Core used to mutate the
+  fragment as ordinary guard code, though a `:hosted` route says it is the DSL's syntax.
+  Such a mutant was dropped as poison when it failed to compile; one that compiled ran and
+  was reported. No host is consulted in a guard. Only an adapter that hosts a macro used in
+  a guard sees fewer mutants.
 
 ## [0.6.2] - 2026-12-25
 

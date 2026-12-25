@@ -692,8 +692,9 @@ defmodule Mutare.Transform.Analyze.Conditions do
   # walks recognise those by spelling; the veto reads them by identity (`Resolve.kernel_form/2`),
   # so `Kernel.if(false, do: y = f())` is the conditional the bare `if` is. A route is read as
   # the binding readers read it (`Resolve.effective_routing/2`, through the
-  # boundary's retained environment beneath a skipped call): an `:expression` or `:interior`
-  # position, a keyword pair's value by its own treatment, and an unrouted or skipped call's
+  # boundary's retained environment beneath a skipped call): a position its word evaluates
+  # eagerly (`Mutare.CallRouting.Spec.evaluation/1` — `:expression`, `:interior`), a keyword
+  # pair's value by its own treatment, and an unrouted or skipped call's
   # arguments are the spine's to judge; any other position — lazy, syntax, a pattern — and a
   # call whose positions were not obtained (`:unknown`, or a route that does not fit) are the
   # callee's, and a `=` there vetoes the hoist.
@@ -751,10 +752,6 @@ defmodule Mutare.Transform.Analyze.Conditions do
   end
 
   defp discretionary_position?(arg, treatment, context)
-       when treatment in [:expression, :interior],
-       do: discretionary_binding?(arg, context)
-
-  defp discretionary_position?(arg, treatment, context)
        when is_tuple(treatment) and elem(treatment, 0) in [:keyword, :keyed] do
     case KeywordRouting.decode(arg, treatment) do
       {:pairs, pairs, _rewrap} ->
@@ -768,7 +765,13 @@ defmodule Mutare.Transform.Analyze.Conditions do
     end
   end
 
-  defp discretionary_position?(arg, _treatment, _context), do: escaping_binding?(arg)
+  # An eager position is a value the spine may judge; a lazy or opaque one is the callee's.
+  defp discretionary_position?(arg, word, context) do
+    case Mutare.CallRouting.Spec.evaluation(word) do
+      :eager -> discretionary_binding?(arg, context)
+      evaluation when evaluation in [:lazy, :opaque] -> escaping_binding?(arg)
+    end
+  end
 
   # Does the subtree contain an escaping `=` binding (one not isolated inside a
   # closure/comprehension/`try`/`quote`)? The presence counterpart of

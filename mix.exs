@@ -56,6 +56,7 @@ defmodule Mutare.MixProject do
     Mutare.Sandbox.Mirror
     Mutare.Options.Registry
     Mutare.CallRouting.Registry
+    Mutare.CallRouting.Spec
     Mutare.Mutator.Dispatch
     Mutare.Coverage.HelperTemplate
     Mutare.Ignore.Directive

@@ -93,6 +93,7 @@ defmodule Mutare.Transform.Bindings do
   # one of them takes to leave a selector is a name the others do.
 
   alias Mutare.AST
+  alias Mutare.CallRouting.Spec
   alias Mutare.Transform.{BindingFacts, Calls, KeywordRouting, Meta, PatternStructure}
   alias Mutare.Transform.Bindings.{Escape, Stamp}
 
@@ -102,7 +103,6 @@ defmodule Mutare.Transform.Bindings do
   @definitions [:def, :defp, :defmacro, :defmacrop]
   @modules [:defmodule, :defimpl, :defprotocol]
   @structural [:case, :cond, :if, :unless, :with, :for, :try, :receive]
-  @values [:expression, :interior, :lazy_expression]
 
   @doc """
   Stamp every binding-bearing node of `tree` with its `t:Stamp.t/0` (`Meta.bindings/1`).
@@ -515,9 +515,6 @@ defmodule Mutare.Transform.Bindings do
     |> positions(scope, later)
   end
 
-  defp position(arg, treatment, scope, later) when treatment in @values,
-    do: walk(arg, scope, later)
-
   defp position(arg, {:keyword, _} = treatment, scope, later),
     do: keyword_position(arg, treatment, scope, later)
 
@@ -528,7 +525,14 @@ defmodule Mutare.Transform.Bindings do
   defp position(arg, :binding_pattern, _scope, _later),
     do: {arg, BindingFacts.referenced_names(arg), PatternStructure.bound_var_names(arg) != []}
 
-  defp position(arg, _treatment, _scope, _later), do: opaque(arg)
+  # A value is walked whenever the callee evaluates it — its nodes are stamped for the
+  # selectors analysis puts in them; what it does not read as a value is not walked.
+  defp position(arg, word, scope, later) do
+    case Spec.evaluation(word) do
+      evaluation when evaluation in [:eager, :lazy] -> walk(arg, scope, later)
+      :opaque -> opaque(arg)
+    end
+  end
 
   # The pairs of a keyword position are positions themselves: each key and value takes every
   # other one's writes as conflicts, read as their treatments say.

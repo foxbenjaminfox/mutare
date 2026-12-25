@@ -61,18 +61,33 @@ defmodule Mutare.CallRouting.Spec do
   @enforce_keys [:module, :name, :arity, :args]
   defstruct [:module, :name, :arity, :args]
 
-  # The argument treatments — what a *position* may be. `:skip` is deliberately absent: it is the
+  # The argument treatments — what a *position* may be — each with what the word means. This
+  # table is the one owner of that. A pass that needs one of these facts about a position asks
+  # `expression?/1`, `evaluation/1` or `syntax?/1` instead of listing words of its own, so no
+  # reader forgets a word, or decides for one it did not name; and a row states every answer,
+  # so a word cannot be added without them. `:skip` is deliberately absent: it is the
   # call-level word, valid only as a route's bare `args`.
-  @treatments [
-    :expression,
-    :lazy_expression,
-    :interior,
-    :raw,
-    :pattern,
-    :binding_pattern,
-    :hosted,
-    :interpolated
+  @words [
+    expression: [expression?: true, evaluation: :eager, syntax?: false],
+    lazy_expression: [expression?: true, evaluation: :lazy, syntax?: false],
+    interior: [expression?: false, evaluation: :eager, syntax?: false],
+    raw: [expression?: false, evaluation: :opaque, syntax?: true],
+    pattern: [expression?: false, evaluation: :opaque, syntax?: false],
+    binding_pattern: [expression?: false, evaluation: :opaque, syntax?: false],
+    hosted: [expression?: false, evaluation: :opaque, syntax?: true],
+    interpolated: [expression?: false, evaluation: :opaque, syntax?: false]
   ]
+  @treatments Keyword.keys(@words)
+
+  # A row that leaves an answer out, or gives one outside its type, fails this match — at
+  # compile time.
+  @meanings Map.new(@words, fn
+              {word, [expression?: expression?, evaluation: evaluation, syntax?: syntax?]}
+              when is_boolean(expression?) and evaluation in [:eager, :lazy, :opaque] and
+                     is_boolean(syntax?) ->
+                {word, %{expression?: expression?, evaluation: evaluation, syntax?: syntax?}}
+            end)
+
   @call_skip :skip
 
   # The glob wildcard atom. Means "match anything" in the module, name, or arity slot.
@@ -101,16 +116,68 @@ defmodule Mutare.CallRouting.Spec do
   @spec treatments() :: [treatment()]
   def treatments, do: @treatments
 
+  @typedoc """
+  A routing word as a reader meets it: a treatment atom, or `:hosted` with the hosts
+  `Mutare.Transform.Resolve.RouteStamp` stamped beside it. A keyword position
+  (`{:keyword, …}`, `{:keyed, …}`) is not a word: `Mutare.Transform.KeywordRouting` reads it
+  into the words of its keys and values.
+  """
+  @type word :: atom() | {:hosted, [module()]}
+
+  @typedoc """
+  How the callee evaluates a position, which bounds what core may assume about it — see
+  `evaluation/1`.
+  """
+  @type evaluation :: :eager | :lazy | :opaque
+
   @doc """
-  Whether `treatment` is analyzed as an ordinary Elixir expression — offered to mutators whole
-  and descended. `:lazy_expression` is one: it differs from `:expression` only in what
-  *delivery* may do (`Mutare.Transform.SelectorDelivery` never evaluates it ahead of the call).
+  Whether `word` is analyzed as an ordinary Elixir expression — offered to mutators whole
+  and descended. `:lazy_expression` is one: it differs from `:expression` only in
+  `evaluation/1`.
+
+  Like `evaluation/1` and `syntax?/1`, this answers for every word of `treatments/0` and
+  raises for anything else: a word no row of the table describes has no meaning to default to.
 
       iex> Enum.map([:expression, :lazy_expression, :interior], &Mutare.CallRouting.Spec.expression?/1)
       [true, true, false]
   """
-  @spec expression?(term()) :: boolean()
-  def expression?(treatment), do: treatment in [:expression, :lazy_expression]
+  @spec expression?(word()) :: boolean()
+  def expression?(word), do: meaning(word).expression?
+
+  @doc """
+  How the callee evaluates a position routed `word`:
+
+    * `:eager` — a value, evaluated once and before the call, as a function evaluates its
+      argument. Core may evaluate it ahead of the call (the closure that binds a piped value,
+      `Mutare.Transform.SelectorDelivery`; a hoisted condition), and what it binds is
+      guaranteed to escape. An unrouted call's arguments are all read this way.
+    * `:lazy` — an expression the callee evaluates when, whether and as often as it chooses.
+      Core mutates inside it and never moves it; what it binds is a possible write, not a
+      guaranteed one.
+    * `:opaque` — no value core can read: a pattern, or the callee's own syntax or data. Core
+      assumes nothing in it runs.
+
+      iex> Enum.map([:interior, :lazy_expression, :pattern], &Mutare.CallRouting.Spec.evaluation/1)
+      [:eager, :lazy, :opaque]
+  """
+  @spec evaluation(word()) :: evaluation()
+  def evaluation(word), do: meaning(word).evaluation
+
+  @doc """
+  Whether a position routed `word` is the callee's syntax, kept as written. Resolve does not
+  walk it (`Mutare.Transform.Resolve.Arguments`): nothing nested is resolved or routed, and
+  no pipe is desugared. So no later pass may read it as Elixir either — none offers, descends
+  or rewrites it — and only its host can hand an island of it back
+  (`Mutare.Analyze.expression_mutations/3`).
+
+      iex> Enum.map([:raw, {:hosted, [SomeHost]}, :pattern], &Mutare.CallRouting.Spec.syntax?/1)
+      [true, true, false]
+  """
+  @spec syntax?(word()) :: boolean()
+  def syntax?(word), do: meaning(word).syntax?
+
+  defp meaning({:hosted, hosts}) when is_list(hosts), do: meaning(:hosted)
+  defp meaning(word), do: Map.fetch!(@meanings, word)
 
   @doc """
   Whether `spec` skips the whole call (`args: :skip`) — the inert-leaf route: no whole-node offer,

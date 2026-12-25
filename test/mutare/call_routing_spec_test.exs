@@ -213,6 +213,55 @@ defmodule Mutare.CallRouting.SpecGrammarTest do
     end
   end
 
+  describe "what a word means — expression?/1, evaluation/1, syntax?/1" do
+    test "every treatment has all three answers" do
+      meanings =
+        for word <- Spec.treatments() do
+          {word, Spec.expression?(word), Spec.evaluation(word), Spec.syntax?(word)}
+        end
+
+      assert meanings == [
+               {:expression, true, :eager, false},
+               {:lazy_expression, true, :lazy, false},
+               {:interior, false, :eager, false},
+               {:raw, false, :opaque, true},
+               {:pattern, false, :opaque, false},
+               {:binding_pattern, false, :opaque, false},
+               {:hosted, false, :opaque, true},
+               {:interpolated, false, :opaque, false}
+             ]
+    end
+
+    test "the answers agree with each other" do
+      for word <- Spec.treatments() do
+        # The callee's syntax is nothing core reads, as an expression or as a value.
+        if Spec.syntax?(word) do
+          refute Spec.expression?(word)
+          assert Spec.evaluation(word) == :opaque
+        end
+
+        # What core analyzes as an expression, the callee evaluates as one.
+        if Spec.expression?(word), do: assert(Spec.evaluation(word) in [:eager, :lazy])
+      end
+    end
+
+    test "a :hosted stamped with its hosts means what the word means" do
+      stamped = {:hosted, [SomeHost]}
+
+      assert {Spec.expression?(stamped), Spec.evaluation(stamped), Spec.syntax?(stamped)} ==
+               {Spec.expression?(:hosted), Spec.evaluation(:hosted), Spec.syntax?(:hosted)}
+    end
+
+    test "nothing else has a meaning to default to" do
+      # The call-level word, a word outside the vocabulary, and the keyword positions, which
+      # `Mutare.Transform.KeywordRouting` reads into words.
+      for other <- [:skip, :bogus, nil, {:keyword, [:raw]}, {:keyed, :raw, [limit: :expression]}],
+          question <- [&Spec.expression?/1, &Spec.evaluation/1, &Spec.syntax?/1] do
+        assert_raise KeyError, fn -> question.(other) end
+      end
+    end
+  end
+
   test "the treatment vocabulary is the argument words only" do
     assert Spec.treatments() == [
              :expression,

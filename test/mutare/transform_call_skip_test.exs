@@ -1193,6 +1193,27 @@ defmodule Mutare.TransformCallSkipTest do
       assert_compiles(meta)
     end
 
+    test "a :hosted value is the callee's syntax in a guard too" do
+      # The guard walk hosts nothing, and the fragment is still not core's to mutate: Resolve
+      # kept it as written, so nothing in it is resolved.
+      source = """
+      defmodule KeyedHostedGuard do
+        def f(q, x) when KeyedDSL.query(q, where: x > 1), do: x
+      end
+      """
+
+      mutators = [Mutare.Mutators.Relational, Mutare.Mutators.IntegerLiteral]
+
+      assert %{sites: []} =
+               Mutare.Transform.transform_string_with_sites(source,
+                 mutators: [KeyedHost | mutators]
+               )
+
+      # Not vacuous: unrouted, the comparison is ordinary guard code.
+      %{sites: plain} = Mutare.Transform.transform_string_with_sites(source, mutators: mutators)
+      assert Enum.any?(plain, &(&1.original_code == "x > 1"))
+    end
+
     test "each value is routed once — nested keyed routes do not compound the offers" do
       # Six nested `f(k: …)` calls, each routed `[[k: :expression]]`. Routing the whole argument
       # by the leading treatment and then re-routing the named value would offer the innermost

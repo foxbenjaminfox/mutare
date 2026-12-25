@@ -4,6 +4,7 @@ defmodule Mutare.Transform.Resolve.Arguments do
   # Resolution observes the same syntax boundaries as analysis. A classifier sees arguments
   # before this descent; only regions its route permits core to interpret enter Resolve.
   # In particular, neither nested classifiers nor pipe desugaring run in foreign syntax.
+  alias Mutare.CallRouting.Spec
   alias Mutare.Transform.KeywordRouting
 
   # `decode` reads a keyword route against the argument. The written call the route was
@@ -33,16 +34,17 @@ defmodule Mutare.Transform.Resolve.Arguments do
   defp descend(args, routes, walker) when is_list(routes),
     do: Enum.zip_with(args, routes, &position(&1, &2, walker))
 
-  defp position(arg, :raw, walker), do: walker.preserve.(arg)
-  defp position(arg, {:hosted, _hosts}, walker), do: walker.preserve.(arg)
-
   defp position(arg, {:keyword, _} = treatment, walker),
     do: keyword_position(arg, treatment, walker)
 
   defp position(arg, {:keyed, _, _} = treatment, walker),
     do: keyword_position(arg, treatment, walker)
 
-  defp position(arg, _treatment, walker), do: walker.resolve.(arg)
+  # This is the boundary `Spec.syntax?/1` is defined by: what is preserved here carries no
+  # lexical stamp, so every later pass keeps it as written too.
+  defp position(arg, word, walker) do
+    if Spec.syntax?(word), do: walker.preserve.(arg), else: walker.resolve.(arg)
+  end
 
   defp keyword_position(arg, treatment, walker) do
     case walker.decode.(arg, treatment) do

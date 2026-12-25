@@ -30,6 +30,7 @@ defmodule Mutare.Transform.SelfCalls do
   # Resolve has already expanded executable pipes to calls, so a stage's arity includes
   # its receiver. Quoted pipes remain data, and their spelling is preserved too.
 
+  alias Mutare.CallRouting.Spec
   alias Mutare.Transform.{Calls, KeywordRouting, Meta, QuoteStructure}
 
   @doc """
@@ -139,9 +140,6 @@ defmodule Mutare.Transform.SelfCalls do
 
   defp do_walk_routed_children(node, acc, fun), do: walk_children(node, acc, fun)
 
-  defp walk_argument(arg, :raw, acc, _fun), do: {arg, acc}
-  defp walk_argument(arg, {:hosted, _hosts}, acc, _fun), do: {arg, acc}
-
   # A quote has no executable call at its root; preserve its quote/unquote scope walk.
   defp walk_argument({:quote, _, _} = arg, :interior, acc, fun), do: fun.(arg, acc)
   defp walk_argument(arg, :interior, acc, fun), do: walk_routed_children(arg, acc, fun)
@@ -152,7 +150,11 @@ defmodule Mutare.Transform.SelfCalls do
   defp walk_argument(arg, {:keyword, _} = treatment, acc, fun),
     do: walk_keyword(arg, treatment, acc, fun)
 
-  defp walk_argument(arg, _treatment, acc, fun), do: fun.(arg, acc)
+  # What reads as a call inside the callee's syntax is not known to be one, and is left;
+  # every other word is walked.
+  defp walk_argument(arg, word, acc, fun) do
+    if Spec.syntax?(word), do: {arg, acc}, else: fun.(arg, acc)
+  end
 
   defp walk_keyword(arg, treatment, acc, fun) do
     case KeywordRouting.decode(arg, treatment) do
