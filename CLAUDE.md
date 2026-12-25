@@ -101,8 +101,9 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
     binding-dropping mutants have no compiling patch (`Candidate.Eligibility.gate/2` withholds
     them) — NOTES "What a selector exports is the scope's to say". `BindingFacts` owns the
     expression-local binding readers used by that pre-pass, candidate analysis, and emission;
-    `Bindings` owns their surrounding scope and its shared queries — NOTES "Binding facts
-    belong to analysis, not emission".
+    `Bindings` owns their surrounding scope and the one reading of it, `escape/2`, that the
+    gate and both exporters take — NOTES "Binding facts belong to analysis, not emission",
+    "How a name leaves a selector is read once".
   - **`Calls` / `Analyze.Captures`** — the single `resolved_call/1` reader every call family uses
     (returns `{module, fun, args, rebuild}`), plus `&Mod.fun/N` capture mutation. `Mutare.Calls`
     is the published facade re-exporting the author-facing readers.

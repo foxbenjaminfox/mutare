@@ -38,10 +38,10 @@ defmodule Mutare.Transform.Bindings do
   #     delivery is faithful and every candidate on the node is withheld (the gate again, as
   #     for a conflict).
   #
-  # So this pass stamps every binding-bearing node with `{bound, conflicts, uncertain, later}`:
-  # the names bound on entry, those of them an earlier sibling writes, those an earlier
-  # statement may have bound, and the names referenced after the node. Each errs to one side
-  # only. `bound` may miss a bound name (the node then takes the fresh rule, which is what
+  # So this pass stamps every binding-bearing node with a `Mutare.Transform.Bindings.Stamp`:
+  # the names bound on entry (`bound`), those an earlier sibling writes (`conflicts`), those
+  # an earlier statement may have bound (`uncertain`), and the names referenced after the node
+  # (`later`). Each errs to one side only. `bound` may miss a bound name (the node then takes the fresh rule, which is what
   # every node took before this pass), never claim an unbound one (an export naming it would
   # not compile). `conflicts` may over-count (an export withheld for nothing), never miss.
   # `uncertain` may over-count too (a mutant withheld for nothing), never miss: a name bound
@@ -86,16 +86,15 @@ defmodule Mutare.Transform.Bindings do
   # Runs after `Mutare.Transform.UnitReturns` (meta-only, so every earlier stamp survives) and
   # on a host's island as it is resolved (`Mutare.Transform.Analyze.Collect`), from a scope
   # that binds nothing and has everything after it.
+  #
+  # The three rules above are read off a stamp in one place, `escape/2`: the gate withholds by
+  # its answer and both exporters — an ordinary selector's (`SelectorDelivery`) and a
+  # structural match's (`Mutare.Transform.Analyze.MatchPatterns`) — export by it, so a name
+  # one of them takes to leave a selector is a name the others do.
 
   alias Mutare.AST
   alias Mutare.Transform.{BindingFacts, Calls, KeywordRouting, Meta, PatternStructure}
-
-  @typedoc """
-  Names bound on entry, those an earlier sibling writes, those an earlier statement may have
-  bound, and names referenced after (`:all` when unknown).
-  """
-  @type stamp ::
-          {MapSet.t(atom()), MapSet.t(atom()), MapSet.t(atom()), MapSet.t(atom()) | :all}
+  alias Mutare.Transform.Bindings.{Escape, Stamp}
 
   # The entry scope threaded down the walk: `{bound, conflicts, uncertain}`.
   @typep scope :: {MapSet.t(atom()), MapSet.t(atom()), MapSet.t(atom())}
@@ -106,7 +105,7 @@ defmodule Mutare.Transform.Bindings do
   @values [:expression, :interior, :lazy_expression]
 
   @doc """
-  Stamp every binding-bearing node of `tree` with its `t:stamp/0` (`Meta.bindings/1`).
+  Stamp every binding-bearing node of `tree` with its `t:Stamp.t/0` (`Meta.bindings/1`).
 
   `island?: true` walks a fragment whose surroundings are unknown: nothing bound on entry,
   everything read after.
@@ -119,18 +118,61 @@ defmodule Mutare.Transform.Bindings do
   end
 
   @doc """
-  Whether a selector branch may use the name's incoming value: it was bound on entry,
-  and no earlier sibling writes it. Candidate filtering and export construction share this
-  reading, including for names a branch leaves unchanged.
+  How the names `expression` may write leave a selector around it, in the scope `stamp` —
+  the stamp of the node the selector replaces, of which `expression` is the whole or a part
+  evaluated in the same scope.
+
+    * `incoming` — a name bound on entry, written by no earlier sibling, that `expression`
+      may rebind: by a match anywhere in it, or by a position its route declares binding.
+      Every branch can export it; one that does not rebind it names the incoming value.
+    * `fresh` — a name `expression` is guaranteed to bind that is not incoming, and that
+      something reads after. Only a branch that binds it can export it, so a mutant that
+      drops it has no compiling patch.
+    * `unvouched` — a name `expression` matches where its route reads no value, so that
+      nothing guarantees the write, which is in conflict or uncertain and read after:
+      exported as incoming it may be stale or unbound, trapped it may be the write the
+      source lets out.
+
+  Every other name `expression` may write stays trapped in the branch that binds it.
+  `exported` lists the incoming and fresh names together (`Mutare.Transform.Bindings.Escape`).
   """
-  @spec incoming?(stamp(), atom()) :: boolean()
-  def incoming?({bound, conflicts, _uncertain, _later}, name),
+  @spec escape(Stamp.t(), Macro.t()) :: Escape.t()
+  def escape(%Stamp{} = stamp, expression) do
+    escaping = BindingFacts.expression_bindings(expression)
+    matched = BindingFacts.matched_names(expression)
+    written = Enum.uniq(matched ++ escaping)
+
+    incoming = Enum.filter(written, &incoming?(stamp, &1))
+    fresh = Enum.filter(escaping, &(read_after?(stamp, &1) and not incoming?(stamp, &1)))
+
+    %Escape{
+      incoming: incoming,
+      fresh: fresh,
+      unvouched:
+        Enum.filter(
+          matched,
+          &(&1 not in escaping and unvouchable?(stamp, &1) and read_after?(stamp, &1))
+        ),
+      exported: Enum.filter(written, &(&1 in incoming or &1 in fresh))
+    }
+  end
+
+  @doc """
+  Whether a selector branch may use the name's incoming value: it was bound on entry, and no
+  earlier sibling writes it. `escape/2` reads the names an expression may write by this; ask
+  it directly only of a name that comes from elsewhere — a fixed export tuple's, a closure's.
+  """
+  @spec incoming?(Stamp.t(), atom()) :: boolean()
+  def incoming?(%Stamp{bound: bound, conflicts: conflicts}, name),
     do: MapSet.member?(bound, name) and not MapSet.member?(conflicts, name)
 
-  @doc "Whether the surrounding scope may read this name after the node (`:all` when unknown)."
-  @spec read_after?(stamp(), atom()) :: boolean()
-  def read_after?({_bound, _conflicts, _uncertain, later}, name),
+  # Whether the surrounding scope may read the name after the node (`:all` when unknown).
+  defp read_after?(%Stamp{later: later}, name),
     do: later == :all or MapSet.member?(later, name)
+
+  # Exported as incoming, the name may be stale (a conflict) or unbound (uncertain).
+  defp unvouchable?(%Stamp{conflicts: conflicts, uncertain: uncertain}, name),
+    do: MapSet.member?(conflicts, name) or MapSet.member?(uncertain, name)
 
   # --- the scope ----------------------------------------------------------------------------
 
@@ -586,6 +628,12 @@ defmodule Mutare.Transform.Bindings do
   defp stamp_if(meta, true, scope, later), do: stamp(meta, scope, later)
   defp stamp_if(meta, false, _scope, _later), do: meta
 
-  defp stamp(meta, {bound, conflicts, uncertain}, later),
-    do: Meta.put_bindings(meta, {bound, conflicts, uncertain, later})
+  defp stamp(meta, {bound, conflicts, uncertain}, later) do
+    Meta.put_bindings(meta, %Stamp{
+      bound: bound,
+      conflicts: conflicts,
+      uncertain: uncertain,
+      later: later
+    })
+  end
 end

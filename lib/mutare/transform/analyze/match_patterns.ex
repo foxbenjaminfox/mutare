@@ -365,9 +365,10 @@ defmodule Mutare.Transform.Analyze.MatchPatterns do
   # What the selector must carry out beyond the pattern's own vars: the names `expression`
   # — a `=`'s RHS, or the whole binding-macro call — binds that its branch would otherwise
   # trap. Every branch evaluates `expression` whole (the `=`'s RHS is common to all of them;
-  # a macro branch runs the call with only the pattern changed), so it is read exactly as
-  # `Mutare.Transform.SelectorDelivery` reads an ordinary selector's export, from the scope stamped
-  # on `node` (`Mutare.Transform.Bindings`):
+  # a macro branch runs the call with only the pattern changed), so the selector
+  # exports all that `Mutare.Transform.Bindings.escape/2` says leaves it, in the scope stamped
+  # on `node` — the reading `Mutare.Transform.SelectorDelivery` takes an ordinary selector's
+  # export from:
   #
   #   * a name **bound on entry** and in no conflict that the expression *may* rebind — a
   #     match anywhere in it, or a position its route declares binding — is exported: at
@@ -383,17 +384,12 @@ defmodule Mutare.Transform.Analyze.MatchPatterns do
   # exports is skipped — `export_with_rhs_chain/2` carries those with their occurrence
   # multiplicity, which this reading does not know.
   defp export_with_scope(export, expression, node) do
-    scope = Meta.bindings(node)
+    escape = Bindings.escape(Meta.bindings(node), expression)
     existing = export |> export_vars() |> MapSet.new(fn {name, _meta, _ctx} -> name end)
-    escaping = BindingFacts.expression_bindings(expression)
 
     extra =
-      (BindingFacts.matched_names(expression) ++ escaping)
-      |> Enum.uniq()
+      escape.exported
       |> Enum.reject(&MapSet.member?(existing, &1))
-      |> Enum.filter(
-        &(Bindings.incoming?(scope, &1) or (&1 in escaping and Bindings.read_after?(scope, &1)))
-      )
       |> Enum.map(&{&1, [], nil})
 
     case extra do

@@ -76,47 +76,35 @@ defmodule Mutare.Transform.Candidate.Eligibility do
     |> drop_binding_drops(node)
   end
 
+  # Both withholdings read the one account of how the node's names leave a selector
+  # (`Bindings.escape/2`), which the exporters build the selector's export from.
   defp drop_binding_drops(candidates, node) do
     scope = Meta.bindings(node)
-    {_bound, conflicts, uncertain, _later} = scope
-    escaping = BindingFacts.expression_bindings(node)
-    read? = &Bindings.read_after?(scope, &1)
-    exportable? = &Bindings.incoming?(scope, &1)
-
-    # Exported as incoming, the name may be stale (a conflict) or unbound (uncertain);
-    # trapped, it may be the write the source lets out.
-    unvouchable? = fn name ->
-      MapSet.member?(conflicts, name) or MapSet.member?(uncertain, name)
-    end
-
-    unvouched =
-      node
-      |> BindingFacts.matched_names()
-      |> Enum.reject(&(&1 in escaping))
-      |> Enum.filter(&(unvouchable?.(&1) and read?.(&1)))
-
-    needed = Enum.filter(escaping, &(read?.(&1) and not exportable?.(&1)))
+    %Bindings.Escape{fresh: needed, unvouched: unvouched} = Bindings.escape(scope, node)
 
     if unvouched != [] or BindingFacts.unknown_routing?(node),
       do: [],
-      else: Enum.reject(candidates, &drops_binding?(&1, needed, exportable?))
+      else: Enum.reject(candidates, &drops_binding?(&1, needed, scope))
   end
 
-  defp drops_binding?(%kind{} = candidate, needed, _exportable?)
+  defp drops_binding?(%kind{} = candidate, needed, _scope)
        when kind in [Candidate.InPlace, Candidate.Return] do
     candidate |> Delivery.selector_branch() |> drops_any?(needed)
   end
 
+  # The fixed export tuple's names come from the pattern, not from the node's escape.
   defp drops_binding?(
          %Candidate.MacroPattern{mutant_expr: branch, export: export},
          needed,
-         exportable?
+         scope
        ) do
-    required = export |> BindingFacts.referenced_names() |> Enum.reject(exportable?)
+    required =
+      export |> BindingFacts.referenced_names() |> Enum.reject(&Bindings.incoming?(scope, &1))
+
     drops_any?(branch, Enum.uniq(needed ++ required))
   end
 
-  defp drops_binding?(_candidate, _needed, _exportable?), do: false
+  defp drops_binding?(_candidate, _needed, _scope), do: false
 
   defp drops_any?(_branch, []), do: false
 

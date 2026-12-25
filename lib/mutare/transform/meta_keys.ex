@@ -65,7 +65,7 @@ defmodule Mutare.Transform.MetaKeys do
   #   * `:mutare_marks`            — mutator-requested position marks (label set)   (Resolve.ArgumentMarks, read by Attach.offer)
   #   * `:mutare_mark_call`        — `{module_key, fun, arity}` of a call some mark declaration matched (Resolve, read by ConfigMatches)
   #   * `:mutare_unit_tail`        — a unit-returning function's leaf return tail    (UnitReturns, read by Attach.offer + Analyze.Returns)
-  #   * `:mutare_bindings`         — `{bound on entry, referenced after}` of a binding node (Bindings, read by SelectorDelivery + Eligibility.gate)
+  #   * `:mutare_bindings`         — the `Bindings.Stamp` of a binding node's scope (Bindings, read through `Bindings.escape/2` by Eligibility.gate, SelectorDelivery + MatchPatterns)
   #   * `:mutare_selector`         — marks a selector `case` the emit built           (Render.selector_case, read back by Render)
   #   * `:mutare_operand_of`       — the operator position a node was written in      (Resolve.OperandPositions, read by Site.Parenthesize)
   #   * `:mutare_written_end`      — the end of a token or parenthesized operand lost in parsing (NodeRange)

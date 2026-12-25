@@ -36,6 +36,7 @@ defmodule Mutare.Transform.Meta do
   # readers return the empty/`nil` default, writers return the node unchanged. So a caller walking
   # mixed AST never needs its own shape guard.
 
+  alias Mutare.Transform.Bindings.Stamp
   alias Mutare.Transform.MetaKeys
 
   @typedoc "A logical candidate-delivery kind, mapped to its meta key by `MetaKeys`."
@@ -388,24 +389,19 @@ defmodule Mutare.Transform.Meta do
 
   def put_unit_tail(node), do: node
 
-  # Nothing bound, nothing in conflict, nothing uncertain, everything read.
-  @unstamped_bindings {MapSet.new(), MapSet.new(), MapSet.new(), :all}
-
   @doc """
-  The names bound on entry to `node`, those of them an earlier sibling writes, those an
-  earlier statement may have bound, and the names referenced after it, as
-  `Mutare.Transform.Bindings` stamped them — or, for a node it did not stamp (one binding
-  nothing, or a host's island), the one-sided default: nothing bound, nothing uncertain,
-  everything read.
+  The scope `node` stands in, as `Mutare.Transform.Bindings` stamped it — or, for a node it
+  did not stamp (one binding nothing, or a host's island), the one-sided default
+  (`Mutare.Transform.Bindings.Stamp.unstamped/0`).
   """
-  @spec bindings(Macro.t()) :: Mutare.Transform.Bindings.stamp()
+  @spec bindings(Macro.t()) :: Stamp.t()
   def bindings({_form, meta, _args}) when is_list(meta),
-    do: Keyword.get(meta, MetaKeys.bindings_key(), @unstamped_bindings)
+    do: Keyword.get_lazy(meta, MetaKeys.bindings_key(), &Stamp.unstamped/0)
 
-  def bindings(_node), do: @unstamped_bindings
+  def bindings(_node), do: Stamp.unstamped()
 
-  @doc "Stamp `meta` with its `bindings/1` pair."
-  @spec put_bindings(keyword(), Mutare.Transform.Bindings.stamp()) :: keyword()
-  def put_bindings(meta, stamp) when is_list(meta),
+  @doc "Stamp `meta` with its `bindings/1` scope."
+  @spec put_bindings(keyword(), Stamp.t()) :: keyword()
+  def put_bindings(meta, %Stamp{} = stamp) when is_list(meta),
     do: Keyword.put(meta, MetaKeys.bindings_key(), stamp)
 end

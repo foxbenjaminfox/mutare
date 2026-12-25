@@ -18655,3 +18655,42 @@ A sub-contracted island's mutant reaches the host as the island rebuilt, and the
 relays its fragment rebuilt around that, so a swapped bare import inside the island is not
 read: `filter(xs, y > is_even(y))` under `SubcontractHostMutator` emits `is_odd` with no
 witness. Collect mode would have to return the witness with each mutation.
+
+### How a name leaves a selector is read once `[done]` (2026-12-25)
+
+The scope stamp was a 4-tuple, and three places read it: `Eligibility.gate/2`, the ordinary
+selector's export (`SelectorDelivery.export_names/4`) and the structural match's
+(`MatchPatterns.export_with_scope/3`). "Binding facts belong to analysis, not emission" gave
+them two shared predicates, `incoming?/2` and `read_after?/2`; each still combined those
+with `expression_bindings/1` and `matched_names/1` in its own words. The gate's "needed"
+and an exporter's "fresh" were the same set written twice, and nothing but review kept
+them so. The structural match's export depends on it: it names a fresh name on the gate's
+word that every branch binds it, so the two readings parting is a branch that does not
+compile.
+
+Taken: the stamp is `%Bindings.Stamp{}`, and `Bindings.escape/2` reads a stamp and an
+expression into a `%Bindings.Escape{}` — the names that leave as `incoming`, as `fresh`, or
+`unvouched`. The gate withholds by `fresh` and `unvouched`; both exporters export from
+`incoming` and `fresh`. `read_after?/2` and the conflict-or-uncertain test are private to
+`Bindings` now. `incoming?/2` stays public for the two names no expression is asked about: a
+re-homed `MacroPattern` branch's fixed export tuple (the gate), and what a pipe's closure
+already exported (`outer_exports/4`, whose catch-all is the closure application rather
+than the original call).
+
+`Escape` carries one field more than the rule needs, `exported`: `incoming` and `fresh`
+together in the order written, which is the order the structural match's exporter has
+always used, where the ordinary selector's writes `incoming` first and `fresh` in the
+order bound. The order means nothing — the tuple is built and matched from one list — but
+`incoming ++ fresh` there moved 912 of 6,122 snapshots, all in the order of an export
+tuple, and a refactor whose differential is not empty has to be argued for instead of
+checked. Dropping the field is open to whoever accepts that one moved differential.
+
+Not taken: folding the walk's private `{bound, conflicts, uncertain}` scope into the
+struct (it is the stamp less `later`, threaded through every clause of the walk; the tuple
+there is internal and positional on purpose), and a constructor that checks `bound` and
+`uncertain` share no name (the walk's `bind/2` and `unsure/2` keep that, and nothing reads
+a stamp that did not come from them or from `Stamp.unstamped/0`).
+
+Tests: `transform/bindings_escape_test.exs` pins each way out against a hand-written
+stamp. The transform differential against the previous revision is byte-identical over
+6,122 snapshots.

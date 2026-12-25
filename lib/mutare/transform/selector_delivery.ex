@@ -225,14 +225,14 @@ defmodule Mutare.Transform.SelectorDelivery do
   end
 
   # What the outer selector of a split exports: the catch-all is the closure application, which
-  # binds argument 0's escaping names and rebinds what the closure exported (`stage`).
+  # binds argument 0's escaping names and rebinds what the closure exported (`stage`). Its
+  # fresh names are therefore argument 0's and the ones the closure exported as fresh.
   defp outer_exports({_head, _meta, [written | _rest]} = original, stage, moved, scope) do
     fresh =
-      written
-      |> BindingFacts.expression_bindings()
-      |> Kernel.++(stage)
-      |> Enum.uniq()
-      |> Enum.reject(&Bindings.incoming?(scope, &1))
+      Enum.uniq(
+        Bindings.escape(scope, written).fresh ++
+          Enum.reject(stage, &Bindings.incoming?(scope, &1))
+      )
 
     original
     |> export_names(Enum.map(moved, &Delivery.selector_branch/1), scope, fresh)
@@ -245,36 +245,24 @@ defmodule Mutare.Transform.SelectorDelivery do
     |> export_binding()
   end
 
-  # The names a selector over `original` exports, given its live `branches`: every name bound
-  # on entry that `original` may rebind — by a match anywhere in it, or by a position its
-  # route declares binding (`destructure/2`) — unless an earlier sibling writes it (a
-  # conflict: the incoming value read here is not that sibling's), and every other name all
-  # the branches bind **that something reads after**. `fresh` defaults to what `original`
-  # binds and cannot export as incoming. An unread fresh name has no reader to serve, and
-  # exporting it is not free: a selector inside `original` may have dropped it (the gate
-  # admits a dropping mutant of an unread name) and left it trapped, so the export would
-  # reference a name the source binds but the metamutant does not.
+  # The names a selector over `original` exports, given its live `branches`: the incoming
+  # names `original` may rebind, and the fresh ones every branch binds (`Bindings.escape/2`).
+  # `fresh` defaults to `original`'s own. A fresh name is one something reads after: an
+  # unread one has no reader to serve, and exporting it is not free — a selector inside
+  # `original` may have dropped it (the gate admits a dropping mutant of an unread name) and
+  # left it trapped, so the export would reference a name the source binds but the
+  # metamutant does not.
   # mutare:ignore-start[operand_swap, call_removal] equivalent — the export tuple is built and matched from this one list, in any order, and a name listed twice matches one value twice
   defp export_names(original, branches, scope, fresh \\ nil) do
-    escaping = BindingFacts.expression_bindings(original)
-
-    rebound =
-      original
-      |> BindingFacts.matched_names()
-      |> Kernel.++(escaping)
-      |> Enum.uniq()
-      |> Enum.filter(&Bindings.incoming?(scope, &1))
-
-    fresh = fresh || Enum.reject(escaping, &Bindings.incoming?(scope, &1))
+    escape = Bindings.escape(scope, original)
 
     shared =
-      Enum.reduce(branches, Enum.filter(fresh, &Bindings.read_after?(scope, &1)), fn branch,
-                                                                                     names ->
+      Enum.reduce(branches, fresh || escape.fresh, fn branch, names ->
         kept = BindingFacts.expression_bindings(branch)
         Enum.filter(names, &(&1 in kept))
       end)
 
-    Enum.uniq(rebound ++ shared)
+    Enum.uniq(escape.incoming ++ shared)
   end
 
   # mutare:ignore-end

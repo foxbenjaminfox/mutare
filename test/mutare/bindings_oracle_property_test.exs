@@ -153,7 +153,8 @@ defmodule Mutare.BindingsOraclePropertyTest do
 
   defp readable_checks(nodes, statements) do
     for node <- nodes,
-        {bound, conflicts, uncertain, _later} = Meta.bindings(node),
+        %Bindings.Stamp{bound: bound, conflicts: conflicts, uncertain: uncertain} =
+          Meta.bindings(node),
         x <- bound |> MapSet.difference(conflicts) |> MapSet.difference(uncertain),
         disagreement <- [readable_check(node, x, statements)],
         disagreement != nil,
@@ -200,7 +201,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
   # bound to the name, so that Elixir reports the binding unused.
   defp later_probes(nodes, statements) do
     for {node, i} <- Enum.with_index(nodes),
-        {_bound, _conflicts, _uncertain, later} = Meta.bindings(node),
+        %Bindings.Stamp{later: later} = Meta.bindings(node),
         later != :all,
         x <- Gen.names(),
         not MapSet.member?(later, x),
@@ -301,7 +302,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
       |> Bindings.annotate()
       |> body_statements()
 
-    {_bound, _conflicts, _uncertain, later} = Meta.bindings(node)
+    %Bindings.Stamp{later: later} = Meta.bindings(node)
     assert MapSet.member?(later, :a), "the stamp itself reads `a` after the node"
 
     probe = later_probe(resolved, node, :a, "later_0_a")
@@ -339,7 +340,7 @@ defmodule Mutare.BindingsOraclePropertyTest do
 
     node = resolved |> Enum.flat_map(&stamped/1) |> Enum.find(&(node_source(&1) == "p = 1"))
     assert node != nil
-    {_bound, _conflicts, _uncertain, later} = Meta.bindings(node)
+    %Bindings.Stamp{later: later} = Meta.bindings(node)
     assert MapSet.member?(later, :p), "the stamp itself reads `p` after the node"
 
     probe = later_probe(resolved, node, :p, "later_0_p")

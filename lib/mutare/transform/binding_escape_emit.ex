@@ -14,7 +14,7 @@ defmodule Mutare.Transform.BindingEscapeEmit do
   # outside. This module owns the small stateful orchestration for that delivery: claiming ids
   # via `Ctx`, choosing the selector subject, preserving the all-poisoned fallback, and building
   # the per-branch bodies. Expression-local binding analysis lives in `BindingFacts`; the
-  # surrounding scope and its shared queries live in `Bindings`.
+  # surrounding scope and the reading of it (`escape/2`) live in `Bindings`.
 
   alias Mutare.AST
   alias Mutare.Coverage.Recorder
