@@ -371,6 +371,8 @@ defmodule Mutare.Sandbox.Command.Output do
 
   defp relative_test_script?(file, %{"." => dirs}, _preceding), do: under_test_path?(file, dirs)
 
+  # The heading is the app's `:app` name, and that is its directory under `apps/`: Mix
+  # refuses to load an umbrella child whose directory is not its name (`Mix.Dep.Loader`).
   defp relative_test_script?(file, test_paths, preceding) do
     case Regex.scan(@app_heading, preceding, capture: :all_but_first) |> List.last() do
       [app] ->
