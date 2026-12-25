@@ -24,9 +24,9 @@ defmodule Mutare.Transform.ReceiveClauseEmit do
 
   alias Mutare.Transform.{
     Candidate,
+    Claimed,
     ClauseVariants,
     Ctx,
-    ImportWitness,
     Meta,
     Scope,
     SelectorEmit
@@ -38,10 +38,7 @@ defmodule Mutare.Transform.ReceiveClauseEmit do
   def emit(node, candidates, ctx) do
     # Claim in discovery order, including whole-node custom offers and any enclosing
     # condition/return candidates. Split only after reserving the original ids.
-    {claimed, ctx} =
-      SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns(), fn id, c ->
-        {id, c}
-      end)
+    {claimed, ctx} = SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns())
 
     deliver(Meta.Lifecycle.consume_delivery(node), claimed, ctx)
   end
@@ -61,15 +58,18 @@ defmodule Mutare.Transform.ReceiveClauseEmit do
     var = ctx.config.active_var
 
     {heads, whole} =
-      Enum.split_with(claimed, fn {_id, c} -> match?(%Candidate.ReceiveClause{}, c) end)
+      Enum.split_with(claimed, &match?(%Candidate.ReceiveClause{}, &1.candidate))
 
     {default, ctx} =
       case heads do
         [] ->
           {node, ctx}
 
-        [{_, %Candidate.ReceiveClause{raw_receive: {:receive, _, [raw_blocks]}}} | _] ->
-          ids = Enum.map(heads, &elem(&1, 0))
+        [
+          %Claimed{candidate: %Candidate.ReceiveClause{raw_receive: {:receive, _, [raw_blocks]}}}
+          | _
+        ] ->
+          ids = Enum.map(heads, & &1.id)
 
           rewritten =
             map_blocks(node, fn
@@ -94,11 +94,7 @@ defmodule Mutare.Transform.ReceiveClauseEmit do
   defp select(node, [], ctx), do: {node, ctx}
 
   defp select(node, claimed, ctx) do
-    branches =
-      Enum.map(claimed, fn {id, c} ->
-        branch = selector_branch(c) |> ImportWitness.wrap(ImportWitness.for_candidate(c))
-        {:->, [], [[id], branch]}
-      end)
+    branches = Enum.map(claimed, &Claimed.arrow(&1, selector_branch(&1.candidate)))
 
     SelectorEmit.selector_case(node, branches, ctx)
   end

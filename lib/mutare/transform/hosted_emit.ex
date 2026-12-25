@@ -10,7 +10,7 @@ defmodule Mutare.Transform.HostedEmit do
   # ordinary selector delivery owns the piped-value binding and pinned cases.
 
   alias Mutare.Transform.Candidate.Delivery
-  alias Mutare.Transform.{Candidate, Ctx, Meta, NodeRange, SelectorEmit}
+  alias Mutare.Transform.{Candidate, Claimed, Ctx, Meta, NodeRange, SelectorEmit}
 
   @type emit_inplace :: (Macro.t(), [Candidate.t()], Ctx.t() -> {Macro.t(), Ctx.t()})
 
@@ -66,10 +66,9 @@ defmodule Mutare.Transform.HostedEmit do
     # Each logical replacement already carries its validated report attribution.
     # Claiming through Delivery keeps suppression, position and deletion handling identical
     # to ordinary replacements; only the branch wrapping and splice are host-specific.
-    {clauses, ctx} =
-      SelectorEmit.claim_items(cand.mutants, ctx, Delivery.site_fns(), fn id, result ->
-        {:->, [], [[id], cand.wrap.(result.mutated)]}
-      end)
+    {claimed, ctx} = SelectorEmit.claim_items(cand.mutants, ctx, Delivery.site_fns())
+
+    clauses = Enum.map(claimed, &Claimed.arrow(&1, cand.wrap.(&1.candidate.mutated)))
 
     case clauses do
       [] ->

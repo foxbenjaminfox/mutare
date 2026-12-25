@@ -7,28 +7,39 @@ defmodule Mutare.Transform.SelectorEmit do
 
   alias Mutare.Coverage.Recorder
   alias Mutare.Site
-  alias Mutare.Transform.{ClaimState, Config, CoverageEmit, Ctx, Render, Scope}
+
+  alias Mutare.Transform.{
+    Candidate,
+    Claimed,
+    ClaimState,
+    Config,
+    CoverageEmit,
+    Ctx,
+    Render,
+    Scope
+  }
 
   @doc """
-  Claim an id per item, record its site, and collect one artifact per live mutant.
+  Claim an id per candidate, record its site, and return the live claims in order.
 
-  Ignored, unselected, and poison-skipped ids still advance and record a site, but emit no artifact.
+  Ignored, unselected, and poison-skipped ids still advance and record a site, but yield no
+  claim. Each claim carries the candidate's import witness (`Mutare.Transform.Claimed`), read
+  here so no delivery has to remember that its branch owes one.
 
   `site_fns` is the `{site_fn, position_fn}` pair `Mutare.Transform.ClaimState` needs: one builds
   the recorded `Mutare.Site`, the other answers only *where* it would be recorded, for the count
   pass's `--line` test (which must not build a `Site` — see `ClaimState`).
   """
   @spec claim_items(
-          [item],
+          [candidate],
           Ctx.t(),
-          {(pos_integer(), item, String.t(), {boolean(), boolean()} -> Site.t()),
-           (item -> {pos_integer(), pos_integer() | nil} | nil)},
-          (pos_integer(), item -> artifact)
-        ) :: {[artifact], Ctx.t()}
-        when item: term(), artifact: term()
-  def claim_items(items, %Ctx{} = ctx, site_fns, artifact_fn) do
-    Enum.flat_map_reduce(items, ctx, fn item, ctx ->
-      claim_item(ctx, item, site_fns, artifact_fn)
+          {(pos_integer(), candidate, String.t(), {boolean(), boolean()} -> Site.t()),
+           (candidate -> {pos_integer(), pos_integer() | nil} | nil)}
+        ) :: {[Claimed.t(candidate)], Ctx.t()}
+        when candidate: Candidate.t()
+  def claim_items(candidates, %Ctx{} = ctx, site_fns) do
+    Enum.flat_map_reduce(candidates, ctx, fn candidate, ctx ->
+      claim_item(ctx, candidate, site_fns)
     end)
   end
 
@@ -128,22 +139,10 @@ defmodule Mutare.Transform.SelectorEmit do
   # here we pass the config it consults, the enclosing block-macro tag the scope carries, and
   # thread the updated `claim` back onto `ctx`. The render vs. count sink branch is
   # `ClaimState.claim/6`.
-  defp claim_item(
-         %Ctx{config: config, scope: scope, claim: claim} = ctx,
-         item,
-         site_fns,
-         artifact_fn
-       ) do
-    {artifacts, claim} =
-      ClaimState.claim(
-        claim,
-        config,
-        scope.block_macro,
-        item,
-        site_fns,
-        artifact_fn
-      )
+  defp claim_item(%Ctx{config: config, scope: scope, claim: claim} = ctx, candidate, site_fns) do
+    {claimed, claim} =
+      ClaimState.claim(claim, config, scope.block_macro, candidate, site_fns, &Claimed.new/2)
 
-    {artifacts, %{ctx | claim: claim}}
+    {claimed, %{ctx | claim: claim}}
   end
 end

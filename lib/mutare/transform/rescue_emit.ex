@@ -23,9 +23,9 @@ defmodule Mutare.Transform.RescueEmit do
 
   alias Mutare.Transform.{
     Candidate,
+    Claimed,
     Ctx,
     GuardBuild,
-    ImportWitness,
     Meta,
     Render,
     Scope,
@@ -39,12 +39,8 @@ defmodule Mutare.Transform.RescueEmit do
          false <- Enum.any?(candidates, &match?(%Candidate.InPlace{pin?: true}, &1)),
          true <- Enum.any?(candidates, &rescue_candidate?/1),
          {:ok, binding} <- shared_binding(blocks) do
-      {claimed, ctx} =
-        SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns(), fn id, c ->
-          {id, c}
-        end)
-
-      {rescues, whole} = Enum.split_with(claimed, fn {_id, c} -> rescue_candidate?(c) end)
+      {claimed, ctx} = SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns())
+      {rescues, whole} = Enum.split_with(claimed, &rescue_candidate?(&1.candidate))
       default = Meta.Lifecycle.consume_delivery(node)
 
       if length(rescues) >= 2 do
@@ -99,23 +95,17 @@ defmodule Mutare.Transform.RescueEmit do
     # their common subject.
     ctx = SelectorEmit.reference_active(ctx)
     {subject, ctx} = SelectorEmit.subject(ctx)
-    ids = Enum.map(rescues, &elem(&1, 0))
-    [{_, first} | _] = rescues
+    ids = Enum.map(rescues, & &1.id)
+    [%Claimed{candidate: first} | _] = rescues
     {:try, _, [raw_blocks]} = first.replacement
     exclusion = GuardBuild.exclusion(ids, ctx.config.active_var)
 
     reraised = AST.erlang_call(:raise, [AST.literal(:error), binding, {:__STACKTRACE__, [], nil}])
 
     branches =
-      Enum.map(rescues, fn {id, candidate} ->
+      Enum.map(rescues, fn %Claimed{candidate: candidate} = claimed ->
         {:try, _, [mutated_blocks]} = candidate.replacement
-
-        branch =
-          mutated_blocks
-          |> handlers(reraised)
-          |> ImportWitness.wrap(ImportWitness.for_candidate(candidate))
-
-        {:->, [], [[id], branch]}
+        Claimed.arrow(claimed, handlers(mutated_blocks, reraised))
       end)
 
     fallback = {:->, [], [[{:_, [], nil}], handlers(blocks, reraised)]}
@@ -178,15 +168,7 @@ defmodule Mutare.Transform.RescueEmit do
   defp select(node, [], ctx), do: {node, ctx}
 
   defp select(node, claimed, ctx) do
-    branches =
-      Enum.map(claimed, fn {id, candidate} ->
-        branch =
-          candidate
-          |> Delivery.selector_branch()
-          |> ImportWitness.wrap(ImportWitness.for_candidate(candidate))
-
-        {:->, [], [[id], branch]}
-      end)
+    branches = Enum.map(claimed, &Claimed.arrow(&1, Delivery.selector_branch(&1.candidate)))
 
     SelectorEmit.selector_case(node, branches, ctx)
   end

@@ -20,7 +20,7 @@ defmodule Mutare.Transform.BindingEscapeEmit do
   alias Mutare.Coverage.Recorder
   alias Mutare.Transform.Candidate
   alias Mutare.Transform.Candidate.Delivery
-  alias Mutare.Transform.{CoverageEmit, Ctx, Meta, SelectorEmit}
+  alias Mutare.Transform.{Claimed, CoverageEmit, Ctx, Meta, SelectorEmit}
 
   # === binding-escaping `=` match: tuple re-export =====================================
 
@@ -133,10 +133,9 @@ defmodule Mutare.Transform.BindingEscapeEmit do
   # fallback are common.
   defp binding_site(node, export, candidates, ctx, mutant_body, catch_all)
        when is_function(mutant_body, 1) and is_function(catch_all, 2) do
-    {clauses, ctx} =
-      SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns(), fn id, candidate ->
-        {:->, [], [[id], mutant_body.(candidate)]}
-      end)
+    {claimed, ctx} = SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns())
+
+    clauses = Enum.map(claimed, &Claimed.arrow(&1, mutant_body.(&1.candidate)))
 
     case clauses do
       [] ->

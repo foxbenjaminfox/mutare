@@ -117,7 +117,7 @@ defmodule Mutare.Transform.Candidate.Delivery do
   end
 
   @doc """
-  The `{site/4, position/1}` pair `Mutare.Transform.SelectorEmit.claim_items/4` takes for
+  The `{site/4, position/1}` pair `Mutare.Transform.SelectorEmit.claim_items/3` takes for
   claiming candidates.
   """
   @spec site_fns() ::

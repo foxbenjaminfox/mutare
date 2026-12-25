@@ -4,7 +4,7 @@ defmodule Mutare.Transform.LiftedEmit do
   # The **AST-assembly half of lifting**: builds the public dispatcher and the gated base
   # clauses for a lifted function group, given the already-claimed candidate ids. Pure — no
   # `Ctx`, no id-claiming. `Mutare.Transform.emit_function_plan/2` owns the stateful half
-  # (threading `Ctx`, claiming ids via `SelectorEmit.claim_items/4`, emitting in-place body
+  # (threading `Ctx`, claiming ids via `SelectorEmit.claim_items/3`, emitting in-place body
   # selectors) and calls `assemble/7` with plain data: the plan, the emitted source clauses, the
   # `{id, variant, witness}` claims, the group number, the config, and prepared
   # coverage expressions, and an optional complete function id interval for a clean region.

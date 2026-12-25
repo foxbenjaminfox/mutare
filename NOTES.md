@@ -18561,9 +18561,7 @@ construct that has a witnessed guard mutant, beside the coverage record already 
 lifted path's rule ("an unequal import witness" keeps a guard variant in its own clause,
 "Guard-only variants share a clause") is not needed: the selector separates the members.
 
-Not done: nothing makes the next emitter remember. Each one still asks
-`ImportWitness.for_candidate/1` itself; a claim that returned the witness with the id would
-put the question where it cannot be skipped.
+Nothing here made the next emitter remember; "A claim carries its import witness" does.
 
 Tests: `transform_resolution_poison_test.exs` — every guard delivery × the hidden name on
 either side of the rename, and a sequence whose witnessed mutant is blamed apart from the
@@ -18629,3 +18627,31 @@ only a helper bug can write.
 
 Tests: `coverage_test.exs` (`read_dump/1`: every key's absence, the improper lists),
 `runtime_id_test.exs`.
+
+### A claim carries its import witness (2026-12-25)
+
+Every delivery asked `ImportWitness.for_candidate/1` for itself and wrapped its own
+branch, so one written without the call compiled and passed: "Every guard delivery carries
+the import witness" found two. `SelectorEmit.claim_items/3` now reads the witness where it
+claims the id and returns both in a `Claimed`. `Claimed.arrow/2` builds a selector branch
+and `Claimed.witnessed/2` the body of a clause gated on the id, so the short way to write
+a branch is the one that places the witness; no delivery calls `ImportWitness` any more.
+`BindingEscapeEmit` and `HostedEmit`, which never placed one, build their branches the
+same way and emit what they did: a pattern carries no import stamp, and a host's logical
+mutant is its rebuilt fragment, whose top node lies in the hosted region `Resolve` never
+stamps. The change moved no output (`bench/transform_diff.sh`).
+
+It is a convention with a paved road, not a proof. A delivery can still read `id` and build
+the arrow by hand. Rebasing this over the guard-sequence fix showed how quietly: that fix's
+`for {id, c} <- guards` merged cleanly against a list of `Claimed`, matched nothing, and
+would have emitted no witness, which only its poison tests would have caught.
+
+Not done: a `verify_invariants` check that every delivered Site whose candidate has a
+witness shows that witness's `import` inside one of its id's ranges. It is what would
+catch a hand-built arrow, and a host or custom delivery that drops one.
+
+**Open: a hosted island's inner call.** `for_candidate/1` reads the top node of the edit.
+A sub-contracted island's mutant reaches the host as the island rebuilt, and the host
+relays its fragment rebuilt around that, so a swapped bare import inside the island is not
+read: `filter(xs, y > is_even(y))` under `SubcontractHostMutator` emits `is_odd` with no
+witness. Collect mode would have to return the witness with each mutation.

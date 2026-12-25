@@ -19,27 +19,26 @@ defmodule Mutare.Transform.ClauseVariants do
   # (the `RescueEmit` raw/instrumented split). Equal bodies are shared directly.
 
   alias Mutare.Coverage.Recorder
-  alias Mutare.Transform.{Candidate, GuardBuild, ImportWitness, Render}
+  alias Mutare.Transform.{Candidate, Claimed, GuardBuild, Render}
 
-  @type claimed :: [{pos_integer(), Candidate.FnClause.t() | Candidate.ReceiveClause.t()}]
+  @type claimed :: [Claimed.t(Candidate.FnClause.t() | Candidate.ReceiveClause.t())]
 
   @spec interleave([Macro.t()], [Macro.t()], claimed(), atom()) :: [Macro.t()]
   def interleave(clauses, raw_clauses, claimed, var) do
-    by_clause = Enum.group_by(claimed, fn {_id, c} -> c.clause_index end)
-    live = Enum.map(claimed, &elem(&1, 0))
+    by_clause = Enum.group_by(claimed, & &1.candidate.clause_index)
+    live = Enum.map(claimed, & &1.id)
 
     clauses
     |> share_bodies(raw_clauses, live, var)
     |> Enum.with_index()
     |> Enum.flat_map(fn {clause, index} ->
       variants = Map.get(by_clause, index, [])
-      ids = Enum.map(variants, &elem(&1, 0))
+      ids = Enum.map(variants, & &1.id)
 
       mutants =
-        Enum.map(variants, fn {id, c} ->
+        Enum.map(variants, fn %Claimed{id: id, candidate: c} = variant ->
           {:->, meta, [head, body]} = guard_clause(c.mutant_clause, GuardBuild.gate(id, var))
-          body = ImportWitness.wrap(body, ImportWitness.for_candidate(c))
-          {:->, meta, [head, body]}
+          {:->, meta, [head, Claimed.witnessed(variant, body)]}
         end)
 
       mutants ++ [guard_clause(clause, GuardBuild.exclusion(ids, var))]

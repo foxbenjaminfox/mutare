@@ -12,8 +12,10 @@ defmodule Mutare.Transform.ImportWitness do
   # Elixir raises "imported from both ... ambiguous" during compile, and poison recovery drops
   # the generated mutant instead of letting it run against the wrong provider.
   #
-  # `for_candidate/1` reads the import stamp (`Mutare.Transform.Imports.import_witness/1`) off the
-  # original and mutated nodes of a candidate's change. A bare imported rename needs both: the
+  # The witness is read once per claim (`Mutare.Transform.Claimed`), which hands it to the
+  # delivery with the id. `for_candidate/1` reads the import stamp
+  # (`Mutare.Transform.Imports.import_witness/1`) off the original and mutated nodes of a
+  # candidate's change. A bare imported rename needs both: the
   # original witness proves the source name was not secretly replaced, while the mutated witness
   # proves the emitted bare sibling still names the same provider. For an `InPlace` those are its
   # executed nodes, since its report may name a narrower clause or the written pipe stage; every

@@ -182,6 +182,8 @@ defmodule Mutare.Transform do
       binding dependencies; delivery paths retain ownership of recording positions.
     * `Mutare.Transform.SelectorEmit` — the shared id/site claim, selector
       subject, catch-all coverage branch, and ordinary selector-case assembly.
+    * `Mutare.Transform.Claimed` — a claimed id with its candidate and the import
+      witness its branch owes, as every delivery receives it.
   """
 
   alias Mutare.{AST, Lifting}
@@ -202,6 +204,7 @@ defmodule Mutare.Transform do
     Candidate.Delivery,
     Candidate.Eligibility,
     CaseClauseEmit,
+    Claimed,
     ClaimState,
     ClauseAST,
     CleanRegion,
@@ -214,7 +217,6 @@ defmodule Mutare.Transform do
     ReceiveClauseEmit,
     ClauseGuardEmit,
     HostedEmit,
-    ImportWitness,
     Inputs,
     Invariants,
     LiftedEmit,
@@ -1161,17 +1163,15 @@ defmodule Mutare.Transform do
     {orig_clauses, ctx} = emit_clauses(plan.clauses, ctx, :lifted)
 
     {claimed, ctx} =
-      SelectorEmit.claim_items(
-        FunctionPlan.candidates(plan),
-        ctx,
-        Delivery.site_fns(),
-        fn id, candidate ->
-          variant =
-            plan |> FunctionPlan.variant(candidate) |> own_clause_unless_built_in(plan, candidate)
+      SelectorEmit.claim_items(FunctionPlan.candidates(plan), ctx, Delivery.site_fns())
 
-          {id, variant, ImportWitness.for_candidate(candidate)}
-        end
-      )
+    claimed =
+      Enum.map(claimed, fn %Claimed{id: id, candidate: candidate, witness: witness} ->
+        variant =
+          plan |> FunctionPlan.variant(candidate) |> own_clause_unless_built_in(plan, candidate)
+
+        {id, variant, witness}
+      end)
 
     {{orig_clauses, claimed}, SelectorEmit.reference_active(ctx, length(claimed))}
   end
@@ -1403,18 +1403,14 @@ defmodule Mutare.Transform do
     # mutated stages stays linear; a candidate that moves that operand goes in a selector
     # around the closure instead. `Mutare.Transform.SelectorDelivery` decides and places; every other
     # node is one selector.
-    {claimed, ctx} =
-      SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns(), fn id, candidate ->
-        {id, candidate}
-      end)
+    {claimed, ctx} = SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns())
 
-    delivery = SelectorDelivery.delivery(node, Enum.map(claimed, &elem(&1, 1)))
+    delivery = SelectorDelivery.delivery(node, Enum.map(claimed, & &1.candidate))
 
     claimed =
-      Enum.map(claimed, fn {id, candidate} ->
+      Enum.map(claimed, fn %Claimed{candidate: candidate} = claimed ->
         {layer, branch} = SelectorDelivery.branch(candidate, delivery, ctx)
-        witness = ImportWitness.for_candidate(candidate)
-        {layer, {candidate, {:->, [], [[id], ImportWitness.wrap(branch, witness)]}}}
+        {layer, {candidate, Claimed.arrow(claimed, branch)}}
       end)
 
     SelectorDelivery.layers(

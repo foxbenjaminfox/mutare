@@ -21,7 +21,7 @@ defmodule Mutare.Transform.CaseClauseEmit do
   alias Mutare.Coverage.Recorder
   alias Mutare.Transform.CoverageEmit
   alias Mutare.Transform.Candidate.Delivery
-  alias Mutare.Transform.{Candidate, Ctx, GuardBuild, ImportWitness, Meta, SelectorEmit}
+  alias Mutare.Transform.{Candidate, Claimed, Ctx, GuardBuild, Meta, SelectorEmit}
 
   @doc """
   Rewrite a `case` with per-clause `Candidate.CaseClause`s by tupleing the scrutinee with
@@ -34,19 +34,16 @@ defmodule Mutare.Transform.CaseClauseEmit do
 
     var = ctx.config.active_var
 
-    {claimed, ctx} =
-      SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns(), fn id, candidate ->
-        {id, candidate.clause_index, mutant_clause(id, candidate, var)}
-      end)
+    {claimed, ctx} = SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns())
 
     case claimed do
       [] ->
         {{:case, meta, [emitted_subject, [{do_key, emitted_clauses}]]}, ctx}
 
       _ ->
-        all_ids = Enum.map(claimed, fn {id, _i, _c} -> id end)
-        excluded = Enum.group_by(claimed, fn {_id, i, _c} -> i end, fn {id, _i, _c} -> id end)
-        mutants = Enum.group_by(claimed, fn {_id, i, _c} -> i end, fn {_id, _i, c} -> c end)
+        all_ids = Enum.map(claimed, & &1.id)
+        excluded = Enum.group_by(claimed, & &1.candidate.clause_index, & &1.id)
+        mutants = Enum.group_by(claimed, & &1.candidate.clause_index, &mutant_clause(&1, var))
 
         rewritten =
           emitted_clauses
@@ -90,13 +87,13 @@ defmodule Mutare.Transform.CaseClauseEmit do
   One mutant clause: `{<active>, <mutant_pattern>} when <active> === <id> [and <mutant_guard>]
   -> <raw_body>`. The first tuple element binds the dispatch variable (used in the gate);
   `GuardBuild.and_into/2` ANDs the `=== <id>` gate into the clause's own (possibly `nil`) guard.
-  The body is preceded by the candidate's import witnesses, where its edit has any.
+  The body is preceded by the claim's import witnesses, where its edit has any.
   """
-  @spec mutant_clause(non_neg_integer(), Candidate.CaseClause.t(), atom()) :: Macro.t()
-  def mutant_clause(id, %Candidate.CaseClause{} = c, var) do
+  @spec mutant_clause(Claimed.t(Candidate.CaseClause.t()), atom()) :: Macro.t()
+  def mutant_clause(%Claimed{id: id, candidate: %Candidate.CaseClause{} = c} = claimed, var) do
     tuple = {Recorder.catch_all_pattern(var), c.mutant_pattern}
     head = {:when, [], [tuple, GuardBuild.and_into(GuardBuild.gate(id, var), c.mutant_guard)]}
-    {:->, [], [[head], ImportWitness.wrap(c.raw_body, ImportWitness.for_candidate(c))]}
+    {:->, [], [[head], Claimed.witnessed(claimed, c.raw_body)]}
   end
 
   @doc """

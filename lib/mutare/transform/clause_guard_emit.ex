@@ -34,7 +34,7 @@ defmodule Mutare.Transform.ClauseGuardEmit do
 
   alias Mutare.AST
   alias Mutare.Transform.CoverageEmit
-  alias Mutare.Transform.{Candidate, Ctx, GuardBuild, ImportWitness, Meta, Scope, SelectorEmit}
+  alias Mutare.Transform.{Candidate, Claimed, Ctx, GuardBuild, Meta, Scope, SelectorEmit}
   alias Mutare.Transform.Candidate.Delivery
 
   @spec emit(Macro.t(), [Delivery.node_candidate()], Ctx.t()) :: {Macro.t(), Ctx.t()}
@@ -42,12 +42,8 @@ defmodule Mutare.Transform.ClauseGuardEmit do
     candidates =
       if deliverable?(ctx), do: candidates, else: Enum.reject(candidates, &clause_guard?/1)
 
-    {claimed, ctx} =
-      SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns(), fn id, c ->
-        {id, c}
-      end)
-
-    {guards, whole} = Enum.split_with(claimed, fn {_id, c} -> clause_guard?(c) end)
+    {claimed, ctx} = SelectorEmit.claim_items(candidates, ctx, Delivery.site_fns())
+    {guards, whole} = Enum.split_with(claimed, &clause_guard?(&1.candidate))
     {default, ctx} = deliver(Meta.Lifecycle.consume_delivery(node), guards, ctx)
     select(default, whole, ctx)
   end
@@ -66,10 +62,10 @@ defmodule Mutare.Transform.ClauseGuardEmit do
 
     rewritten =
       guards
-      |> Enum.group_by(fn {_id, c} -> c.locator end)
+      |> Enum.group_by(& &1.candidate.locator)
       |> Enum.reduce(node, fn {locator, variants}, acc -> rewrite(acc, locator, variants, var) end)
 
-    ids = Enum.map(guards, &elem(&1, 0))
+    ids = Enum.map(guards, & &1.id)
     {record, ctx} = CoverageEmit.record(ids, ctx, :enclosing)
     {witnesses, ctx} = witnesses(guards, ctx)
     {{:__block__, [], [record] ++ witnesses ++ [rewritten]}, ctx}
@@ -78,8 +74,8 @@ defmodule Mutare.Transform.ClauseGuardEmit do
   # The witness selector, or nothing when no guard mutant renames a bare imported call.
   defp witnesses(guards, ctx) do
     branches =
-      for {id, c} <- guards, witness = ImportWitness.for_candidate(c) do
-        {:->, [], [[id], ImportWitness.wrap(AST.literal(nil), witness)]}
+      for %Claimed{witness: witness} = claimed <- guards, witness do
+        Claimed.arrow(claimed, AST.literal(nil))
       end
 
     case branches do
@@ -96,11 +92,7 @@ defmodule Mutare.Transform.ClauseGuardEmit do
   defp select(node, [], ctx), do: {node, ctx}
 
   defp select(node, whole, ctx) do
-    branches =
-      Enum.map(whole, fn {id, c} ->
-        branch = Delivery.selector_branch(c) |> ImportWitness.wrap(ImportWitness.for_candidate(c))
-        {:->, [], [[id], branch]}
-      end)
+    branches = Enum.map(whole, &Claimed.arrow(&1, Delivery.selector_branch(&1.candidate)))
 
     SelectorEmit.selector_case(node, branches, ctx)
   end
@@ -147,10 +139,10 @@ defmodule Mutare.Transform.ClauseGuardEmit do
   # gate or the exclusion over its alternatives — so `GuardBuild.sequence/1` flattens them all
   # into the one right-nested sequence the compiler accepts.
   defp guard_sequence(guard, variants, var) do
-    ids = Enum.map(variants, &elem(&1, 0))
+    ids = Enum.map(variants, & &1.id)
 
     mutants =
-      Enum.map(variants, fn {id, c} ->
+      Enum.map(variants, fn %Claimed{id: id, candidate: c} ->
         GuardBuild.and_into(GuardBuild.gate(id, var), c.mutant_guard)
       end)
 
