@@ -63,29 +63,84 @@ defmodule Mutare.CallRouting.Spec do
 
   # The argument treatments — what a *position* may be — each with what the word means. This
   # table is the one owner of that. A pass that needs one of these facts about a position asks
-  # `expression?/1`, `evaluation/1` or `syntax?/1` instead of listing words of its own, so no
-  # reader forgets a word, or decides for one it did not name; and a row states every answer,
-  # so a word cannot be added without them. `:skip` is deliberately absent: it is the
-  # call-level word, valid only as a route's bare `args`.
+  # `expression?/1`, `evaluation/1`, `syntax?/1`, `binds?/1` or `adapter?/1` instead of listing
+  # words of its own, so no reader forgets a word, or decides for one it did not name; and a
+  # row states every answer, so a word cannot be added without them. `:skip` is deliberately
+  # absent: it is the call-level word, valid only as a route's bare `args`.
   @words [
-    expression: [expression?: true, evaluation: :eager, syntax?: false],
-    lazy_expression: [expression?: true, evaluation: :lazy, syntax?: false],
-    interior: [expression?: false, evaluation: :eager, syntax?: false],
-    raw: [expression?: false, evaluation: :opaque, syntax?: true],
-    pattern: [expression?: false, evaluation: :opaque, syntax?: false],
-    binding_pattern: [expression?: false, evaluation: :opaque, syntax?: false],
-    hosted: [expression?: false, evaluation: :opaque, syntax?: true],
-    interpolated: [expression?: false, evaluation: :opaque, syntax?: false]
+    expression: [
+      expression?: true,
+      evaluation: :eager,
+      syntax?: false,
+      binds?: false,
+      adapter?: false
+    ],
+    lazy_expression: [
+      expression?: true,
+      evaluation: :lazy,
+      syntax?: false,
+      binds?: false,
+      adapter?: false
+    ],
+    interior: [
+      expression?: false,
+      evaluation: :eager,
+      syntax?: false,
+      binds?: false,
+      adapter?: false
+    ],
+    raw: [
+      expression?: false,
+      evaluation: :opaque,
+      syntax?: true,
+      binds?: false,
+      adapter?: false
+    ],
+    pattern: [
+      expression?: false,
+      evaluation: :opaque,
+      syntax?: false,
+      binds?: false,
+      adapter?: false
+    ],
+    binding_pattern: [
+      expression?: false,
+      evaluation: :opaque,
+      syntax?: false,
+      binds?: true,
+      adapter?: false
+    ],
+    hosted: [
+      expression?: false,
+      evaluation: :opaque,
+      syntax?: true,
+      binds?: false,
+      adapter?: true
+    ],
+    interpolated: [
+      expression?: false,
+      evaluation: :opaque,
+      syntax?: false,
+      binds?: false,
+      adapter?: true
+    ]
   ]
   @treatments Keyword.keys(@words)
 
   # A row that leaves an answer out, or gives one outside its type, fails this match — at
   # compile time.
   @meanings Map.new(@words, fn
-              {word, [expression?: expression?, evaluation: evaluation, syntax?: syntax?]}
+              {word,
+               [
+                 expression?: expression?,
+                 evaluation: evaluation,
+                 syntax?: syntax?,
+                 binds?: binds?,
+                 adapter?: adapter?
+               ] = row}
               when is_boolean(expression?) and evaluation in [:eager, :lazy, :opaque] and
-                     is_boolean(syntax?) ->
-                {word, %{expression?: expression?, evaluation: evaluation, syntax?: syntax?}}
+                     is_boolean(syntax?) and is_boolean(binds?) and is_boolean(adapter?) ->
+                {word, Map.new(row)}
             end)
 
   @call_skip :skip
@@ -135,7 +190,7 @@ defmodule Mutare.CallRouting.Spec do
   and descended. `:lazy_expression` is one: it differs from `:expression` only in
   `evaluation/1`.
 
-  Like `evaluation/1` and `syntax?/1`, this answers for every word of `treatments/0` and
+  Like every question asked of a word here, this answers for each of `treatments/0` and
   raises for anything else: a word no row of the table describes has no meaning to default to.
 
       iex> Enum.map([:expression, :lazy_expression, :interior], &Mutare.CallRouting.Spec.expression?/1)
@@ -175,6 +230,27 @@ defmodule Mutare.CallRouting.Spec do
   """
   @spec syntax?(word()) :: boolean()
   def syntax?(word), do: meaning(word).syntax?
+
+  @doc """
+  Whether a position routed `word` is a pattern whose variables the call binds in the
+  caller's scope, as `destructure/2`'s first argument is. A `:pattern` binds nothing there:
+  what it matches stays inside the call.
+
+      iex> Enum.map([:binding_pattern, :pattern, :expression], &Mutare.CallRouting.Spec.binds?/1)
+      [true, false, false]
+  """
+  @spec binds?(word()) :: boolean()
+  def binds?(word), do: meaning(word).binds?
+
+  @doc """
+  Whether `word` is adapter-grade: reserved for code implementing `Mutare.CallRouting`, and
+  refused in configuration (`adapter_graded?/1` asks it of a whole route).
+
+      iex> Enum.map([:hosted, :interpolated, :raw], &Mutare.CallRouting.Spec.adapter?/1)
+      [true, true, false]
+  """
+  @spec adapter?(word()) :: boolean()
+  def adapter?(word), do: meaning(word).adapter?
 
   defp meaning({:hosted, hosts}) when is_list(hosts), do: meaning(:hosted)
   defp meaning(word), do: Map.fetch!(@meanings, word)
@@ -235,16 +311,14 @@ defmodule Mutare.CallRouting.Spec do
   def adapter_graded?(%__MODULE__{args: treatment}), do: adapter_treatment?(treatment)
 
   # `{:keyword, …}` is adapter-grade at its wrapper, so nested values need no recursion here; a
-  # keyed refinement is user-tier at its wrapper, so its leading treatment and values are checked.
-  defp adapter_treatment?(:hosted), do: true
-  defp adapter_treatment?({:hosted, _hosts}), do: true
-  defp adapter_treatment?(:interpolated), do: true
+  # keyed refinement is user-tier at its wrapper, so its leading treatment and values are
+  # checked; a word is as its row says.
   defp adapter_treatment?({:keyword, _treatments}), do: true
 
   defp adapter_treatment?({:keyed, leading, pairs}),
     do: adapter_treatment?(leading) or Enum.any?(pairs, fn {_k, p} -> adapter_treatment?(p) end)
 
-  defp adapter_treatment?(_treatment), do: false
+  defp adapter_treatment?(word), do: adapter?(word)
 
   @doc """
   Builds and validates a call route spec.

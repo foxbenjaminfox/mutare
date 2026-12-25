@@ -929,6 +929,16 @@ defmodule Mutare.TransformCallSkipTest do
     end
   end
 
+  # An adapter routing keyword values by their order: the first pair's value is the callee's
+  # syntax, the second an expression. (`PairsDSL` is not defined, as `KeyedDSL` below is not.)
+  defmodule PairsRouter do
+    @behaviour Mutare.CallRouting
+
+    @impl Mutare.CallRouting
+    def call_routes,
+      do: [{PairsDSL, :check, 2, [:expression, {:keyword, [:raw, :expression]}]}]
+  end
+
   # A selector host reached through a keyed refinement: the DSL takes its fragment as a named
   # option (`query(q, where: cond)`), so the adapter routes `[:expression, [:raw, where: :hosted]]`.
   # (`KeyedDSL` is deliberately *not* defined here: a nested `defmodule` would make the route's
@@ -1212,6 +1222,31 @@ defmodule Mutare.TransformCallSkipTest do
       # Not vacuous: unrouted, the comparison is ordinary guard code.
       %{sites: plain} = Mutare.Transform.transform_string_with_sites(source, mutators: mutators)
       assert Enum.any?(plain, &(&1.original_code == "x > 1"))
+    end
+
+    test "a positional keyword route gives each value its treatment in a guard too" do
+      mutators = [Mutare.Mutators.Relational, Mutare.Mutators.IntegerLiteral]
+
+      sites = fn guard, opts ->
+        source = "defmodule PairsGuard do\n  def f(q, x) when #{guard}, do: x\nend\n"
+
+        %{sites: sites} =
+          Mutare.Transform.transform_string_with_sites(source, [mutators: mutators] ++ opts)
+
+        sites |> Enum.map(& &1.original_code) |> Enum.uniq() |> Enum.sort()
+      end
+
+      pairs = "PairsDSL.check(q, min: x > 1, max: x < 9)"
+
+      # The `:raw` value is left as written; the `:expression` value is guard code.
+      assert sites.(pairs, extensions: [PairsRouter]) == ["9", "x < 9"]
+      # Not vacuous: unrouted, both values are.
+      assert sites.(pairs, []) == ["1", "9", "x < 9", "x > 1"]
+
+      # An argument that is no keyword list has no pairs to route, and is left as written.
+      whole = "PairsDSL.check(q, x > 1)"
+      assert sites.(whole, extensions: [PairsRouter]) == []
+      assert sites.(whole, []) == ["1", "x > 1"]
     end
 
     test "each value is routed once — nested keyed routes do not compound the offers" do

@@ -11,6 +11,7 @@ defmodule Mutare.Transform.Analyze.QuoteEscape do
   # an escaping binding, bottom-up, while leaving siblings/descendants live. Re-enters the general
   # descent at one point: `analyze_quote_escape/2`'s `Analyze.annotate/2`.
 
+  alias Mutare.CallRouting.Spec
   alias Mutare.Transform.Analyze
   alias Mutare.Transform.{Candidate, Meta, QuoteStructure}
 
@@ -236,22 +237,20 @@ defmodule Mutare.Transform.Analyze.QuoteEscape do
     end)
   end
 
+  # Whether the call's route declares any position binding, at any depth of a keyword position.
   defp quote_escape_binding_pattern_macro?(meta) do
-    binding_pattern_treatment?(Meta.routing(meta))
+    case Meta.routing(meta) do
+      routing when is_list(routing) -> Enum.any?(routing, &binding_position?/1)
+      unrouted_or_skipped when unrouted_or_skipped in [nil, :skip] -> false
+    end
   end
 
-  defp binding_pattern_treatment?(:binding_pattern), do: true
+  defp binding_position?({:keyword, positions}), do: Enum.any?(positions, &binding_position?/1)
 
-  defp binding_pattern_treatment?(routing) when is_list(routing),
-    do: Enum.any?(routing, &binding_pattern_treatment?/1)
-
-  defp binding_pattern_treatment?({:keyword, treatments}) when is_list(treatments),
-    do: binding_pattern_treatment?(treatments)
-
-  defp binding_pattern_treatment?({:keyed, leading, pairs}),
+  defp binding_position?({:keyed, leading, pairs}),
     do:
-      binding_pattern_treatment?(leading) or
-        Enum.any?(pairs, fn {_key, position} -> binding_pattern_treatment?(position) end)
+      binding_position?(leading) or
+        Enum.any?(pairs, fn {_key, position} -> binding_position?(position) end)
 
-  defp binding_pattern_treatment?(_treatment), do: false
+  defp binding_position?(word), do: Spec.binds?(word)
 end

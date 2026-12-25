@@ -521,16 +521,19 @@ defmodule Mutare.Transform.Bindings do
   defp position(arg, {:keyed, _, _} = treatment, scope, later),
     do: keyword_position(arg, treatment, scope, later)
 
-  # A declared binding position (`destructure/2`'s pattern) binds, whatever its syntax.
-  defp position(arg, :binding_pattern, _scope, _later),
-    do: {arg, BindingFacts.referenced_names(arg), PatternStructure.bound_var_names(arg) != []}
-
-  # A value is walked whenever the callee evaluates it — its nodes are stamped for the
+  # A declared binding position (`destructure/2`'s pattern) binds, whatever its syntax. A
+  # value is walked whenever the callee evaluates it — its nodes are stamped for the
   # selectors analysis puts in them; what it does not read as a value is not walked.
   defp position(arg, word, scope, later) do
-    case Spec.evaluation(word) do
-      evaluation when evaluation in [:eager, :lazy] -> walk(arg, scope, later)
-      :opaque -> opaque(arg)
+    case {Spec.binds?(word), Spec.evaluation(word)} do
+      {true, _evaluation} ->
+        {arg, BindingFacts.referenced_names(arg), PatternStructure.bound_var_names(arg) != []}
+
+      {false, evaluation} when evaluation in [:eager, :lazy] ->
+        walk(arg, scope, later)
+
+      {false, :opaque} ->
+        opaque(arg)
     end
   end
 

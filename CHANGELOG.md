@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Such a mutant was dropped as poison when it failed to compile; one that compiled ran and
   was reported. No host is consulted in a guard. Only an adapter that hosts a macro used in
   a guard sees fewer mutants.
+- A positional keyword route (`{:keyword, [...]}`) on a call in a guard gives each value its
+  treatment. Core used to read the whole list as guard code: a value routed `:raw` or
+  `:hosted` was mutated, and so was an argument that is no keyword list, which such a route
+  leaves as written. Only an adapter whose macro is used in a guard sees fewer mutants.
 
 ## [0.6.2] - 2026-12-25
 

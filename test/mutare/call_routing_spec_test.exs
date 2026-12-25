@@ -5,6 +5,8 @@ defmodule Mutare.CallRouting.SpecGrammarTest do
 
   alias Mutare.CallRouting.{ArgumentRoutes, Call, Registry, Spec}
 
+  doctest Spec
+
   describe "the call-level :skip" do
     test "is accepted bare and reported by skip?/1 and routing/2" do
       spec = Spec.new(Mixpanel, :track, 3, :skip)
@@ -213,23 +215,33 @@ defmodule Mutare.CallRouting.SpecGrammarTest do
     end
   end
 
-  describe "what a word means — expression?/1, evaluation/1, syntax?/1" do
-    test "every treatment has all three answers" do
+  describe "what a word means — expression?/1, evaluation/1, syntax?/1, binds?/1, adapter?/1" do
+    test "every treatment has every answer" do
       meanings =
         for word <- Spec.treatments() do
-          {word, Spec.expression?(word), Spec.evaluation(word), Spec.syntax?(word)}
+          {word, Spec.expression?(word), Spec.evaluation(word), Spec.syntax?(word),
+           Spec.binds?(word), Spec.adapter?(word)}
         end
 
       assert meanings == [
-               {:expression, true, :eager, false},
-               {:lazy_expression, true, :lazy, false},
-               {:interior, false, :eager, false},
-               {:raw, false, :opaque, true},
-               {:pattern, false, :opaque, false},
-               {:binding_pattern, false, :opaque, false},
-               {:hosted, false, :opaque, true},
-               {:interpolated, false, :opaque, false}
+               {:expression, true, :eager, false, false, false},
+               {:lazy_expression, true, :lazy, false, false, false},
+               {:interior, false, :eager, false, false, false},
+               {:raw, false, :opaque, true, false, false},
+               {:pattern, false, :opaque, false, false, false},
+               {:binding_pattern, false, :opaque, false, true, false},
+               {:hosted, false, :opaque, true, false, true},
+               {:interpolated, false, :opaque, false, false, true}
              ]
+    end
+
+    test "a route is adapter-grade where one of its words is" do
+      for word <- Spec.treatments() do
+        assert Spec.adapter_graded?(Spec.new(M, :f, 1, word)) == Spec.adapter?(word)
+
+        assert Spec.adapter_graded?(Spec.new(M, :f, 1, [[:raw, key: word]])) ==
+                 Spec.adapter?(word)
+      end
     end
 
     test "the answers agree with each other" do
@@ -242,23 +254,34 @@ defmodule Mutare.CallRouting.SpecGrammarTest do
 
         # What core analyzes as an expression, the callee evaluates as one.
         if Spec.expression?(word), do: assert(Spec.evaluation(word) in [:eager, :lazy])
+
+        # What binds is a pattern: not the callee's syntax, and nothing core reads as a value.
+        if Spec.binds?(word) do
+          refute Spec.syntax?(word)
+          assert Spec.evaluation(word) == :opaque
+        end
       end
     end
 
     test "a :hosted stamped with its hosts means what the word means" do
       stamped = {:hosted, [SomeHost]}
 
-      assert {Spec.expression?(stamped), Spec.evaluation(stamped), Spec.syntax?(stamped)} ==
-               {Spec.expression?(:hosted), Spec.evaluation(:hosted), Spec.syntax?(:hosted)}
+      for question <- questions() do
+        assert question.(stamped) == question.(:hosted)
+      end
     end
 
     test "nothing else has a meaning to default to" do
       # The call-level word, a word outside the vocabulary, and the keyword positions, which
       # `Mutare.Transform.KeywordRouting` reads into words.
       for other <- [:skip, :bogus, nil, {:keyword, [:raw]}, {:keyed, :raw, [limit: :expression]}],
-          question <- [&Spec.expression?/1, &Spec.evaluation/1, &Spec.syntax?/1] do
+          question <- questions() do
         assert_raise KeyError, fn -> question.(other) end
       end
+    end
+
+    defp questions do
+      [&Spec.expression?/1, &Spec.evaluation/1, &Spec.syntax?/1, &Spec.binds?/1, &Spec.adapter?/1]
     end
   end
 

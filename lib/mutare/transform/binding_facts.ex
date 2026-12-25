@@ -131,17 +131,15 @@ defmodule Mutare.Transform.BindingFacts do
 
   @doc """
   The bindings guaranteed to escape one argument of a routed call, read as its `treatment`
-  says: a `:binding_pattern`'s pattern names, a keyword treatment's pairs by their own
-  treatments, and otherwise by the word's evaluation (`Mutare.CallRouting.Spec.evaluation/1`)
-  — an eager value's bindings (`:expression`, `:interior`), and nothing from a position the
-  callee evaluates at its discretion or does not read as a value.
+  says: a keyword treatment's pairs by their own treatments, the pattern names of a position
+  the route declares binding (`Mutare.CallRouting.Spec.binds?/1`), and otherwise by the
+  word's evaluation (`Mutare.CallRouting.Spec.evaluation/1`) — an eager value's bindings
+  (`:expression`, `:interior`), and nothing from a position the callee evaluates at its
+  discretion or does not read as a value.
   """
   @spec argument_bindings(Macro.t(), term()) :: [atom()]
   def argument_bindings(arg, treatment),
     do: arg |> argument_bindings_for(treatment, %{}) |> Enum.uniq()
-
-  defp argument_bindings_for(arg, :binding_pattern, _context),
-    do: PatternStructure.bound_var_names(arg)
 
   defp argument_bindings_for(arg, {:keyed, _, _} = treatment, context),
     do: keyword_bindings(arg, treatment, context)
@@ -150,9 +148,10 @@ defmodule Mutare.Transform.BindingFacts do
     do: keyword_bindings(arg, treatment, context)
 
   defp argument_bindings_for(arg, word, context) do
-    case Spec.evaluation(word) do
-      :eager -> bound_names(arg, context)
-      evaluation when evaluation in [:lazy, :opaque] -> []
+    case {Spec.binds?(word), Spec.evaluation(word)} do
+      {true, _evaluation} -> PatternStructure.bound_var_names(arg)
+      {false, :eager} -> bound_names(arg, context)
+      {false, evaluation} when evaluation in [:lazy, :opaque] -> []
     end
   end
 
@@ -344,16 +343,15 @@ defmodule Mutare.Transform.BindingFacts do
 
   defp bound(names), do: Enum.map(names, &{:bound, &1})
 
-  defp declared_position_names(arg, :binding_pattern),
-    do: bound(PatternStructure.bound_var_names(arg))
-
   defp declared_position_names(arg, {:keyword, _} = treatment),
     do: declared_keyword_names(arg, treatment)
 
   defp declared_position_names(arg, {:keyed, _, _} = treatment),
     do: declared_keyword_names(arg, treatment)
 
-  defp declared_position_names(_arg, _treatment), do: []
+  defp declared_position_names(arg, word) do
+    if Spec.binds?(word), do: bound(PatternStructure.bound_var_names(arg)), else: []
+  end
 
   defp declared_keyword_names(arg, treatment) do
     case KeywordRouting.decode(arg, treatment) do

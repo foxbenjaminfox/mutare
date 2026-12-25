@@ -18712,17 +18712,25 @@ mutant that failed to compile there would have been dropped as poison. The route
 found and fixed separately while this was in progress ("At module level a route can only
 withhold"), by naming the words that withhold there.
 
-Taken: `Mutare.CallRouting.Spec` holds one table, a row per word, each row stating three
+Taken: `Mutare.CallRouting.Spec` holds one table, a row per word, each row stating five
 answers — `expression?/1` (offered whole and descended), `evaluation/1` (`:eager`, `:lazy`,
-`:opaque`) and `syntax?/1` (kept as written by Resolve, so by everyone). `treatments/0` is
-the table's keys, and a row missing an answer fails to compile, so a word cannot be added
-without all three. The functions raise for anything that is not a word. Each reader keeps its
-own walk and its own clauses for the words it treats specially (`:interior`'s strip,
-`:interpolated`'s pin, `:binding_pattern`'s names), and its last clause asks `Spec` in place
-of defaulting; `Routed`'s takes syntax as written and an expression as runtime, and raises
-for a word that is neither. The module-level router keeps the one word it withholds for a
-reason of its own, `:interpolated` (it has no pinned delivery), and asks `syntax?/1` for
-`:raw` and `:hosted`.
+`:opaque`), `syntax?/1` (kept as written by Resolve, so by everyone), `binds?/1` (a pattern
+whose names the call binds in the caller's scope) and `adapter?/1` (refused in
+configuration). `treatments/0` is the table's keys, and a row missing an answer fails to
+compile, so a word cannot be added without all five. The functions raise for anything that
+is not a word. Each reader keeps its own walk and its own clauses for the words it treats
+specially (`:interior`'s strip, `:interpolated`'s pin), and its last clause asks `Spec` in
+place of defaulting; `Routed`'s takes syntax as written and an expression as runtime, and
+raises for a word that is neither. The module-level router keeps the one word it withholds
+for a reason of its own, `:interpolated` (it has no pinned delivery), and asks `syntax?/1`
+for `:raw` and `:hosted`.
+
+`binds?/1` and `adapter?/1` came second. Three binding readers and the quote walk each named
+`:binding_pattern` and answered "binds nothing" for the rest, and `Spec.adapter_graded?/1`
+named `:hosted` and `:interpolated` and answered "user-tier" for the rest. Neither default
+was wrong for a word that exists. Each would have been for the next one: a second binding
+word would be read as binding nothing, and a second adapter-grade word accepted from
+configuration.
 
 The walkers stay separate for the reason they did under `KeywordRouting`: what a pass does
 with an eager value or a syntax region is its own, and only the fact is shared.
@@ -18737,13 +18745,13 @@ Behaviour moved in two places, both toward as-written. A `:hosted` position in a
 no longer mutated by core (pinned in `transform_call_skip_test.exs`). A bare `:hosted`,
 which `RouteStamp` always rewrites to `{:hosted, hosts}` before a stamp reader sees it,
 would now be kept as written by `Resolve.Arguments`, `SelfCalls` and `Tag`, where it used
-to fall through to the walk. Nothing else moved: `bench/transform_diff.sh` against the
-parent commit reports 6120 identical snapshots.
+to fall through to the walk.
 
-Left: `Tag` still does not decode a positional `{:keyword, …}` route. It now says so in a
-clause of its own; in a guard the list is walked, `:raw` values included. That is a position
-shape rather than a word, and the fix is a call to `KeywordRouting.decode/2`, as the
-module-level router makes. `Spec.adapter_graded?/1` still names the adapter-grade
-words in private clauses ending in a default; the tier could be a fourth column. And
-`BindingFacts.declared_position_names/2` still answers "no names" for every word but
-`:binding_pattern`, the one word that declares any.
+`Tag` had the same fault one level up: it did not decode a positional `{:keyword, …}`
+route. It walked the whole list as guard code, so a value routed `:raw` or `:hosted` was
+mutated, and so was an argument that is no keyword list, which Resolve keeps as written
+under such a route. It now asks `KeywordRouting.decode/2`, as the module-level router does
+(pinned in the same test file).
+
+Nothing else moved: `bench/transform_diff.sh` against the parent commit reports 6123
+identical snapshots.

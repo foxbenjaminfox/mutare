@@ -121,9 +121,9 @@ stages are the whole game. Each entry is a one-line role + the moduledoc to read
     walkers stay separate on purpose — NOTES "Keyword routes choose treatments once, without
     sharing a walker", "Which parts of a quote run is one reading, checked against Elixir".
     What a routing *word* means is shared the same way, by `Mutare.CallRouting.Spec`'s table
-    (`expression?/1`, `evaluation/1`, `syntax?/1`): a pass names a word only for what it
-    alone does with it, and asks `Spec` about the rest — never a list of words, never a
-    catch-all clause. NOTES "What a routing word means has one owner".
+    (`expression?/1`, `evaluation/1`, `syntax?/1`, `binds?/1`, `adapter?/1`): a pass names a
+    word only for what it alone does with it, and asks `Spec` about the rest — never a list
+    of words, never a catch-all clause. NOTES "What a routing word means has one owner".
   - **`ModulePlan` / `FunctionPlan` / `Candidate.*`** — the IR: statements classified into items,
     liftable clause groups, and one typed struct per legal mutation kind, each holding what
     it executes beside the `Candidate.Report` built with it (what its Site records).

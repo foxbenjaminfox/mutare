@@ -287,7 +287,8 @@ defmodule Mutare.Transform.Tag do
   # key's position; the container is offered (or not) by the leading treatment, and the keys and
   # unnamed values take the leading treatment's descendant reading (`:interior` reads as
   # `:expression` one level down — the container is the node it withholds). A non-keyword
-  # argument takes the leading treatment alone, as in the body. Of the other words, the
+  # argument takes the leading treatment alone, as in the body. A positional keyword route
+  # is read through `KeywordRouting` the same way. Of the other words, the
   # callee's syntax (`Spec.syntax?/1` — `:raw`, `:hosted`) is left as written, and the rest
   # is the ordinary walk: what a guard holds is a guard expression, whatever a route calls
   # it, so `:pattern`/`:binding_pattern` and `:interpolated` have no meaning of their own here.
@@ -297,13 +298,7 @@ defmodule Mutare.Transform.Tag do
   defp tag_routed_arg(arg, {:keyed, leading, _} = treatment, acc, mutators) do
     case KeywordRouting.decode(arg, treatment) do
       {:pairs, pairs, rewrap} ->
-        {pairs, acc} =
-          Enum.map_reduce(pairs, acc, fn {{key, key_treatment}, {value, value_treatment}}, acc ->
-            {key, acc} = tag_routed_arg(key, key_treatment, acc, mutators)
-            {value, acc} = tag_routed_arg(value, value_treatment, acc, mutators)
-            {{key, value}, acc}
-          end)
-
+        {pairs, acc} = tag_routed_pairs(pairs, acc, mutators)
         offer_container(rewrap.(pairs), leading, acc, mutators)
 
       {:whole, fallback} ->
@@ -311,12 +306,29 @@ defmodule Mutare.Transform.Tag do
     end
   end
 
-  # A positional keyword route is not decoded here, as it never has been: the list is walked.
-  defp tag_routed_arg(arg, {:keyword, _treatments}, acc, mutators),
-    do: tag_walk(arg, acc, mutators)
+  # A positional keyword route: each value by its own treatment, the keys and the list
+  # itself left as written — and an argument that is no keyword list, too.
+  defp tag_routed_arg(arg, {:keyword, _treatments} = treatment, acc, mutators) do
+    case KeywordRouting.decode(arg, treatment) do
+      {:pairs, pairs, rewrap} ->
+        {pairs, acc} = tag_routed_pairs(pairs, acc, mutators)
+        {rewrap.(pairs), acc}
+
+      {:whole, fallback} ->
+        tag_routed_arg(arg, fallback, acc, mutators)
+    end
+  end
 
   defp tag_routed_arg(arg, word, acc, mutators) do
     if Spec.syntax?(word), do: {arg, acc}, else: tag_walk(arg, acc, mutators)
+  end
+
+  defp tag_routed_pairs(pairs, acc, mutators) do
+    Enum.map_reduce(pairs, acc, fn {{key, key_treatment}, {value, value_treatment}}, acc ->
+      {key, acc} = tag_routed_arg(key, key_treatment, acc, mutators)
+      {value, acc} = tag_routed_arg(value, value_treatment, acc, mutators)
+      {{key, value}, acc}
+    end)
   end
 
   # The keyword container's own offer, by the leading treatment. Only the Sourceror-wrapped
