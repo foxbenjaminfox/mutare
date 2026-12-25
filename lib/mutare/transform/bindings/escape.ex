@@ -11,20 +11,15 @@ defmodule Mutare.Transform.Bindings.Escape do
   #   * `unvouched` — neither exporting nor trapping it is faithful, and something reads it
   #     after.
   #
-  # `incoming` and `fresh` share no name. `incoming` is in the order the names are written,
-  # `fresh` in the order they are bound. `exported` is the two together, in the order
-  # written: what a selector exports whose every branch evaluates the expression whole. A
-  # selector whose branches differ exports `incoming`, then the `fresh` names every branch
-  # binds. (The two orders are what each exporter has always written; the export tuple is
-  # built and matched from one list, so neither order means anything.)
+  # `incoming` and `fresh` share no name, and together they are what a selector exports:
+  # `incoming`, then the `fresh` names every one of its branches binds.
 
   @type t :: %__MODULE__{
           incoming: [atom()],
           fresh: [atom()],
-          unvouched: [atom()],
-          exported: [atom()]
+          unvouched: [atom()]
         }
 
-  @enforce_keys [:incoming, :fresh, :unvouched, :exported]
+  @enforce_keys [:incoming, :fresh, :unvouched]
   defstruct @enforce_keys
 end

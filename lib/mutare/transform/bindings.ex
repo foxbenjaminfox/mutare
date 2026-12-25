@@ -134,26 +134,20 @@ defmodule Mutare.Transform.Bindings do
       source lets out.
 
   Every other name `expression` may write stays trapped in the branch that binds it.
-  `exported` lists the incoming and fresh names together (`Mutare.Transform.Bindings.Escape`).
   """
   @spec escape(Stamp.t(), Macro.t()) :: Escape.t()
   def escape(%Stamp{} = stamp, expression) do
     escaping = BindingFacts.expression_bindings(expression)
     matched = BindingFacts.matched_names(expression)
-    written = Enum.uniq(matched ++ escaping)
-
-    incoming = Enum.filter(written, &incoming?(stamp, &1))
-    fresh = Enum.filter(escaping, &(read_after?(stamp, &1) and not incoming?(stamp, &1)))
 
     %Escape{
-      incoming: incoming,
-      fresh: fresh,
+      incoming: (matched ++ escaping) |> Enum.uniq() |> Enum.filter(&incoming?(stamp, &1)),
+      fresh: Enum.filter(escaping, &(read_after?(stamp, &1) and not incoming?(stamp, &1))),
       unvouched:
         Enum.filter(
           matched,
           &(&1 not in escaping and unvouchable?(stamp, &1) and read_after?(stamp, &1))
-        ),
-      exported: Enum.filter(written, &(&1 in incoming or &1 in fresh))
+        )
     }
   end
 

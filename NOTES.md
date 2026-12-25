@@ -18677,13 +18677,14 @@ re-homed `MacroPattern` branch's fixed export tuple (the gate), and what a pipe'
 already exported (`outer_exports/4`, whose catch-all is the closure application rather
 than the original call).
 
-`Escape` carries one field more than the rule needs, `exported`: `incoming` and `fresh`
-together in the order written, which is the order the structural match's exporter has
-always used, where the ordinary selector's writes `incoming` first and `fresh` in the
-order bound. The order means nothing — the tuple is built and matched from one list — but
-`incoming ++ fresh` there moved 912 of 6,122 snapshots, all in the order of an export
-tuple, and a refactor whose differential is not empty has to be argued for instead of
-checked. Dropping the field is open to whoever accepts that one moved differential.
+One order came with it. The structural match's exporter wrote the incoming and fresh
+names interleaved, in the order written; the ordinary selector's writes `incoming` first,
+then `fresh` in the order bound. Both now write the second. The order means nothing — the
+tuple is built and matched from one list — but the metamutant moves: 912 of 6,122
+snapshots differ from the previous revision, every differing line a reordering of an
+export tuple's names and nothing else (checked line by line, as token multisets). A first
+cut kept the old order in a fourth field, `exported`, and its differential was
+byte-identical; the field existed for that alone and was dropped.
 
 Not taken: folding the walk's private `{bound, conflicts, uncertain}` scope into the
 struct (it is the stamp less `later`, threaded through every clause of the walk; the tuple
@@ -18692,5 +18693,4 @@ there is internal and positional on purpose), and a constructor that checks `bou
 a stamp that did not come from them or from `Stamp.unstamped/0`).
 
 Tests: `transform/bindings_escape_test.exs` pins each way out against a hand-written
-stamp. The transform differential against the previous revision is byte-identical over
-6,122 snapshots.
+stamp.

@@ -388,7 +388,7 @@ defmodule Mutare.Transform.Analyze.MatchPatterns do
     existing = export |> export_vars() |> MapSet.new(fn {name, _meta, _ctx} -> name end)
 
     extra =
-      escape.exported
+      (escape.incoming ++ escape.fresh)
       |> Enum.reject(&MapSet.member?(existing, &1))
       |> Enum.map(&{&1, [], nil})
 

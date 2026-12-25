@@ -77,7 +77,7 @@ defmodule Mutare.Transform.BindingsEscapeTest do
   end
 
   test "a possible write nothing reads after, or of a name nothing doubts, stays trapped" do
-    empty = %Escape{incoming: [], fresh: [], unvouched: [], exported: []}
+    empty = %Escape{incoming: [], fresh: [], unvouched: []}
 
     assert escape(lazy("p = 1"), uncertain: [:p]) == empty
     assert escape(lazy("p = 1"), bound: [:p], conflicts: [:p]) == empty
@@ -95,13 +95,6 @@ defmodule Mutare.Transform.BindingsEscapeTest do
     expression = {:{}, [], [parse("p = 1"), parse("q = 2"), lazy("r = 3"), parse("s = 4")]}
 
     assert %Escape{incoming: [:p], fresh: [:q], unvouched: [:r]} =
-             escape(expression, bound: [:p], uncertain: [:r], later: [:p, :q, :r])
-  end
-
-  test "the incoming and the fresh are exported together, in the order written" do
-    expression = {:{}, [], [parse("q = 2"), parse("p = 1"), lazy("r = 3"), parse("s = 4")]}
-
-    assert %Escape{incoming: [:p], fresh: [:q], exported: [:q, :p]} =
              escape(expression, bound: [:p], uncertain: [:r], later: [:p, :q, :r])
   end
 
