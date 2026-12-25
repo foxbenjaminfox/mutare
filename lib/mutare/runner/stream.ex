@@ -8,10 +8,10 @@ defmodule Mutare.Runner.Stream do
   # uncontended re-run that settles a provisional streamed `:timeout` (`:confirm_timeouts`).
   # `deadline/1` reads the budget once, as the phase begins. Both passes take the
   # `Mutare.Runner.RunCtx` — the partition pool, deadline, hooks, and options all ride there — and
-  # return results in source order. The stream flags an early stop. Confirmation
-  # names the ids still pending when the budget ran out.
+  # return results in source order. The stream says which condition stopped it, if either did.
+  # Confirmation names the ids still pending when the budget ran out.
 
-  alias Mutare.{Duration, Options, Result}
+  alias Mutare.{Duration, Options, Result, Run}
   alias Mutare.Runner.{MutantRun, Partitions, RunCtx}
 
   # An accepted verdict is a Result. Only runs still awaiting confirmation
@@ -21,8 +21,8 @@ defmodule Mutare.Runner.Stream do
   # Run every site concurrently (one partition slot per lane) and collect in source order,
   # reporting each accepted result — stopping early at the Nth survivor (`--max-survivors`) or
   # when a task launched after the wall-clock budget elapsed (`--time-budget`) skips its real
-  # run, whichever comes first. Returns `{results, stopped_early?}`.
-  @spec stream_and_collect(RunCtx.t(), [Mutare.Site.t()]) :: {[collected()], boolean()}
+  # run, whichever comes first. Returns `{results, stopped}`: `:complete` where every site ran.
+  @spec stream_and_collect(RunCtx.t(), [Mutare.Site.t()]) :: {[collected()], Run.stopped()}
   def stream_and_collect(%RunCtx{options: %Options{} = options} = ctx, sites) do
     # Set once the survivor cap is reached or the launch deadline has elapsed: tasks that start
     # *after* it skip their real run, letting the collector **drain** the rest of the stream cheaply
@@ -98,7 +98,8 @@ defmodule Mutare.Runner.Stream do
   # a task reports that it skipped because the wall-clock budget had elapsed (`--time-budget`) —
   # whichever fires first — then signal `capped` (so tasks not yet started skip — see
   # `stream_and_collect/2`) and **drain the rest** rather than halting. Returns
-  # `{results_in_source_order, stopped_early?}`.
+  # `{results_in_source_order, stopped}`, naming the condition this collector saw first — the
+  # one place that can tell the two apart, so nothing downstream infers it.
   #
   # Every accepted result is reported *here*, as the collector takes it, never in the worker that
   # produced it: only the collector knows whether a result survives the cap, so a worker-side report
@@ -121,27 +122,27 @@ defmodule Mutare.Runner.Stream do
   # teardown from racing a dying subprocess. See NOTES "Early stop: survivor cap and time budget".
   defp collect_until_stop(stream, %RunCtx{options: %Options{} = options} = ctx, capped) do
     {acc, _survivors, stopped} =
-      Enum.reduce(stream, {[], 0, false}, fn
-        # A task that skipped because the cap was already set — discard. If the collector has not
-        # already observed the trigger, this was the time-budget task that first noticed the expired
-        # launch deadline, so the reported prefix is partial.
-        {:ok, :capped}, {acc, survivors, stopped} ->
-          {acc, survivors, stopped or :atomics.get(capped, 1) == 1}
+      Enum.reduce(stream, {[], 0, :complete}, fn
+        # A task that skipped its run. The survivor cap is set here, together with `stopped`, so
+        # a skip this collector meets before any stop is a task that found the launch deadline
+        # expired: the budget stopped the run, and the reported prefix is partial.
+        {:ok, :capped}, {acc, survivors, :complete} ->
+          {acc, survivors, :time_budget}
 
-        # An in-flight straggler that finished its real run after the cap — drain but discard,
-        # keeping the reported set to exactly the mutants evaluated before the stop.
-        {:ok, _result}, {acc, survivors, true} ->
-          {acc, survivors, true}
+        # Past the stop: a later skip, or an in-flight straggler that finished its real run —
+        # drain but discard, keeping the reported set to exactly the mutants evaluated before it.
+        {:ok, _discarded}, {_acc, _survivors, stopped} = state when stopped != :complete ->
+          state
 
-        {:ok, %MutantRun{result: result} = run}, {acc, survivors, false} ->
+        {:ok, %MutantRun{result: result} = run}, {acc, survivors, :complete} ->
           acc = [accept(ctx, run) | acc]
           survivors = survivors + survivor_count(result)
 
           if stop_now?(survivors, options.max_survivors) do
             :atomics.put(capped, 1, 1)
-            {acc, survivors, true}
+            {acc, survivors, :max_survivors}
           else
-            {acc, survivors, false}
+            {acc, survivors, :complete}
           end
       end)
 

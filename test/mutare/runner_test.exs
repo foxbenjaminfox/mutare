@@ -237,7 +237,7 @@ defmodule Mutare.RunnerTest do
     } do
       assert {:ok, run} = Mutare.run(project, sandbox: sandbox, mutators: @probe)
 
-      assert run.stopped_early == false
+      assert run.stopped == :complete
       assert Enum.count(run.results, &(&1.status == :survived)) >= 2
     end
 
@@ -248,7 +248,7 @@ defmodule Mutare.RunnerTest do
       assert {:ok, run} =
                Mutare.run(project, sandbox: sandbox, mutators: @probe, max_survivors: 1)
 
-      assert run.stopped_early == true
+      assert run.stopped == :max_survivors
       # Exactly the cap: the first survivor in source order triggers the stop.
       assert Enum.count(run.results, &(&1.status == :survived)) == 1
       # The run halted before testing every mutant, so the score is over a prefix.
@@ -297,7 +297,7 @@ defmodule Mutare.RunnerTest do
                  time_budget: "1s"
                )
 
-      assert run.stopped_early == true
+      assert run.stopped == :time_budget
       assert length(run.results) < Mutare.Schema.count(run.schema)
     end
 
@@ -358,7 +358,7 @@ defmodule Mutare.RunnerTest do
 
       started = Agent.get(starts, fn ids -> Enum.reverse(ids) end)
 
-      assert run.stopped_early == true
+      assert run.stopped == :time_budget
       assert Mutare.Schema.count(run.schema) >= 8
       assert length(started) <= 3
       assert Enum.max(started) <= 3
@@ -410,7 +410,7 @@ defmodule Mutare.RunnerTest do
 
       assert Agent.get(starts, & &1) == 1
       assert [%Result{status: :timeout}] = run.results
-      assert run.stopped_early == true
+      assert run.stopped == :time_budget
     end
 
     test "does not mark a budgeted run partial when every mutant was evaluated" do
@@ -447,7 +447,7 @@ defmodule Mutare.RunnerTest do
 
       assert Mutare.Schema.count(run.schema) == 1
       assert length(run.results) == 1
-      assert run.stopped_early == false
+      assert run.stopped == :complete
     end
 
     test "never reports a result the survivor cap discarded" do
@@ -507,7 +507,7 @@ defmodule Mutare.RunnerTest do
 
       %{started: started, reported: reported} = Agent.get(seen, & &1)
 
-      assert run.stopped_early == true
+      assert run.stopped == :max_survivors
       assert [%Result{status: :survived, site: %{id: 1}}] = run.results
 
       # The second lane launched alongside mutant 1, so at least one run past the cap really

@@ -289,7 +289,7 @@ defmodule Mutare.RerunTest do
         sandbox: paths.sandbox,
         baseline_ms: 1,
         uncertain_kills: MapSet.new(uncertain),
-        stopped_early: length(results) < length(schema.sites)
+        stopped: if(length(results) < length(schema.sites), do: :max_survivors, else: :complete)
       }
 
       :ok = Rerun.record(progress, run)

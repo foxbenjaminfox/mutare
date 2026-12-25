@@ -4,7 +4,7 @@ defmodule Mutare.CLI.EventLog do
   # happens, in the format `Mutare.Report.Events` documents (and builds). The task opens it
   # before the scan, so a previous run's events are gone by the time anyone could mistake them
   # for this run's; `observe/3` hooks it into the runner's `:reporter` and `:on_phase`; and the
-  # task ends it with one `finish` event — `finished/3`, `unchanged/1`, `failed/3` or
+  # task ends it with one `finish` event — `finished/2`, `unchanged/1`, `failed/3` or
   # `interrupted/1` — after which it writes nothing, so `finish` is the last line even when a
   # SIGTERM's `finish` races the results still arriving from the runner.
   #
@@ -14,8 +14,7 @@ defmodule Mutare.CLI.EventLog do
 
   use GenServer
 
-  alias Mutare.{Options, Result, Run, Schema}
-  alias Mutare.CLI.Outcome
+  alias Mutare.{Result, Run, Schema}
   alias Mutare.Report.Events
   alias Mutare.Run.Context
 
@@ -51,12 +50,12 @@ defmodule Mutare.CLI.EventLog do
   end
 
   @doc "Writes the `finish` event of a run that returned `run`."
-  @spec finished(GenServer.server(), Run.t(), Options.t()) :: :ok
-  def finished(log, %Run{} = run, %Options{} = options) do
+  @spec finished(GenServer.server(), Run.t()) :: :ok
+  def finished(log, %Run{} = run) do
     finish(
       log,
       Events.finish(
-        Outcome.stop_reason(run, options),
+        run.stopped,
         Schema.count(run.schema),
         Enum.frequencies_by(run.results, & &1.status)
       )

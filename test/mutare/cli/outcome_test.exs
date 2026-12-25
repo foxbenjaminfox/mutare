@@ -28,7 +28,7 @@ defmodule Mutare.CLI.OutcomeTest do
       results: [%Result{site: @site, status: :killed, partition: 2, duration_ms: 1}],
       sandbox: "unused",
       baseline_ms: 1,
-      stopped_early: false,
+      stopped: :complete,
       broken_partitions: broken_partitions
     }
   end
@@ -95,6 +95,66 @@ defmodule Mutare.CLI.OutcomeTest do
   test "without one, the same run passes the gate", %{tmp_dir: tmp_dir} do
     options = Options.new(reporters: [{:json, Path.join(tmp_dir, "r.json")}], min_score: 50)
     capture_io(fn -> assert Outcome.report(run([]), options, nil) == :ok end)
+  end
+
+  # The note names the cause the run recorded. With both caps set, neither the survivor count
+  # nor the configured budget says which one stopped it.
+  describe "the note of a run that stopped early" do
+    @both [reporters: [], max_survivors: 1, time_budget: "10m"]
+
+    defp stopped_run(stopped, statuses, mutants) do
+      sites = for id <- 1..mutants, do: %{@site | id: id}
+
+      results =
+        for {site, status} <- Enum.zip(sites, statuses) do
+          %Result{site: site, status: status, partition: 1, duration_ms: 1}
+        end
+
+      %Run{
+        schema: %Schema{sites: sites, sources: %{"lib/a.ex" => "a + b"}},
+        results: results,
+        sandbox: "unused",
+        baseline_ms: 1,
+        stopped: stopped
+      }
+    end
+
+    defp note(run, options) do
+      capture_io(:stderr, fn -> assert Outcome.report(run, Options.new(options), nil) == :ok end)
+    end
+
+    test "a survivor cap reached at the last mutant does not blame the time budget" do
+      note = note(stopped_run(:max_survivors, [:killed, :survived], 2), @both)
+
+      assert note =~ "stopped after finding 1 survivor (--max-survivors 1); evaluated 2 of 2"
+      refute note =~ "time budget"
+    end
+
+    test "a budget that ran out during confirmation is named, however many survived" do
+      note = note(stopped_run(:time_budget, [:survived, :timeout], 2), @both)
+
+      assert note =~ "stopped on reaching the time budget (--time-budget 10m); evaluated 2 of 2"
+      assert note =~ "may include unconfirmed timeouts"
+      refute note =~ "--max-survivors"
+    end
+
+    test "a budget that stopped the stream leaves a partial set" do
+      note = note(stopped_run(:time_budget, [:killed], 3), @both)
+
+      assert note =~ "stopped on reaching the time budget (--time-budget 10m); evaluated 1 of 3"
+      assert note =~ "over this partial set"
+    end
+
+    test "a skipped gate is named only where one is configured" do
+      run = stopped_run(:max_survivors, [:survived], 3)
+
+      assert note(run, @both) =~ "over this partial set.\n"
+      assert note(run, [min_score: 80] ++ @both) =~ ", so CI gates were not applied."
+    end
+
+    test "a complete run has no note" do
+      assert note(stopped_run(:complete, [:killed, :survived], 2), @both) == ""
+    end
   end
 
   # `--no-keep-sandbox` runs in a different directory, so it cannot reset the kept one: the

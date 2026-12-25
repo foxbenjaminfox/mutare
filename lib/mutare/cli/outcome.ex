@@ -218,11 +218,7 @@ defmodule Mutare.CLI.Outcome do
   # skip it. A rerun that left out earlier kills is partial the other way: its
   # score counts the survivors and none of those kills, so the gates are held
   # back from it too. One that left none out tested the whole selection, and is gated.
-  defp finish_run(%Run{stopped_early: true} = run, %Options{} = options) do
-    IO.puts(:stderr, early_stop_note(run, options))
-  end
-
-  defp finish_run(%Run{stopped_early: false} = run, %Options{} = options) do
+  defp finish_run(%Run{stopped: :complete} = run, %Options{} = options) do
     case Rerun.carried(run.schema) do
       0 ->
         gate(run.results, options, run.broken_partitions)
@@ -231,6 +227,10 @@ defmodule Mutare.CLI.Outcome do
         if ci_gates_configured?(options), do: IO.puts(:stderr, rerun_gate_note(carried))
         :ok
     end
+  end
+
+  defp finish_run(%Run{} = run, %Options{} = options) do
+    IO.puts(:stderr, early_stop_note(run, options))
   end
 
   # The reports and the `--rerun` summary already say the score is a rerun's. This says
@@ -242,55 +242,41 @@ defmodule Mutare.CLI.Outcome do
 
   # The partial-run note for an early stop: why it stopped, how much of the candidate
   # set was evaluated, and — only when a CI gate was configured — that gates were
-  # skipped because the result set is partial.
-  defp early_stop_note(run, %Options{} = options) do
+  # skipped because the result set is partial. The cause is the run's own (`Run.stopped`):
+  # with both caps set, neither the survivor count nor the configured budget tells which fired.
+  defp early_stop_note(%Run{} = run, %Options{} = options) do
     evaluated = length(run.results)
     total = Schema.count(run.schema)
-    cause = stop_cause(stop_reason(run, options), run, options)
 
-    "stopped #{cause}; evaluated #{evaluated} of #{total} " <>
-      "mutant#{CLI.plural(total)}. " <> score_scope_note(evaluated, total, options)
+    "stopped #{stop_cause(run, options)}; evaluated #{evaluated} of #{total} " <>
+      "mutant#{CLI.plural(total)}. " <> score_scope_note(run.stopped, evaluated, total, options)
   end
 
-  defp score_scope_note(evaluated, total, %Options{} = options) when evaluated < total do
+  defp score_scope_note(_stopped, evaluated, total, %Options{} = options)
+       when evaluated < total do
     "The mutation score above is over this partial set" <> gate_skipped_note(options)
   end
 
-  defp score_scope_note(_evaluated, _total, %Options{time_budget: budget} = options)
-       when is_binary(budget) do
+  # The budget stops the stream only by skipping a mutant, so one that left every mutant
+  # evaluated ran out during timeout confirmation.
+  defp score_scope_note(:time_budget, _evaluated, _total, %Options{} = options) do
     "The mutation score above may include unconfirmed timeouts because the time budget " <>
       "was reached during timeout confirmation" <> gate_skipped_note(options)
   end
 
-  defp score_scope_note(_evaluated, _total, %Options{} = options) do
+  # The cap was reached at the last mutant.
+  defp score_scope_note(:max_survivors, _evaluated, _total, %Options{} = options) do
     "The mutation score above is over this stopped run" <> gate_skipped_note(options)
   end
 
-  @doc false
-  # Why the per-mutant phase stopped. The survivor cap stops the loop the instant the count
-  # reaches the limit and discards later stragglers, so `survivors >= max_survivors` on a survivor
-  # stop (a timeout the sequential re-run confirms as a survivor can push the count past it) —
-  # when both caps are set and the count is short of the limit, the wall-clock budget must have
-  # fired. (The final clause is unreachable given `stopped_early`, but keeps the answer total.)
-  @spec stop_reason(Run.t(), Options.t()) :: :complete | :max_survivors | :time_budget
-  def stop_reason(%Run{stopped_early: false}, _options), do: :complete
-
-  def stop_reason(%Run{results: results}, %Options{max_survivors: n, time_budget: budget}) do
-    cond do
-      is_integer(n) and survivors(results) >= n -> :max_survivors
-      is_binary(budget) -> :time_budget
-      true -> :max_survivors
-    end
-  end
-
-  defp survivors(results), do: Enum.count(results, &(&1.status == :survived))
-
-  defp stop_cause(:max_survivors, run, %Options{max_survivors: n}) do
-    survivors = survivors(run.results)
+  # The survivor cap stops the stream the instant the count reaches the limit, and a timeout
+  # the sequential re-run then confirms as a survivor can push the count past it.
+  defp stop_cause(%Run{stopped: :max_survivors, results: results}, %Options{max_survivors: n}) do
+    survivors = Enum.count(results, &(&1.status == :survived))
     "after finding #{survivors} survivor#{CLI.plural(survivors)} (--max-survivors #{n})"
   end
 
-  defp stop_cause(:time_budget, _run, %Options{time_budget: budget}),
+  defp stop_cause(%Run{stopped: :time_budget}, %Options{time_budget: budget}),
     do: "on reaching the time budget (--time-budget #{budget})"
 
   defp gate_skipped_note(%Options{} = options) do

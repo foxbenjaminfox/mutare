@@ -1,7 +1,7 @@
 defmodule Mutare.CLI.EventLogTest do
   use ExUnit.Case, async: true
 
-  alias Mutare.{Options, Result, Run, Schema, Site}
+  alias Mutare.{Result, Run, Schema, Site}
   alias Mutare.CLI.EventLog
   alias Mutare.Run.Context
 
@@ -92,10 +92,10 @@ defmodule Mutare.CLI.EventLogTest do
       results: [result(1), result(2, :survived)],
       sandbox: tmp_dir,
       baseline_ms: 1,
-      stopped_early: true
+      stopped: :max_survivors
     }
 
-    :ok = EventLog.finished(log, run, Options.new(max_survivors: 1))
+    :ok = EventLog.finished(log, run)
 
     assert %{
              "event" => "finish",

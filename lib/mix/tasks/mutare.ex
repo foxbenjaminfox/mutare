@@ -804,7 +804,7 @@ defmodule Mix.Tasks.Mutare do
           Outcome.report(run, options, scope, fn ->
             PartialReport.complete(partial, fn ->
               Rerun.record(progress, run)
-              if events, do: EventLog.finished(events, run, options)
+              if events, do: EventLog.finished(events, run)
             end)
           end)
         end,

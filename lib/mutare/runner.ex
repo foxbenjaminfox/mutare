@@ -30,7 +30,7 @@ defmodule Mutare.Runner do
 
   Two conditions can stop the per-mutant loop before every mutant runs, whichever fires first. `:max_survivors` (`--max-survivors`) stops once that many survivors (`:survived` results) have surfaced — useful for finding and fixing a few concrete test gaps at a time. `:time_budget` (`--time-budget`, a duration string like `"10m"` parsed by `Mutare.Duration`) stops once that much wall-clock elapses in the per-mutant phase — a "see what I can get in ten minutes" run. The clock starts as the phase begins (compile/baseline/probe are not charged against it) and is checked just before a task announces and launches a real mutant run, so ordered result buffering cannot hide an expired budget and allow more mutants to start.
 
-  Unlike `:max_mutants` (a `Mutare.Schema` cap on candidate *sites*), both leave every mutant compiled in — only the *run* halts early. The per-mutant stream is consumed `ordered: true`, so a survivor stop is deterministic: the Nth streamed survivor in source order, regardless of which worker finished first. Later timeout confirmations may reveal more survivors, so the final count can exceed N. (A time-budget stop is not deterministic — it depends on how far the run got.) Runs already in flight when either condition trips are *drained* (not killed), so the sandbox teardown never races a live `mix` subprocess. If the budget elapses after every mutant has already launched, the result set is still complete unless the budget also prevents a provisional timeout from being confirmed. Otherwise the returned run carries `stopped_early`; on an early stop the harness-error abort guard is skipped (the score is already budget-limited or a partial prefix — the Mix task notes it and skips the `--min-score` gate too), since aborting would discard the very survivors the user asked to find.
+  Unlike `:max_mutants` (a `Mutare.Schema` cap on candidate *sites*), both leave every mutant compiled in — only the *run* halts early. The per-mutant stream is consumed `ordered: true`, so a survivor stop is deterministic: the Nth streamed survivor in source order, regardless of which worker finished first. Later timeout confirmations may reveal more survivors, so the final count can exceed N. (A time-budget stop is not deterministic — it depends on how far the run got.) Runs already in flight when either condition trips are *drained* (not killed), so the sandbox teardown never races a live `mix` subprocess. If the budget elapses after every mutant has already launched, the result set is still complete unless the budget also prevents a provisional timeout from being confirmed. Otherwise the returned run's `:stopped` names the condition (`t:Mutare.Run.stopped/0`); on an early stop the harness-error abort guard is skipped (the score is already budget-limited or a partial prefix — the Mix task notes it and skips the `--min-score` gate too), since aborting would discard the very survivors the user asked to find.
 
   ## Per-worker partitioning (DB isolation)
 
@@ -200,7 +200,7 @@ defmodule Mutare.Runner do
   `:baseline_retries`, `:kill_runs`, `:confirm_timeouts`, `:harness_retries`,
   `:max_harness_error_rate`, and `:max_survivors` options. When
   `:max_survivors` stops the run early, the returned run has
-  `stopped_early: true`.
+  `stopped: :max_survivors`.
   """
   @spec run_with_schema(Schema.t(), Path.t(), Context.t() | Options.t() | keyword()) ::
           {:ok, run()} | error()
@@ -509,7 +509,7 @@ defmodule Mutare.Runner do
           on_phase: on_phase
         }
 
-        {results, stopped_early} = Stream.stream_and_collect(ctx, schema.sites)
+        {results, stopped} = Stream.stream_and_collect(ctx, schema.sites)
         {results, unconfirmed} = Stream.confirm_timeouts(ctx, results)
         contradicted = MutantRun.contradicted_kills(ctx, results)
 
@@ -523,7 +523,7 @@ defmodule Mutare.Runner do
           results: results,
           sandbox: sandbox,
           baseline_ms: prepared.baseline_ms,
-          stopped_early: stopped_early or MapSet.size(unconfirmed) > 0,
+          stopped: stopped(stopped, unconfirmed),
           recovery: recovery,
           broken_partitions: broken_partitions,
           uncertain_kills: unchecked |> MapSet.union(unconfirmed) |> MapSet.union(contradicted)
@@ -968,18 +968,26 @@ defmodule Mutare.Runner do
       "#{file} in the suite of #{ran_by}, but Mutare read it as a test of " <>
         Enum.join(owners, ", ")
 
-  # A complete run applies the harness-error abort guard; an early stop
-  # (`--max-survivors`) skips it. Aborting on an early stop would discard the very
-  # survivors the user asked us to find — and the run is already flagged
-  # `stopped_early` (the Mix task notes it and skips the `--min-score` gate).
-  defp finalize_run(%Run{stopped_early: true} = run, _options), do: {:ok, run}
+  # Why the per-mutant phase ended, from what stopped the stream and the timeouts confirmation
+  # left pending. Only an expired budget leaves one pending, so a stream that ran every mutant
+  # and then could not confirm them all was stopped by the budget. A stream already stopped
+  # keeps its cause: the first condition to fire is the one recorded.
+  defp stopped(:complete, unconfirmed),
+    do: if(Enum.empty?(unconfirmed), do: :complete, else: :time_budget)
 
-  defp finalize_run(%Run{stopped_early: false} = run, %Options{} = options) do
+  defp stopped(stream_stop, _unconfirmed), do: stream_stop
+
+  # A complete run applies the harness-error abort guard; an early stop skips it. Aborting
+  # on an early stop would discard the very survivors the user asked us to find — and the
+  # run says it stopped (the Mix task notes it and skips the `--min-score` gate).
+  defp finalize_run(%Run{stopped: :complete} = run, %Options{} = options) do
     case harness_error_guard(run.results, options) do
       :ok -> {:ok, run}
       {:error, _reason, _detail} = error -> error
     end
   end
+
+  defp finalize_run(%Run{} = run, _options), do: {:ok, run}
 
   # Announce the baseline phase, then run it. A thin wrapper so the `:baseline`
   # notification fires immediately before `Baseline.run/4` inside the `with`

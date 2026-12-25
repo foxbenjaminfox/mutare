@@ -5152,7 +5152,8 @@ collector (a discarded straggler is never reported, so the live tally can no lon
 
 **Early stop is exploratory, not CI.** A stopped run tested only a *prefix* of the
 mutants, so its score is over a partial denominator (and artificially low — we stopped
-*because* survivors piled up). The run is flagged `stopped_early`; on that flag the runner
+*because* survivors piled up). The run says so (`Run.stopped`, once the boolean `stopped_early` —
+"A run records why it stopped"); on that the runner
 **skips the harness-error abort guard** (aborting would throw away the very survivors the
 user asked for), and `Mix.Tasks.Mutare` **skips the CI gates** (`--min-score`,
 `--max-no-coverage`, `--fail-on-poisoned`, `--fail-on-harness-error`), printing a note
@@ -18506,3 +18507,34 @@ text as an argument, and would parenthesize the first.
 Tests: `source_patch_parens_test.exs`, the keyword `do:` cases of "a replacement that needs
 parentheses where it lands gets them", and the `:parenthesized_keyword_call` operand of
 `SourcePatchGenerators`.
+
+### A run records why it stopped `[fixed]` (2026-12-25)
+
+`Run.stopped_early` was a boolean, and the CLI worked the cause back out of it twice:
+`Outcome.stop_reason/2` from the survivor count and the configured caps (for the stderr note
+and the `--events` `finish` line), and `score_scope_note/3` from `evaluated == total` and
+whether a budget was configured. With both `--max-survivors` and `--time-budget` set, neither
+reading holds. A cap reached at the last mutant was noted as stopped by the cap *and* as left
+with unconfirmed timeouts by the budget, which may have had hours to run. A stream that ended
+one survivor short, whose first confirmed timeout survived and whose next the budget left
+unconfirmed, was reported as `max_survivors`, the count having reached the cap afterwards.
+
+Taken: `Run.stopped :: :complete | :max_survivors | :time_budget`, said where it is known.
+`Runner.Stream`'s collector is the one place that can tell the two apart: it sets the survivor
+cap itself, so a skipped task it meets before any stop found the launch deadline expired. The
+runner adds the one cause the stream cannot see, a complete stream whose confirmation the
+budget cut short. `stop_reason/2` is gone, and the note and the `finish` event read the field.
+
+The first condition to fire is the one recorded. A survivor stop whose timeouts the budget
+then leaves unconfirmed stays `:max_survivors`; `uncertain_kills` names those timeouts, as it
+does after any stop.
+
+Not taken: keeping `stopped_early` beside the new field for a release. Two fields that can
+disagree are what this removed, and a caller reading the old one fails with a `KeyError`
+naming it.
+
+Left as it was: a cap reached at the very last mutant still counts as a stop (no gates, no
+harness-error guard), though nothing was skipped.
+
+Tests: "the note of a run that stopped early" in `cli/outcome_test.exs`, and the early-stop
+cases of `runner_test.exs`, which now assert the cause.

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Mutare.Run` has `:stopped` in place of the boolean `:stopped_early`. It is `:complete`,
+  `:max_survivors` or `:time_budget`, the condition that ended the per-mutant phase. Code
+  that read `run.stopped_early` reads `run.stopped != :complete` instead.
+
+### Fixed
+
+- A run with both `--max-survivors` and `--time-budget` names the one that stopped it. The
+  note on stderr and the `stopped` field of the `--events` `finish` line were worked out
+  from the survivor count, so a budget that ran out during timeout confirmation was
+  reported as `max_survivors` once a confirmed timeout had brought the count to the cap,
+  and a cap reached at the last mutant was noted as leaving unconfirmed timeouts.
+
 ## [0.6.2] - 2026-12-25
 
 ### Added

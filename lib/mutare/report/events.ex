@@ -71,12 +71,12 @@ defmodule Mutare.Report.Events do
   bumps `version`.
   """
 
-  alias Mutare.{Result, Schema, Score, Site}
+  alias Mutare.{Result, Run, Schema, Score, Site}
   alias Mutare.Report.HarnessDiagnostic
   alias Mutare.Result.Status
 
   @typedoc "Why a run stopped, as a `finish` event names it."
-  @type stopped :: :complete | :max_survivors | :time_budget | :sigterm
+  @type stopped :: Run.stopped() | :sigterm
 
   # The `start` event.
   @doc false
