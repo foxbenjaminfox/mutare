@@ -57,8 +57,11 @@ defmodule Mutare.CoverageTest do
       test_names: %{},
       loaded_files: %{},
       test_modules: %{},
+      excluded: %{},
+      miscounted: %{},
       unrecorded: [],
       suites: %{},
+      times: %{},
       unnarrowable: %{}
     }
 
@@ -86,8 +89,11 @@ defmodule Mutare.CoverageTest do
           "test/b_test.exs" => ["Elixir.BTest"],
           "test/c_test.exs" => []
         },
+        excluded: %{},
+        miscounted: %{},
         unrecorded: [],
         suites: %{"." => ["test"]},
+        times: %{},
         unnarrowable: %{"apps/a" => :respelled}
       }
 
@@ -135,7 +141,9 @@ defmodule Mutare.CoverageTest do
     end
 
     @tag :tmp_dir
-    test "reads each file's excluded test names; a dump without them knows none", %{tmp_dir: dir} do
+    test "reads each file's excluded test names; a dump that lists no file knows none", %{
+      tmp_dir: dir
+    } do
       path = Path.join(dir, "dump.terms")
       excluded = %{"test/a_test.exs" => ["test service"], "test/b_test.exs" => []}
       File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :excluded, excluded)))
@@ -170,11 +178,9 @@ defmodule Mutare.CoverageTest do
       File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :times, times)))
       assert {:ok, %Coverage{times: ^times}} = Coverage.read_dump(path)
 
-      # No suite kept the helper among its formatters, or a helper older than the times.
-      for untimed <- [Map.put(empty_dump(), :times, %{}), Map.delete(empty_dump(), :times)] do
-        File.write!(path, :erlang.term_to_binary(untimed))
-        assert {:ok, %Coverage{times: nil}} = Coverage.read_dump(path)
-      end
+      # No suite kept the helper among its formatters.
+      File.write!(path, :erlang.term_to_binary(Map.put(empty_dump(), :times, %{})))
+      assert {:ok, %Coverage{times: nil}} = Coverage.read_dump(path)
 
       for bad <- [
             %{files: %{"test/a_test.exs" => -1}, run_ms: 40},
@@ -334,7 +340,10 @@ defmodule Mutare.CoverageTest do
             {"wholefile-element-not-an-id", %{aggregate: ok, wholefile: %{nil => [nil]}}},
             {"by_file-nested-id-not-an-id",
              %{aggregate: ok, by_file: %{"test/a_test.exs" => %{nil => [1, :two]}}}},
-            {"by_file-is-a-struct", %{aggregate: ok, by_file: MapSet.new([1])}}
+            {"by_file-is-a-struct", %{aggregate: ok, by_file: MapSet.new([1])}},
+            # `binary_to_term/1` builds an improper list as readily as a proper one.
+            {"group-an-improper-list", %{aggregate: %{nil => [1 | 2]}}},
+            {"names-an-improper-list", %{suites: %{"." => ["test" | "lib"]}}}
           ] do
         path = Path.join(dir, "nested_#{label}.terms")
         File.write!(path, :erlang.term_to_binary(Map.merge(empty_dump(), fields)))

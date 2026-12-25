@@ -67,14 +67,14 @@ defmodule Mutare.Coverage do
     * `:excluded` — `%{test_file => [test names]}`: the tests each suite's filters
       excluded, for every file of a suite where the helper's reading of those filters
       adds up to ExUnit's own count of excluded tests. A file of any other suite is
-      absent, as is every file in an older dump.
+      absent.
     * `:miscounted` — `%{test_file => {derived, counted}}`: the files of a suite where
       it did not add up, with the helper's count and ExUnit's (`nil` if it gave none).
 
   `Mutare.Runner.CoverageProbe` reconciles them all. A valid empty aggregate means
   no emitted mutant was covered. The helper writes an explicit error if any
   capture table is missing, so lost capture data cannot masquerade as zero hits,
-  and it always writes all eleven required keys — a dump missing one is malformed, not a
+  and it always writes every key named here — a dump missing one is malformed, not a
   partial capture, and is rejected like any other wrong shape.
 
   Three more keys name files and directories rather than ids. `:unrecorded` lists the test
@@ -189,6 +189,8 @@ defmodule Mutare.Coverage do
 
   @unnarrowable [:inherited_filters, :respelled]
 
+  @bad_shape {:error, :bad_shape}
+
   @enforce_keys [
     :aggregate,
     :by_file,
@@ -198,10 +200,12 @@ defmodule Mutare.Coverage do
     :test_names,
     :loaded_files,
     :test_modules,
+    :excluded,
     :suites,
+    :times,
     :unnarrowable
   ]
-  defstruct @enforce_keys ++ [excluded: %{}, times: nil]
+  defstruct @enforce_keys
 
   @doc """
   Read and decode the probe's coverage dump at `path`.
@@ -220,9 +224,7 @@ defmodule Mutare.Coverage do
   def read_dump(path, report_ids \\ nil) do
     with {:ok, binary} <- File.read(path),
          {:ok, decoded} <- decode(binary),
-         :ok <- valid_shape(decoded),
-         :ok <- recorded(decoded.unrecorded),
-         {:ok, coverage} <- translate(decoded, report_ids) do
+         {:ok, coverage} <- parse(decoded, lookup(report_ids)) do
       {:ok, coverage}
     else
       {:error, {:unrecorded_tests, files}} = error ->
@@ -233,230 +235,17 @@ defmodule Mutare.Coverage do
 
         error
 
+      {:error, :bad_shape} = error ->
+        Logger.warning("coverage dump has unexpected shape (#{path}), falling back to run-all")
+        error
+
       {:error, reason} ->
         Logger.warning(
           "coverage dump unusable (#{path}), falling back to run-all: #{inspect(reason)}"
         )
 
         {:error, reason}
-
-      :bad_shape ->
-        Logger.warning("coverage dump has unexpected shape (#{path}), falling back to run-all")
-        {:error, :bad_shape}
     end
-  end
-
-  defp recorded([]), do: :ok
-  defp recorded([_ | _] = files), do: {:error, {:unrecorded_tests, files}}
-
-  # Flatten each namespace group back to runtime identities and, given an index, convert those to
-  # report ids — every id-bearing field together, into the `MapSet`s the runner consumes. A
-  # missing identity is uncertainty, never an absent hit: the first one stops the translation
-  # with `{:error, {:unknown_runtime_id, id}}`, and the runner falls back to running every
-  # mutant.
-  defp translate(decoded, report_ids) do
-    lookup = lookup(report_ids)
-
-    with {:ok, aggregate} <- id_set(decoded.aggregate, lookup),
-         {:ok, unlabeled} <- id_set(decoded.unlabeled, lookup),
-         {:ok, wholefile} <- id_set(decoded.wholefile, lookup),
-         {:ok, by_file} <- map_values(decoded.by_file, &id_set(&1, lookup)),
-         {:ok, by_test} <- names_by_id(decoded.by_test, lookup),
-         {:ok, test_names} <- map_values(decoded.test_names, &names_by_id(&1, lookup)) do
-      {:ok,
-       %__MODULE__{
-         aggregate: aggregate,
-         by_file: by_file,
-         unlabeled: unlabeled,
-         by_test: by_test,
-         wholefile: wholefile,
-         test_names: test_names,
-         loaded_files: decoded.loaded_files,
-         test_modules:
-           Map.new(decoded.test_modules, fn {file, modules} -> {file, MapSet.new(modules)} end),
-         excluded: excluded(decoded),
-         suites: decoded.suites,
-         times: times(decoded),
-         unnarrowable: decoded.unnarrowable
-       }}
-    end
-  end
-
-  defp times(decoded) do
-    case Map.get(decoded, :times, %{}) do
-      %{files: _, run_ms: _} = times -> times
-      _untimed -> nil
-    end
-  end
-
-  # A file of a suite that did not add up has no known exclusions, whatever else names it.
-  defp excluded(decoded) do
-    known =
-      Map.new(Map.get(decoded, :excluded, %{}), fn {file, names} -> {file, MapSet.new(names)} end)
-
-    miscounted =
-      Map.new(Map.get(decoded, :miscounted, %{}), fn {file, {derived, counted}} ->
-        {file, {:miscounted, derived, counted}}
-      end)
-
-    Map.merge(known, miscounted)
-  end
-
-  # The identity translation: report ids through the index, or the runtime identities as
-  # recorded when there is none. Returns `{:ok, id}` or `:error` for an identity the index lacks.
-  defp lookup(nil), do: &{:ok, &1}
-  defp lookup(report_ids), do: &Map.fetch(report_ids, &1)
-
-  # A namespace-grouped id collection → `{:ok, MapSet}` of translated ids.
-  defp id_set(grouped, lookup) do
-    grouped
-    |> Enum.flat_map(fn {namespace, locals} -> Enum.map(locals, &runtime_id(namespace, &1)) end)
-    |> translate_all(lookup)
-    |> case do
-      {:ok, ids} -> {:ok, MapSet.new(ids)}
-      error -> error
-    end
-  end
-
-  # The per-test attribution — `%{namespace => %{local => names}}` — flattened to
-  # `%{id => MapSet(names)}` with every id translated.
-  defp names_by_id(by_test, lookup) do
-    entries =
-      for {namespace, names_by_local} <- by_test,
-          {local, names} <- names_by_local,
-          do: {runtime_id(namespace, local), MapSet.new(names)}
-
-    with {:ok, ids} <- translate_all(Enum.map(entries, &elem(&1, 0)), lookup) do
-      {:ok, ids |> Enum.zip(Enum.map(entries, &elem(&1, 1))) |> Map.new()}
-    end
-  end
-
-  # Translate every identity (order preserved), or stop at the first the index lacks.
-  defp translate_all(runtime_ids, lookup) do
-    Enum.reduce_while(runtime_ids, {:ok, []}, fn runtime_id, {:ok, acc} ->
-      case lookup.(runtime_id) do
-        {:ok, id} -> {:cont, {:ok, [id | acc]}}
-        :error -> {:halt, {:error, {:unknown_runtime_id, runtime_id}}}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
-  end
-
-  # Apply `fun` (returning `{:ok, value} | {:error, _}`) to each value of `map`, stopping at the
-  # first error.
-  defp map_values(map, fun) do
-    Enum.reduce_while(map, {:ok, %{}}, fn {key, value}, {:ok, acc} ->
-      case fun.(value) do
-        {:ok, translated} -> {:cont, {:ok, Map.put(acc, key, translated)}}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
-  defp runtime_id(nil, id), do: id
-  defp runtime_id(namespace, id), do: {namespace, id}
-
-  # The decoded payload must be a map carrying all required keys with the field types the rest
-  # of the module assumes (the helper always writes them all — `Mutare.Coverage.HelperTemplate`). A
-  # valid-but-wrong-shaped term (e.g. an atom, or a map missing a key) routes to `:bad_shape` →
-  # the caller's run-all fallback, never a false `:no_coverage` and never an unhandled
-  # `{:ok, term}` crashing the `with`.
-  #
-  # The check goes all the way *into* the collections, not just their outer type, because the
-  # elements are what the rest of the pipeline consumes: `MapSet.new/1` raises
-  # `Protocol.UndefinedError` on a non-enumerable `by_file` value, and a non-binary `by_file` key or
-  # `by_test` name reaches `mix test` argv in `Mutare.Runner.CoverageProbe` (`"test:" <> name`
-  # raises on a non-binary). Either would escape `read_dump/1` as an exception, contradicting the
-  # documented `{:error, _}` contract. The traversal is O(dump) and runs once, right after a full
-  # instrumented suite — free next to what it guards.
-  defp valid_shape(
-         %{
-           aggregate: aggregate,
-           by_file: by_file,
-           unlabeled: unlabeled,
-           by_test: by_test,
-           wholefile: wholefile,
-           test_names: test_names,
-           loaded_files: loaded_files,
-           test_modules: test_modules,
-           unrecorded: unrecorded,
-           suites: suites,
-           unnarrowable: unnarrowable
-         } = dump
-       ) do
-    if grouped_ids?(aggregate) and
-         map_of?(Map.get(dump, :excluded, %{}), &is_binary/1, &names?/1) and
-         map_of?(Map.get(dump, :miscounted, %{}), &is_binary/1, &counts?/1) and
-         times?(Map.get(dump, :times, %{})) and
-         map_of?(test_names, &is_binary/1, &grouped?(&1, fn tests -> test_ids?(tests) end)) and
-         map_of?(loaded_files, &is_binary/1, &is_binary/1) and
-         map_of?(test_modules, &is_binary/1, &names?/1) and
-         grouped_ids?(unlabeled) and
-         grouped_ids?(wholefile) and
-         map_of?(by_file, &is_binary/1, &grouped_ids?/1) and
-         placed?(by_file, test_modules) and
-         grouped?(by_test, &names?/1) and
-         names?(unrecorded) and
-         map_of?(suites, &is_binary/1, &names?/1) and
-         map_of?(unnarrowable, &is_binary/1, &(&1 in @unnarrowable)),
-       do: :ok,
-       else: :bad_shape
-  end
-
-  defp valid_shape({:error, {:missing_coverage_table, _table} = reason}), do: {:error, reason}
-  defp valid_shape(_other), do: :bad_shape
-
-  # Ids arrive grouped under the file namespace a schema build recorded them with, or under `nil` for
-  # a standalone transform's integers. Baseline zero is never a recorded mutant.
-  defp grouped_ids?(grouped), do: map_of?(grouped, &namespace?/1, &ids?/1)
-
-  defp namespace?(namespace), do: is_nil(namespace) or (is_binary(namespace) and namespace != "")
-
-  defp id?(id), do: is_integer(id) and id > 0
-
-  # Every file that covered something did so through a test module the dump names. A
-  # selection's files are `by_file`'s, and a mutant's run of one is checked against its
-  # modules (`Mutare.Sandbox.Command.ran_selection?/3`): a file with none would be checked
-  # against nothing.
-  defp placed?(by_file, test_modules),
-    do: Enum.all?(Map.keys(by_file), &match?([_ | _], Map.get(test_modules, &1)))
-
-  defp ids?(list), do: is_list(list) and Enum.all?(list, &id?/1)
-
-  defp names?(list), do: list_of?(list, &is_binary/1)
-
-  defp test_ids?(list),
-    do: list_of?(list, &match?({mod, name} when is_binary(mod) and is_binary(name), &1))
-
-  defp list_of?(list, element?), do: is_list(list) and Enum.all?(list, element?)
-
-  defp times?(%{files: files, run_ms: run_ms} = times) when map_size(times) == 2,
-    do: ms?(run_ms) and map_of?(files, &is_binary/1, &ms?/1)
-
-  defp times?(times), do: times == %{}
-
-  defp ms?(ms), do: is_integer(ms) and ms >= 0
-
-  defp counts?({derived, counted}),
-    do:
-      is_integer(derived) and derived >= 0 and
-        (is_nil(counted) or (is_integer(counted) and counted >= 0))
-
-  defp counts?(_other), do: false
-
-  # `%{namespace => %{local id => entries}}`, as the per-test attributions are grouped.
-  defp grouped?(map, entries?),
-    do: map_of?(map, &namespace?/1, fn by_id -> map_of?(by_id, &id?/1, entries?) end)
-
-  # `Map.to_list/1` rather than enumerating `map` directly: a struct is a map, and enumerating one
-  # that implements `Enumerable` (a `MapSet`, say) yields bare elements the `{k, v}` clause would
-  # crash on. Expanding the struct to its fields instead lets it fail the key check like any other
-  # wrong shape.
-  defp map_of?(map, key?, value?) do
-    is_map(map) and Enum.all?(Map.to_list(map), fn {k, v} -> key?.(k) and value?.(v) end)
   end
 
   # `:erlang.binary_to_term` raises on a truncated/garbage payload — turn that
@@ -466,4 +255,218 @@ defmodule Mutare.Coverage do
   rescue
     error -> {:error, error}
   end
+
+  # The identity translation: report ids through the index, or the runtime identities as
+  # recorded when there is none. Returns `{:ok, id}` or `:error` for an identity the index lacks.
+  defp lookup(nil), do: &{:ok, &1}
+  defp lookup(report_ids), do: &Map.fetch(report_ids, &1)
+
+  # The dump is parsed, not checked and then read: each parser below takes a term of the
+  # payload and returns `{:ok, value}` — the value `t:t/0` holds, ids translated through
+  # `lookup` — or the `{:error, reason}` that `read_dump/2` returns, and nothing reads the
+  # payload but through one. So a field is built from exactly what was found well-formed,
+  # by the one traversal that found it so; the first error stops the parse.
+  #
+  # The payload must be a map carrying every key (the helper always writes them all —
+  # `Mutare.Coverage.HelperTemplate`); any other term, or a map missing a key, is
+  # `:bad_shape` → the caller's run-all fallback, never a false `:no_coverage`. A parser
+  # goes all the way *into* its collection, because the elements are what the rest of the
+  # pipeline consumes: `MapSet.new/1` raises on a non-enumerable, and a non-binary file or
+  # test name would reach `mix test` argv in `Mutare.Runner.CoverageProbe`. Either would
+  # escape `read_dump/2` as an exception, contradicting its `{:error, _}` contract. The
+  # traversal is O(dump) and runs once, right after a full instrumented suite.
+  #
+  # `unrecorded` is read first: a dump that names any file is incomplete whatever else it
+  # holds. An identity the index lacks is uncertainty, never an absent hit: it is
+  # `{:unknown_runtime_id, id}`, and the runner falls back to running every mutant.
+  defp parse(
+         %{
+           aggregate: aggregate,
+           by_file: by_file,
+           unlabeled: unlabeled,
+           by_test: by_test,
+           wholefile: wholefile,
+           test_names: test_names,
+           loaded_files: loaded_files,
+           test_modules: test_modules,
+           excluded: excluded,
+           miscounted: miscounted,
+           unrecorded: unrecorded,
+           suites: suites,
+           times: times,
+           unnarrowable: unnarrowable
+         },
+         lookup
+       ) do
+    with :ok <- recorded(unrecorded),
+         {:ok, aggregate} <- id_set(aggregate, lookup),
+         {:ok, unlabeled} <- id_set(unlabeled, lookup),
+         {:ok, wholefile} <- id_set(wholefile, lookup),
+         {:ok, test_modules} <-
+           map_of(test_modules, &name/1, &name_set/1),
+         {:ok, by_file} <- map_of(by_file, &placed(&1, test_modules), &id_set(&1, lookup)),
+         {:ok, by_test} <- entries_by_id(by_test, &name/1, lookup),
+         {:ok, test_names} <-
+           map_of(test_names, &name/1, fn by_id -> entries_by_id(by_id, &test_id/1, lookup) end),
+         {:ok, loaded_files} <- map_of(loaded_files, &name/1, &name/1),
+         {:ok, known} <- map_of(excluded, &name/1, &name_set/1),
+         {:ok, miscounted} <- map_of(miscounted, &name/1, &miscount/1),
+         {:ok, suites} <- map_of(suites, &name/1, &names/1),
+         {:ok, times} <- times(times),
+         {:ok, unnarrowable} <- map_of(unnarrowable, &name/1, &unnarrowable/1) do
+      {:ok,
+       %__MODULE__{
+         aggregate: aggregate,
+         by_file: by_file,
+         unlabeled: unlabeled,
+         by_test: by_test,
+         wholefile: wholefile,
+         test_names: test_names,
+         loaded_files: loaded_files,
+         test_modules: test_modules,
+         # A file of a suite that did not add up has no known exclusions, whatever else
+         # names it.
+         excluded: Map.merge(known, miscounted),
+         suites: suites,
+         times: times,
+         unnarrowable: unnarrowable
+       }}
+    end
+  end
+
+  defp parse({:error, {:missing_coverage_table, _table} = reason}, _lookup), do: {:error, reason}
+  defp parse(_other, _lookup), do: @bad_shape
+
+  # The test files and helpers that ran before recording began must be none.
+  defp recorded(unrecorded) do
+    case names(unrecorded) do
+      {:ok, []} -> :ok
+      {:ok, files} -> {:error, {:unrecorded_tests, files}}
+      error -> error
+    end
+  end
+
+  # A file, module, directory or test name.
+  defp name(name) when is_binary(name), do: {:ok, name}
+  defp name(_other), do: @bad_shape
+
+  defp names(list), do: list_of(list, &name/1)
+
+  defp name_set(list), do: set_of(list, &name/1)
+
+  # A covering file: one the dump names a test module of. A selection's files are
+  # `by_file`'s, and a mutant's run of one is checked against its modules
+  # (`Mutare.Sandbox.Command.ran_selection?/3`): a file with none would be checked against
+  # nothing.
+  defp placed(file, test_modules) do
+    with {:ok, file} <- name(file) do
+      if Enum.empty?(Map.get(test_modules, file, [])), do: @bad_shape, else: {:ok, file}
+    end
+  end
+
+  defp test_id({module, name} = test) when is_binary(module) and is_binary(name), do: {:ok, test}
+  defp test_id(_other), do: @bad_shape
+
+  # A suite's two counts of its excluded tests, as `t:excluded/0` marks its files.
+  defp miscount({derived, counted})
+       when is_integer(derived) and derived >= 0 and
+              (is_nil(counted) or (is_integer(counted) and counted >= 0)),
+       do: {:ok, {:miscounted, derived, counted}}
+
+  defp miscount(_other), do: @bad_shape
+
+  defp unnarrowable(reason) when reason in @unnarrowable, do: {:ok, reason}
+  defp unnarrowable(_other), do: @bad_shape
+
+  # `t:times/0`, or `nil` for the `%{}` of a probe that timed no suite.
+  defp times(%{files: files, run_ms: run_ms} = times) when map_size(times) == 2 do
+    with {:ok, files} <- map_of(files, &name/1, &ms/1),
+         {:ok, run_ms} <- ms(run_ms),
+         do: {:ok, %{files: files, run_ms: run_ms}}
+  end
+
+  defp times(untimed) when untimed == %{}, do: {:ok, nil}
+  defp times(_other), do: @bad_shape
+
+  defp ms(ms) when is_integer(ms) and ms >= 0, do: {:ok, ms}
+  defp ms(_other), do: @bad_shape
+
+  # A namespace-grouped id collection, `%{namespace => [local id]}`, flattened to the
+  # `MapSet` of its translated ids.
+  defp id_set(grouped, lookup) do
+    with {:ok, groups} <-
+           groups(grouped, fn namespace, locals ->
+             list_of(locals, &id(namespace, &1, lookup))
+           end),
+         do: {:ok, groups |> Enum.concat() |> MapSet.new()}
+  end
+
+  # A per-test attribution, `%{namespace => %{local id => [entry]}}`, flattened to
+  # `%{id => MapSet(entries)}` with every id translated.
+  defp entries_by_id(grouped, entry, lookup) do
+    with {:ok, groups} <-
+           groups(grouped, fn namespace, by_local ->
+             pairs(by_local, &id(namespace, &1, lookup), &set_of(&1, entry))
+           end),
+         do: {:ok, groups |> Enum.concat() |> Map.new()}
+  end
+
+  # Ids arrive grouped under the file namespace a schema build recorded them with, or under
+  # `nil` for a standalone transform's integers: each group as `members` parses it, given
+  # its namespace.
+  defp groups(grouped, members) when is_map(grouped) do
+    list_of(Map.to_list(grouped), fn
+      {namespace, group} when is_nil(namespace) or (is_binary(namespace) and namespace != "") ->
+        members.(namespace, group)
+
+      _unnamed ->
+        @bad_shape
+    end)
+  end
+
+  defp groups(_other, _members), do: @bad_shape
+
+  # One recorded identity, translated. Baseline zero is never a recorded mutant.
+  defp id(namespace, local, lookup) when is_integer(local) and local > 0 do
+    runtime_id = if namespace, do: {namespace, local}, else: local
+
+    case lookup.(runtime_id) do
+      {:ok, id} -> {:ok, id}
+      :error -> {:error, {:unknown_runtime_id, runtime_id}}
+    end
+  end
+
+  defp id(_namespace, _other, _lookup), do: @bad_shape
+
+  defp map_of(map, key, value) do
+    with {:ok, pairs} <- pairs(map, key, value), do: {:ok, Map.new(pairs)}
+  end
+
+  # `Map.to_list/1` rather than enumerating `map` directly: a struct is a map, and enumerating one
+  # that implements `Enumerable` (a `MapSet`, say) yields bare elements the `{k, v}` clause would
+  # crash on. Expanding the struct to its fields instead lets it fail the key parser like any
+  # other wrong shape.
+  defp pairs(map, key, value) when is_map(map) do
+    list_of(Map.to_list(map), fn {k, v} ->
+      with {:ok, k} <- key.(k), {:ok, v} <- value.(v), do: {:ok, {k, v}}
+    end)
+  end
+
+  defp pairs(_other, _key, _value), do: @bad_shape
+
+  defp set_of(list, element) do
+    with {:ok, elements} <- list_of(list, element), do: {:ok, MapSet.new(elements)}
+  end
+
+  # Every element parsed, in order, or the first error. Recursing on the cons cell rather
+  # than through `Enum` makes an improper list — which `binary_to_term/1` can produce — a
+  # wrong shape and not a raise.
+  defp list_of(list, element, parsed \\ [])
+  defp list_of([], _element, parsed), do: {:ok, Enum.reverse(parsed)}
+
+  defp list_of([head | tail], element, parsed) do
+    with {:ok, value} <- element.(head), do: list_of(tail, element, [value | parsed])
+  end
+
+  defp list_of(_other, _element, _parsed), do: @bad_shape
 end

@@ -232,8 +232,11 @@ defmodule Mutare.RuntimeIdTest do
 
     # Add the file and directory metadata to every dump written below.
     files = %{
+      excluded: %{},
+      miscounted: %{},
       unrecorded: [],
       suites: %{"." => ["test"]},
+      times: %{},
       unnarrowable: %{}
     }
 
@@ -249,7 +252,9 @@ defmodule Mutare.RuntimeIdTest do
              test_names: %{"test/b_test.exs" => %{17 => MapSet.new([{"Elixir.BTest", "test b"}])}},
              loaded_files: %{"test/a_test.exs" => ".", "test/b_test.exs" => "."},
              test_modules: %{"test/b_test.exs" => MapSet.new(["Elixir.BTest"])},
+             excluded: %{},
              suites: %{"." => ["test"]},
+             times: nil,
              unnarrowable: %{}
            }
 

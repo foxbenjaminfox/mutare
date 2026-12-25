@@ -18594,3 +18594,38 @@ but an init argument is compile-time by the same guess, and `host/2` is not told
 position it is in.
 
 Tests: `transform_call_skip_test.exs`, "on a module-level block macro, …".
+
+### The coverage dump is parsed once, and every key is required (2026-12-25)
+
+`Coverage.read_dump/2` walked the payload twice: `valid_shape/1` answered whether every
+collection was well-formed, and `translate/2` walked the same collections again to build the
+`%Coverage{}`, trusting the first walk. Nothing tied the two together. Each field's shape was
+written down once as a predicate and once as a constructor, and a field the predicate forgot
+would have raised out of the constructor. Three keys (`:excluded`, `:miscounted`, `:times`) were
+also read through `Map.get/3` defaults in both walks, for "an older dump". There is no such
+dump: the helper in the sandbox is the running version's own source, and the probe deletes the
+dump before each attempt (the reason the reader keeps no flat-format fallback either).
+
+Taken: one parse. Each private parser in `Mutare.Coverage` takes a term of the payload and
+returns `{:ok, value}`, the value the struct holds with its ids already translated, or the
+error `read_dump/2` returns; `parse/2` matches all fourteen keys and threads the parsers
+through one `with`. A field is built from what its own traversal found well-formed, so
+there is no second reading to keep in step. `by_file`'s key is parsed as a *placed* file
+(one `test_modules` names a module of), which is what `placed?/2` checked afterwards. The
+struct enforces every field, `excluded` and `times` included, since no dump leaves one out.
+
+Two things follow from walking once. The list parser recurses on the cons cell, so an
+improper list, which `binary_to_term/1` builds as readily as a proper one and on which
+`Enum.all?/2` raised, is `:bad_shape`. And the errors of a dump with more than one defect are
+ordered by field and no longer by kind: `unrecorded` is read first and wins over everything
+(before, a wrong shape anywhere won over it), and a wrong shape and an unknown runtime
+identity are reported in the order the fields are parsed (before, the shape always won).
+Every one of them is a run-all fallback, and a dump that is well-formed reads exactly as
+it did, where unrecorded tests still win over an unknown identity.
+
+Not taken: collecting every field's error to keep "shape before identity". It would walk the
+rest of a dump already known to be unusable, to choose between two messages for a payload
+only a helper bug can write.
+
+Tests: `coverage_test.exs` (`read_dump/1`: every key's absence, the improper lists),
+`runtime_id_test.exs`.

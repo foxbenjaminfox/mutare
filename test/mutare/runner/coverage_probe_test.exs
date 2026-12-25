@@ -159,6 +159,7 @@ defmodule Mutare.Runner.CoverageProbeTest do
           loaded_files: Map.new(for name <- ~w(a b c d), do: {"test/#{name}_test.exs", "."}),
           test_modules: %{},
           suites: %{},
+          times: nil,
           unnarrowable: %{},
           excluded: excluded
         }
