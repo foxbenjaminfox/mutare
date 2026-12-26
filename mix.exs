@@ -31,6 +31,7 @@ defmodule Mutare.MixProject do
     Mutare.Transform.Aliases
     Mutare.Transform.Candidate
     Mutare.Transform.SelectorEmit
+    Mutare.Transform.Claimed
     Mutare.Transform.LiftedEmit
     Mutare.Transform.CleanRegion
     Mutare.Transform.CaseClauseEmit
