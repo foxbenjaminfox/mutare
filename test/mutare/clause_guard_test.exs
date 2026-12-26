@@ -354,6 +354,75 @@ defmodule Mutare.ClauseGuardTest do
     end
   end
 
+  describe "the import witness" do
+    # A guard that renames a bare imported call is compiled beside a witness selector in the
+    # block before the construct (`transform_resolution_poison_test.exs` checks what a hidden
+    # import makes of it). This checks the other half: the selector is dead code, so each
+    # mutant, and the baseline, still runs as its source patch does.
+    test "a witnessed guard mutant runs as its patch does, in every position" do
+      source = """
+      defmodule ClauseGuardWitnessed do
+        import Integer
+
+        def with_clause(x), do: with(n when is_even(n) <- x, do: {:even, n})
+
+        def with_else(x) do
+          with :none <- x do
+            :none
+          else
+            n when is_even(n) -> {:even, n}
+            other -> {:other, other}
+          end
+        end
+
+        def for_clause(xs), do: for(n when is_even(n) <- xs, do: n)
+
+        def for_reduce(xs) do
+          for i <- xs, reduce: 0 do
+            n when is_even(n) -> n + i
+            n -> n
+          end
+        end
+
+        def try_catch(x) do
+          try do
+            throw(x)
+          catch
+            n when is_even(n) -> {:even, n}
+            other -> {:other, other}
+          end
+        end
+
+        def try_else(x) do
+          try do
+            x
+          rescue
+            _ -> :raised
+          else
+            n when is_even(n) -> {:even, n}
+            other -> {:other, other}
+          end
+        end
+      end
+      """
+
+      mutators = [Mutare.Mutators.IntegerCall]
+
+      {meta, _sites} = sites(source, mutators: mutators)
+      assert meta =~ "import Elixir.Integer, only: [is_even: 1]"
+
+      calls =
+        for(fun <- [:with_clause, :with_else, :try_catch, :try_else], x <- [2, 3, :none]) do
+          {fun, [x]}
+        end ++ [for_clause: [[1, 2, 3, 4]], for_reduce: [[1, 2, 3]]]
+
+      patched = Mutare.Test.SourcePatch.assert_patches(source, mutators, calls)
+
+      assert length(patched) == 6
+      assert Enum.all?(patched, &(&1.original_code == "is_even(n)"))
+    end
+  end
+
   defp assert_compiles(meta) do
     assert [{_mod, _bin} | _] = Mutare.Test.Compile.string(meta)
   end
