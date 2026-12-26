@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-26
+
 ### Added
 
 - `context.earlier_instances` tells a mutator listed more than once which entries of its
@@ -24,9 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mix igniter.install mutare` lists `Mutare.Phoenix.LiveView` under `:extensions` for a
   project depending on `phoenix_live_view`, beside its families under `:mutators`. As an
   extension it keeps Mutare out of LiveView's compile-time declarations (`live`,
-  `on_mount`, `attr`, `slot`, `~H`). This needs the release of `mutare_phoenix_live_view`
-  that follows 0.2.2, the first whose front module is an extension; with 0.2.2 or earlier,
-  `mix mutare` refuses the entry.
+  `on_mount`, `attr`, `slot`, `~H`). This needs `mutare_phoenix_live_view` 0.3.0 or later, the
+  first whose front module is an extension; with 0.2.2 or earlier, `mix mutare` refuses
+  the entry.
 
 ### Fixed
 
@@ -1449,7 +1451,8 @@ Initial release.
   any label a mutator declares) to your own functions, with the mutators'
   value-aware reaction: `{MyApp.Http, :get, 2, [{:keyword, :recv_timeout}], :timeout}`.
 
-[Unreleased]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/foxbenjaminfox/mutare/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/foxbenjaminfox/mutare/compare/v0.5.1...v0.6.0
