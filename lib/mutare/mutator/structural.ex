@@ -26,7 +26,9 @@ defmodule Mutare.Mutator.Structural do
       `[]` for an unconfigured mutator;
     * `:config` — the normalized configuration `c:Mutare.Mutator.init/1` returned for
       those options (the options themselves when the mutator has no `init/1`);
-    * `:behaviours` — the enclosing module's `@behaviour` set, as a `MapSet`.
+    * `:behaviours` — the enclosing module's `@behaviour` set, as a `MapSet`;
+    * `:earlier_instances` — the specs of this mutator's module listed before this one, `[]`
+      unless it is listed more than once (see `t:Mutare.Mutator.context/0`).
 
   This gives structural mutators the same configuration channel as
   `c:Mutare.Mutator.mutate/2`, without adding context to the base callback arities.
@@ -34,7 +36,8 @@ defmodule Mutare.Mutator.Structural do
   @type context :: %{
           required(:opts) => term(),
           required(:config) => term(),
-          required(:behaviours) => MapSet.t(module())
+          required(:behaviours) => MapSet.t(module()),
+          required(:earlier_instances) => [Mutare.Mutator.Spec.t()]
         }
 
   @doc """

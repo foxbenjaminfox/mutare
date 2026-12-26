@@ -74,20 +74,24 @@ defmodule Mutare.Mutator.Dispatch do
   end
 
   # Inject the per-spec configuration facts into a callback context: the raw `:opts`, the
-  # `init/1`-normalized `:config`, and the enclosing module's `:behaviours`. The one place
+  # `init/1`-normalized `:config`, the enclosing module's `:behaviours`, and the spec's
+  # `:earlier_instances` (recorded at resolution, `Spec.with_earlier_instances/1`). The one place
   # the spec-derived context keys are named, shared by the node-level (`mutations/3`) and
   # selector-host (`host_targets/3`) paths, and by `structural_context/1`.
   defp put_spec_context(context, %Spec{
          name: name,
          opts: opts,
          config: config,
-         behaviours: behaviours
+         behaviours: behaviours,
+         earlier_instances: earlier_instances
        }) do
-    context
-    |> Map.put(:name, name)
-    |> Map.put(:opts, opts)
-    |> Map.put(:config, config)
-    |> Map.put(:behaviours, behaviours)
+    Map.merge(context, %{
+      name: name,
+      opts: opts,
+      config: config,
+      behaviours: behaviours,
+      earlier_instances: earlier_instances
+    })
   end
 
   # `mutate/2` is the context-aware override; `mutate/1` is the fallback. This keeps the

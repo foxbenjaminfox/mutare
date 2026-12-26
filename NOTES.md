@@ -8545,6 +8545,26 @@ leaves it unset. Naming: this is `Mutare.Run.Context`; the **unrelated** `Mutare
 per-mutant invariants: sandbox/selection/cap/scopes/retries) stays — different struct, similar name,
 aliased `Context` vs `RunCtx` to keep them apart in `Runner`.
 
+- **`context.earlier_instances`: an entry is told the entries of its module before it.** A
+  module listed twice is two independent mutators, so two entries that select the same mutant
+  both record it (`mutare_ecto`'s `repo:`/`as:` split recorded every query mutant under both
+  names). The entries are the mutator's to divide — only it knows which of its options select a
+  mutant — so core supplies the one fact it lacks: what precedes it. Four choices:
+  - *Not `:mutators` on every offer.* That key's absence on an ordinary node is itself the
+    signal that sub-contracting there would double a mutant; a plugin reads it that way.
+  - *The earlier entries, not all of them.* An entry cannot find itself in a list by comparing
+    specs: `:as` names are not unique, and two entries may be equal in every field. Pairing by
+    position (`Spec.with_earlier_instances/1`) makes the second of two equal entries see
+    the first, so "the first entry that takes a mutant keeps it" holds without an identity.
+  - *Recorded on the `Spec` at resolution, not computed in dispatch.* Pairing the list per
+    offered node was tried first, since it cannot go stale; over the 48 built-in specs it cost
+    about twice what the rest of a dispatch does. `Mutators.resolve/1` now records it once
+    (`Spec.with_earlier_instances/1`), and `put_spec_context/2` copies it into every context,
+    the structural one included. The price is a list built without `resolve/1`, which carries
+    none: `Mutare.Test.node_mutations/2`, the one such caller, records it itself.
+  Not taken: core dropping a replacement two entries of one module both produce. It would
+  compare replacements, and two entries may deliver one mutant in different forms (woven by
+  one, rebuilt whole-call by the other, as `mutare_ecto`'s `condition_delivery:` allows).
 - **Plugin-config toolkit: `init/1` + `Mutare.Mutator.Families` (proposal 0003, done).** Two
   additive pieces for family-rich plugins (the motivating case: `mutare_ecto`'s ~410-line hand-rolled
   `Config`). `c:Mutare.Mutator.init/1` parses an instance's options **once**, at `Mutare.Mutator.Spec`

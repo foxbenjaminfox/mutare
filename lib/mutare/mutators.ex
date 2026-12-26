@@ -276,6 +276,7 @@ defmodule Mutare.Mutators do
     mutators
     |> Enum.flat_map(&expand_group/1)
     |> Enum.map(&resolve!/1)
+    |> Spec.with_earlier_instances()
   end
 
   # Expand the `:builtins` group token (as a list entry or `{:builtins, except: ...}`) into

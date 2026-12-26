@@ -92,8 +92,17 @@ defmodule Mutare.Test do
     node = Mutare.AST.parse!(snippet)
 
     for %Mutare.Mutator.Dispatch.Result{node: mutated} <-
-          Mutare.Mutator.Dispatch.mutations(node, List.wrap(mutators)),
+          Mutare.Mutator.Dispatch.mutations(node, instances(mutators)),
         do: Mutare.AST.to_string(mutated)
+  end
+
+  # The specs for a direct dispatch, each told of the entries of its module before it, as the
+  # specs of a resolved `:mutators` list are.
+  defp instances(mutators) do
+    mutators
+    |> List.wrap()
+    |> Enum.map(&Mutare.Mutator.Spec.coerce/1)
+    |> Mutare.Mutator.Spec.with_earlier_instances()
   end
 
   @doc """

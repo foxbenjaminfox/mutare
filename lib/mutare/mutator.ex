@@ -60,7 +60,7 @@ defmodule Mutare.Mutator do
       # .mutare.exs
       [mutators: [:arithmetic, {MyApp.Mutators.MagicNumber, swaps: %{200 => 500}}]]
 
-  The reserved `:as` key changes the recorded family name, allowing the same module to run more than once under distinct names. It is removed before options reach the mutator. See `Mutare.Mutator.Spec`.
+  The reserved `:as` key changes the recorded family name, allowing the same module to run more than once under distinct names. It is removed before options reach the mutator. See `Mutare.Mutator.Spec`. Each entry records what it produces; a mutator whose entries should not record the same mutant twice reads `context.earlier_instances`.
 
   A mutator with a rich option surface implements `c:init/1` to parse and validate its options once, when the instance is resolved — before any file is read — instead of re-reading `context.opts` at every offered node. The value `init/1` returns reaches every context-aware callback as `context.config`; a typo'd option raises at startup, next to Mutare's own option validation. Without `init/1`, `context.config` is the raw options. For the common "which of my families are enabled" option, see `Mutare.Mutator.Families`.
 
@@ -162,14 +162,21 @@ defmodule Mutare.Mutator do
       surface (ordinary and hosted) participates. Absent on ordinary node offers — core fully
       descends an unregistered node itself, so sub-contracting there would produce the same
       mutant twice.
+    * `:earlier_instances` — the `Mutare.Mutator.Spec`s of this mutator's own module listed
+      before this one in `:mutators`, in listed order: `[]` unless the mutator is listed more
+      than once (distinct `:as` names or options). Each entry of a mutator runs on its own and
+      records what it produces, so two entries that produce the same mutant record it twice; a
+      mutator whose entries should divide its mutants between them reads the earlier entries'
+      `config` here and yields what one of them already takes. Recorded on the spec when the
+      `:mutators` list is resolved (`Mutare.Mutator.Spec.with_earlier_instances/1`).
 
   At sub-contract seams the context also carries opaque resolution state. Forward the context
   unchanged to `Mutare.Analyze.expression_mutations/3` so Elixir islands retain their lexical
   environment, call routes and argument marks.
 
   Every key is optional in the type because the base context is empty; dispatch injects the
-  configured options, the normalized configuration, and the behaviour set (and, at the
-  sub-contract seams above, the enabled specs) before calling a mutator.
+  configured options, the normalized configuration, the behaviour set and the earlier
+  instances (and, at the sub-contract seams above, the enabled specs) before calling a mutator.
 
   Nothing here says whether a call was written as a pipe stage: `left |> stage(args)` is
   offered as `stage(left, args)`, the call it is sugar for, so no node is ever one argument
@@ -181,6 +188,7 @@ defmodule Mutare.Mutator do
           optional(:config) => term(),
           optional(:behaviours) => MapSet.t(module()),
           optional(:mutators) => [Mutare.Mutator.Spec.t()],
+          optional(:earlier_instances) => [Mutare.Mutator.Spec.t()],
           optional(:marks) => MapSet.t(atom()),
           optional(:resolution) => term()
         }

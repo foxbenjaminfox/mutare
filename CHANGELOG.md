@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `context.earlier_instances` tells a mutator listed more than once which entries of its
+  own module come before the one being called. Each entry of a mutator records what it
+  produces, so two entries that produce the same mutant record and run it twice. A mutator
+  can now read the earlier entries' `config` in `mutate/2`, `host/2` or `finalize/2` and
+  yield a mutant one of them takes, so that its entries divide its mutants between them.
+  The list is empty for a mutator listed once.
+
 ### Changed
 
 - `Mutare.Run` has `:stopped` in place of the boolean `:stopped_early`. It is `:complete`,

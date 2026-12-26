@@ -7,6 +7,8 @@ defmodule Mutare.Mutator.Spec do
   Building a spec also verifies the module's declared environment (`c:Mutare.Mutator.required_modules/0`, when exported — a missing module raises `Mutare.EnvironmentError` here, at resolution time) and then runs the mutator's `c:Mutare.Mutator.init/1` (when exported) on those remaining options, storing the result as the spec's `config` — so environment checking and option parsing happen once per resolved instance, and an invalid option raises here too. Without `init/1`, `config` is the options themselves. Dispatch delivers it to every context-aware callback as `context.config`.
 
   The transform also attaches the enclosing module's `@behaviour` set before invoking a mutator.
+
+  A module may be listed more than once, and each entry is a spec of its own. `Mutare.Mutators.resolve/1` records on each spec the specs of the same module listed before it (`earlier_instances`, `with_earlier_instances/1`), which dispatch delivers as `context.earlier_instances`.
   """
 
   @enforce_keys [:module, :name]
@@ -16,7 +18,8 @@ defmodule Mutare.Mutator.Spec do
     opts: [],
     config: [],
     behaviours: MapSet.new(),
-    disabled_callbacks: MapSet.new()
+    disabled_callbacks: MapSet.new(),
+    earlier_instances: []
   ]
 
   @type t :: %__MODULE__{
@@ -25,7 +28,8 @@ defmodule Mutare.Mutator.Spec do
           opts: term(),
           config: term(),
           behaviours: MapSet.t(module()),
-          disabled_callbacks: MapSet.t({atom(), arity()})
+          disabled_callbacks: MapSet.t({atom(), arity()}),
+          earlier_instances: [t()]
         }
 
   @doc """
@@ -95,6 +99,34 @@ defmodule Mutare.Mutator.Spec do
   @spec coerce(t() | module()) :: t()
   def coerce(%__MODULE__{} = spec), do: spec
   def coerce(module) when is_atom(module), do: for_module(module)
+
+  @doc """
+  Records on each of `specs` its **earlier instances**: the specs of the same module that
+  precede it in the list, in listed order — `[]` unless a mutator is listed more than once.
+
+  Assigned by position, not by comparing specs: `:as` names need not differ, and two entries
+  equal in every field are still two entries, the second of which has the first before it.
+  `Mutare.Mutators.resolve/1` applies this to the list it returns, so the specs of a run carry
+  it; a list built another way carries none until passed through here.
+
+      iex> a = Mutare.Mutator.Spec.configured(Mutare.Mutators.Arithmetic, as: :a)
+      iex> b = Mutare.Mutator.Spec.configured(Mutare.Mutators.Arithmetic, as: :b)
+      iex> r = Mutare.Mutator.Spec.for_module(Mutare.Mutators.Relational)
+      iex> for spec <- Mutare.Mutator.Spec.with_earlier_instances([a, r, b]),
+      ...>     do: {spec.name, Enum.map(spec.earlier_instances, & &1.name)}
+      [a: [], relational: [], b: [:a]]
+  """
+  @spec with_earlier_instances([t()]) :: [t()]
+  def with_earlier_instances(specs) when is_list(specs) do
+    {stamped, _seen} =
+      Enum.map_reduce(specs, %{}, fn %__MODULE__{module: module} = spec, seen ->
+        earlier = Map.get(seen, module, [])
+        spec = %{spec | earlier_instances: Enum.reverse(earlier)}
+        {spec, Map.put(seen, module, [spec | earlier])}
+      end)
+
+    stamped
+  end
 
   @doc false
   @spec disable_callbacks(t(), [{atom(), arity()}]) :: t()
