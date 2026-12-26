@@ -34,45 +34,50 @@ defmodule Mutare.Sandbox.PathsTest do
     end
   end
 
+  # Several paths for one set of links: links cost more to write than a path does to follow,
+  # and only two paths in five lead anywhere. A list, so that a failure shrinks to one path.
+  defp paths, do: resize(10, non_empty(list(words())))
+
   property "resolve/1 reaches the directory the OS reaches, through any chain of links",
-           [numtests: 300],
-           %{tmp_dir: tmp_dir} do
+           [numtests: 150],
+           %{tmp_dir: root} do
     shell = shell()
+    # Made once: only the links differ between cases, and making and removing the
+    # directories for each took most of the property's time.
+    for dir <- @dirs, do: File.mkdir_p!(Path.join(root, dir))
 
     # A list, not a tuple: PropCheck takes a failing pair for a parallel state-machine
     # run, and its report of the counterexample then raises.
-    forall [links, query] <- [links(), words()] do
-      outcome =
-        in_tree(tmp_dir, links, fn root ->
-          path = Path.join([root | query])
-
-          with {:ok, real} <- os_resolve(shell, path) do
+    forall [links, paths] <- [links(), paths()] do
+      outcomes =
+        with_links(root, links, fn ->
+          for words <- paths,
+              path = Path.join([root | words]),
+              {:ok, real} <- [os_resolve(shell, path)] do
             {real, Paths.resolve(path), Paths.resolve(Path.join(path, "new/x"))}
           end
         end)
 
       # A path the OS cannot follow (a dangling link, a loop) has no oracle.
-      implies outcome != :error do
-        {real, resolved, beyond} = outcome
-        # What does not exist yet is joined as written, below what does.
-        resolved == real and beyond == Path.join(real, "new/x")
+      implies outcomes != [] do
+        Enum.all?(outcomes, fn {real, resolved, beyond} ->
+          # What does not exist yet is joined as written, below what does.
+          resolved == real and beyond == Path.join(real, "new/x")
+        end)
       end
     end
   end
 
-  defp in_tree(tmp_dir, links, fun) do
-    root = Path.join(tmp_dir, Integer.to_string(System.unique_integer([:positive])))
-    for dir <- @dirs, do: File.mkdir_p!(Path.join(root, dir))
-
+  defp with_links(root, links, fun) do
     for {dir, name, kind, target} <- links do
       target = if kind == :absolute, do: Path.join([root | target]), else: Path.join(target)
       File.ln_s!(target, Path.join([root, dir, name]))
     end
 
     try do
-      fun.(root)
+      fun.()
     after
-      File.rm_rf!(root)
+      for {dir, name, _kind, _target} <- links, do: File.rm!(Path.join([root, dir, name]))
     end
   end
 
