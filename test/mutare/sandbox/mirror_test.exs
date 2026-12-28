@@ -19,6 +19,13 @@ defmodule Mutare.Sandbox.MirrorTest do
     File.write!(path, content)
   end
 
+  # The FIFO goes when the test does. ExUnit clears a `tmp_dir` only before reusing it, and
+  # one left in the tree blocks whatever opens it next: a backup run hung on such a tag.
+  defp mkfifo(path) do
+    {_, 0} = System.cmd("mkfifo", [path])
+    on_exit(fn -> File.rm(path) end)
+  end
+
   defp digests(%{sandbox: sandbox, manifest: manifest}),
     do: Mirror.digests(sandbox, Path.relative_to(manifest, sandbox))
 
@@ -109,7 +116,7 @@ defmodule Mutare.Sandbox.MirrorTest do
       # A FIFO would block the read.
       File.rm!(Path.dirname(ctx.manifest))
       File.mkdir_p!(Path.dirname(ctx.manifest))
-      {_, 0} = System.cmd("mkfifo", [ctx.manifest])
+      mkfifo(ctx.manifest)
       assert digests(ctx) == nil
     end
 
@@ -534,8 +541,8 @@ defmodule Mutare.Sandbox.MirrorTest do
 
       # Reading either would block the scan.
       for dir <- ["fifo_tag", "fifo_git"], do: put(ctx.root, Path.join(dir, "data"), "kept")
-      {_, 0} = System.cmd("mkfifo", [Path.join(ctx.root, "fifo_tag/CACHEDIR.TAG")])
-      {_, 0} = System.cmd("mkfifo", [Path.join(ctx.root, "fifo_git/.git")])
+      mkfifo(Path.join(ctx.root, "fifo_tag/CACHEDIR.TAG"))
+      mkfifo(Path.join(ctx.root, "fifo_git/.git"))
 
       assert {:ok, digests} = sync(ctx)
 

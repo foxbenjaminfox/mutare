@@ -25,6 +25,12 @@ Code.put_compiler_option(:ignore_module_conflict, true)
 # `--repeat-until-failure` runs every module again, in this VM, as a new execution.
 ExUnit.after_suite(fn _result -> Mutare.Test.Compile.Names.reset() end)
 
+# Tag ExUnit's `tmp/` as a cache (bford.info/cachedir), so that a backup or an archiver leaves
+# the suite's scratch alone, whatever a test left in it. A killed run can leave behind a FIFO
+# the mirror tests made, and restic's `--exclude-caches` hangs opening one named `CACHEDIR.TAG`.
+File.mkdir_p!("tmp")
+File.write!("tmp/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n")
+
 # Capture Logger output globally: the lib emits `Logger.warning` on a few
 # analysis decisions (non-consecutive clauses, augmented-by-metaprogramming defs,
 # coverage-dump fallbacks), most of which are *expected* during tests. With
