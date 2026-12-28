@@ -7,8 +7,9 @@ defmodule Mutare.EnvironmentError do
   `Mutare.Mutator.Spec`, or an `:extensions` entry is validated by
   `Mutare.Extension.validate!/1` — before any source is read, so a plugin whose
   routing would silently register against nothing fails loudly instead. The
-  message is core-owned and names the plugin, the missing modules, and the
-  deployment requirement.
+  message is core-owned and names the plugin, the missing modules, and the two
+  ways a module goes missing: the library is no dependency of the project
+  `mix mutare` runs in, or its installed version predates the module.
 
   Structured fields:
 
@@ -26,7 +27,10 @@ defmodule Mutare.EnvironmentError do
     "#{inspect(plugin)} requires #{names(missing)}, which #{verb(missing)} not loadable in " <>
       "this Mutare process. A plugin that routes a library's DSL must run as a dependency " <>
       "of the app under test — add it to that app's deps and run `mix mutare` there. " <>
-      "External-source operation is not supported for this plugin."
+      "External-source operation is not supported for this plugin. If the library is a " <>
+      "dependency here already, the version installed does not define " <>
+      "#{pronoun(missing)}: see the documentation of #{inspect(plugin)} for the versions " <>
+      "it supports, or take the plugin out of the configuration."
   end
 
   @doc """
@@ -70,4 +74,7 @@ defmodule Mutare.EnvironmentError do
 
   defp verb([_single]), do: "is"
   defp verb(_several), do: "are"
+
+  defp pronoun([_single]), do: "it"
+  defp pronoun(_several), do: "them"
 end

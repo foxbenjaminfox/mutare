@@ -478,7 +478,8 @@ defmodule Mutare.TransformCallRoutingTest do
 
   describe "a registry stands in for reflection only where reflection has no answer" do
     # A bare call no import resolves is a registry's to claim only for a module the Mutare
-    # process can't load, and never where the source says the call is no import's. Each fixture
+    # process can't load, only by a route that names the call, and never where the source says
+    # the call is no import's. Each fixture
     # has the two calls a wrong claim shows up in: a local function, whose arguments would stop
     # mutating, and a call beneath a clause's `->`, which is a bare head too — claimed, nothing
     # beneath it is resolved, and a routed call there mutates as an ordinary one.
@@ -538,21 +539,57 @@ defmodule Mutare.TransformCallRoutingTest do
       assert originals(source, call_routes: [{Bitwise, :other, 2, :raw}]) == [~s("unaccounted")]
     end
 
-    test "over an unloadable module, a route claims neither a local function nor `->`" do
+    test "over an unloadable module, only a route naming the call claims it" do
       refute Code.ensure_loaded?(Not.Loadable.Dsl)
       source = claims_source("import Not.Loadable.Dsl", "where(x, 4)")
+      unrouted = [~s("clause"), ~s("local"), "4"]
 
-      assert originals(source, []) == [~s("clause"), ~s("local"), "4"]
+      assert originals(source, []) == unrouted
 
-      # `where/2` is claimed for the module, beneath the `->` as anywhere: by the whole-module
-      # route, and by one naming it.
+      # A whole-module route says how the module's calls are treated, not which calls are its
+      # own: with nothing to ask, it claims none.
+      assert originals(source, call_routes: [{Not.Loadable.Dsl, :*, :raw}]) == unrouted
+
+      # A route naming `where` claims it, beneath the `->` as anywhere, at its arity or at any,
+      # and beside a whole-module route as alone. A local function is never claimed.
       for routes <- [
-            [{Not.Loadable.Dsl, :*, :raw}],
             [{Not.Loadable.Dsl, :where, 2, :raw}],
+            [{Not.Loadable.Dsl, :where, :raw}],
             [{Not.Loadable.Dsl, :*, :raw}, {Not.Loadable.Dsl, :where, 2, [:expression, :raw]}]
           ] do
         assert originals(source, call_routes: routes) == [~s("clause"), ~s("local")]
       end
+    end
+
+    test "a whole-module route claims no `<-`, so a named call beneath one is still routed" do
+      source = """
+      defmodule Claims do
+        import Not.Loadable.Dsl
+
+        def run(x) do
+          with {:ok, y} <- where(x, 5), do: y
+        end
+      end
+      """
+
+      routes = [{Not.Loadable.Dsl, :*, :raw}, {Not.Loadable.Dsl, :where, 2, :raw}]
+
+      assert "5" in originals(source, [])
+      refute "5" in originals(source, call_routes: routes)
+    end
+
+    test "a name-only route routes the call and names no module" do
+      registry = Mutare.CallRouting.Registry.build([{:*, :where, 2, :raw}], [])
+
+      {_ast, call} =
+        "import Not.Loadable.Dsl\nwhere(q, c)"
+        |> Sourceror.parse_string!()
+        |> Mutare.Transform.Resolve.annotate(registry)
+        |> Macro.prewalk(nil, fn node, acc ->
+          {node, acc || Mutare.Transform.Calls.resolved_routed_call(node)}
+        end)
+
+      assert %Mutare.CallRouting.Call{module: nil, name: :where} = call
     end
 
     test "a route naming a function the enclosing module defines leaves the local call alone" do

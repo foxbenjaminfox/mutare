@@ -64,6 +64,7 @@ defmodule Mutare.Transform.MetaKeys do
   #   * `:mutare_impl_module`      — the impl module a `Kernel.defimpl` opens (`P.T`, or the unresolved sentinel); absent on a displaced `defimpl` (Resolve, read by Transform)
   #   * `:mutare_marks`            — mutator-requested position marks (label set)   (Resolve.ArgumentMarks, read by Attach.offer)
   #   * `:mutare_mark_call`        — `{module_key, fun, arity}` of a call some mark declaration matched (Resolve, read by ConfigMatches)
+  #   * `:mutare_unreadable_imports` — on a bare call no import, `Kernel` or special form answered: the whole-imported modules that can't be loaded and that a whole-module route covers (Resolve, read by ConfigMatches)
   #   * `:mutare_unit_tail`        — a unit-returning function's leaf return tail    (UnitReturns, read by Attach.offer + Analyze.Returns)
   #   * `:mutare_bindings`         — the `Bindings.Stamp` of a binding node's scope (Bindings, read through `Bindings.escape/2` by Eligibility.gate, SelectorDelivery + MatchPatterns)
   #   * `:mutare_selector`         — marks a selector `case` the emit built           (Render.selector_case, read back by Render)
@@ -83,6 +84,7 @@ defmodule Mutare.Transform.MetaKeys do
     {:nid_key, :mutare_nid, :render},
     {:marks_key, :mutare_marks, :render},
     {:mark_call_key, :mutare_mark_call, :call_resolution},
+    {:unreadable_imports_key, :mutare_unreadable_imports, :call_resolution},
     {:unit_tail_key, :mutare_unit_tail, :render},
     {:bindings_key, :mutare_bindings, :render},
     {:alias_key, :mutare_alias, :module_resolution},

@@ -17,6 +17,7 @@ defmodule Mutare.CLI.Diagnostics do
     warn_ineffective_ignores(schema)
     warn_ineffective_skip_lifting(schema)
     warn_ineffective_call_routes(schema)
+    warn_unreadable_route_imports(schema, options)
     warn_ineffective_argument_marks(schema)
     enforce_strict_ignores(schema, options)
   end
@@ -92,8 +93,8 @@ defmodule Mutare.CLI.Diagnostics do
   # `:skip_lifting`: these live in config, not source, so `--strict-ignores` leaves them alone.
   defp warn_ineffective_call_routes(%Schema{ineffective_call_routes: []}), do: :ok
 
-  defp warn_ineffective_call_routes(%Schema{ineffective_call_routes: entries}) do
-    for specs <- entries do
+  defp warn_ineffective_call_routes(%Schema{ineffective_call_routes: entries} = schema) do
+    for specs <- entries, not explained_by_unreadable_import?(specs, schema) do
       IO.puts(
         :stderr,
         "warning: :call_routes entry #{format_route(specs)} matched no call — check the module " <>
@@ -102,6 +103,60 @@ defmodule Mutare.CLI.Diagnostics do
     end
 
     :ok
+  end
+
+  # A whole-module route whose module could not be loaded matched no bare call for that
+  # reason — said by `warn_unreadable_route_imports/2`, or known to a user who has since named
+  # the functions and keeps the route for runs where the module loads. "Check the module name"
+  # would misdirect either way.
+  defp explained_by_unreadable_import?(specs, %Schema{unreadable_route_imports: unreadable}) do
+    modules = MapSet.new(unreadable, fn {module_key, _files} -> module_key end)
+
+    Enum.all?(specs, fn %Mutare.CallRouting.Spec{module: module, name: name} ->
+      name == Mutare.CallRouting.Spec.wildcard() and module in modules
+    end)
+  end
+
+  # A whole-module route (`{Mod, :*, …}`) over a module the scan could not load, in files that
+  # import the module wholesale (`Mutare.Schema`, `unreadable_route_imports`). Mutare cannot
+  # ask an unloadable module which bare calls are its own and a whole-module route does not
+  # say, so those calls go unrouted — a DSL the route meant to keep out is mutated. The
+  # remedy is in the message. A configured route naming a function of the module ends the
+  # warning: the user has routed its bare calls by name, and the calls still unresolved in
+  # those files (a guard's `when`, another import's function) would repeat it at them for ever.
+  defp warn_unreadable_route_imports(%Schema{unreadable_route_imports: []}, _options), do: :ok
+
+  defp warn_unreadable_route_imports(%Schema{unreadable_route_imports: unreadable}, options) do
+    named =
+      for specs <- options.call_routes,
+          %Mutare.CallRouting.Spec{module: module, name: name} <- specs,
+          name != Mutare.CallRouting.Spec.wildcard(),
+          into: MapSet.new(),
+          do: module
+
+    for {module_key, files} <- unreadable, module_key not in named do
+      module = format_route_module(module_key)
+
+      IO.puts(
+        :stderr,
+        "warning: the call route {#{module}, :*, :any} does not reach the bare calls under " <>
+          "`import #{module}` in #{file_list(files)} — #{module} could not be loaded here, so " <>
+          "Mutare cannot tell which bare calls are its own. Name the functions in " <>
+          ":call_routes (`{#{module}, [:name, …], <treatment>}`), or run `mix mutare` in the " <>
+          "project that has #{module} among its own modules or dependencies"
+      )
+    end
+
+    :ok
+  end
+
+  @listed_files 3
+
+  defp file_list(files) do
+    case Enum.split(files, @listed_files) do
+      {listed, []} -> Enum.join(listed, ", ")
+      {listed, rest} -> Enum.join(listed, ", ") <> " and #{length(rest)} more"
+    end
   end
 
   defp warn_ineffective_argument_marks(%Schema{ineffective_argument_marks: []}), do: :ok

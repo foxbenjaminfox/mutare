@@ -17,6 +17,11 @@ defmodule Mutare.Transform.ConfigMatches do
   # routed-call identity `:mutare_route_call`, whose registry lookup yields the winning route's
   # key, and the mark-call key `:mutare_mark_call`), so that is one cheap prewalk with no
   # resolution logic of its own, and it can't drift from what the resolver matched.
+  #
+  # One fact here is the opposite of a match: `unreadable_imports`, the whole-imported modules
+  # that can't be loaded, that a whole-module route covers, and under which some bare call was
+  # answered by no import, `Kernel` or special form (`:mutare_unreadable_imports`). Such a route reaches no bare call there, and
+  # `Mutare.Schema` reports it with what to configure instead.
 
   alias Mutare.CallRouting.Registry
   alias Mutare.CallRouting.Registry.Entry
@@ -25,10 +30,14 @@ defmodule Mutare.Transform.ConfigMatches do
   @type t :: %__MODULE__{
           skip_lifting: MapSet.t(Mutare.Lifting.skip_entry()),
           routes: MapSet.t(tuple()),
-          marks: MapSet.t(tuple())
+          marks: MapSet.t(tuple()),
+          unreadable_imports: MapSet.t(Mutare.CallRouting.Spec.module_key())
         }
 
-  defstruct skip_lifting: MapSet.new(), routes: MapSet.new(), marks: MapSet.new()
+  defstruct skip_lifting: MapSet.new(),
+            routes: MapSet.new(),
+            marks: MapSet.new(),
+            unreadable_imports: MapSet.new()
 
   @doc """
   Collect resolution facts from host-declared Elixir islands during one count pass.
@@ -45,7 +54,7 @@ defmodule Mutare.Transform.ConfigMatches do
     record = fn ast ->
       matches = collect(ast, registry)
 
-      for {kind, keys} <- [routes: matches.routes, marks: matches.marks], key <- keys do
+      for kind <- [:routes, :marks, :unreadable_imports], key <- Map.fetch!(matches, kind) do
         :ets.insert(table, {{kind, key}})
       end
 
@@ -79,7 +88,11 @@ defmodule Mutare.Transform.ConfigMatches do
           pipe_meta = Meta.written_pipe_meta(node)
 
           {node,
-           acc |> add_route(meta, registry) |> add_route(pipe_meta, registry) |> add_mark(meta)}
+           acc
+           |> add_route(meta, registry)
+           |> add_route(pipe_meta, registry)
+           |> add_mark(meta)
+           |> add_unreadable_imports(meta)}
 
         node, acc ->
           {node, acc}
@@ -99,7 +112,8 @@ defmodule Mutare.Transform.ConfigMatches do
     %__MODULE__{
       skip_lifting: MapSet.union(a.skip_lifting, b.skip_lifting),
       routes: MapSet.union(a.routes, b.routes),
-      marks: MapSet.union(a.marks, b.marks)
+      marks: MapSet.union(a.marks, b.marks),
+      unreadable_imports: MapSet.union(a.unreadable_imports, b.unreadable_imports)
     }
   end
 
@@ -113,6 +127,13 @@ defmodule Mutare.Transform.ConfigMatches do
 
       nil ->
         acc
+    end
+  end
+
+  defp add_unreadable_imports(acc, meta) do
+    case Meta.unreadable_imports(meta) do
+      [] -> acc
+      keys -> %{acc | unreadable_imports: MapSet.union(acc.unreadable_imports, MapSet.new(keys))}
     end
   end
 

@@ -237,6 +237,29 @@ defmodule Mutare.CallRouting.Registry do
     lookup(%__MODULE__{routes: routes, hosts: []}, module_key, name, arity)
   end
 
+  # Whether a route keyed on `module_key` names `name`, at this arity or at any: the assertion
+  # that the module provides the function, which `Mutare.Transform.Resolve` takes where it
+  # cannot ask the module. Neither wildcard is one — a whole-module route names no function, a
+  # name-only route no module — and a function called `*` cannot be named, its any-arity key
+  # being the whole-module route's.
+  @spec names?(registry(), Spec.module_key(), atom(), non_neg_integer()) :: boolean()
+  def names?(%__MODULE__{routes: routes}, module_key, name, arity) do
+    name != Spec.wildcard() and
+      (Map.has_key?(routes, {module_key, name, arity}) or
+         Map.has_key?(routes, {module_key, name, :any}))
+  end
+
+  def names?(routes, module_key, name, arity) when is_map(routes),
+    do: names?(%__MODULE__{routes: routes, hosts: []}, module_key, name, arity)
+
+  # Whether `module_key` has a whole-module route (`{Mod, :*, …}`).
+  @spec whole_module?(registry(), Spec.module_key()) :: boolean()
+  def whole_module?(%__MODULE__{routes: routes}, module_key),
+    do: Map.has_key?(routes, {module_key, Spec.wildcard(), :any})
+
+  def whole_module?(routes, module_key) when is_map(routes),
+    do: whole_module?(%__MODULE__{routes: routes, hosts: []}, module_key)
+
   @spec entries(registry()) :: [Entry.t()]
   def entries(%__MODULE__{routes: routes, hosts: hosts}) do
     Enum.map(routes, fn {_key, entry} ->

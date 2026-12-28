@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A whole-module call route (`{Mod, :*, …}`) no longer reaches a bare call under
+  `import Mod` when `Mod` cannot be loaded in the Mutare process, as with a project
+  targeted by path or a dependency the current project lacks. Mutare cannot ask such a
+  module which calls are its own, and the route used to take every bare call that nothing
+  else resolved: another unloadable import's functions lost their mutants, and a `<-` or a
+  guard's `when` was taken for a routed call, which left what followed it unrouted. Name
+  the functions instead (`{Mod, [:field, :index], :skip}`); a route that names a function
+  still reaches its bare calls. Mutare prints a warning with that advice and the files
+  concerned, until a configured route names one of the module's functions. Qualified calls,
+  selective imports and modules that load are unaffected. A name-only route
+  (`{:*, :name, …}`) still routes such a call, and now reports its module as unknown
+  instead of the first unloadable import in scope.
+- `Mutare.EnvironmentError` names a second way a plugin's required module goes missing:
+  the library is a dependency, in a version that does not define the module. The message
+  used to speak only of a library absent from the project `mix mutare` runs in.
+
 ### Fixed
 
 - A call route no longer takes bare calls that are not its module's. Under a whole `import`

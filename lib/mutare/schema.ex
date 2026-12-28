@@ -165,6 +165,13 @@ defmodule Mutare.Schema do
           reason: atom()
         }
 
+  @typedoc """
+  A module with a whole-module route (`{Mod, :*, …}`) that could not be loaded during the
+  scan, with the files that import it wholesale and hold a bare call that no import, `Kernel`
+  or special form answered. The route reaches no bare call there.
+  """
+  @type unreadable_route_import :: {Mutare.CallRouting.Spec.module_key(), [String.t(), ...]}
+
   @type t :: %__MODULE__{
           snapshot: Snapshot.t() | nil,
           files: [String.t()],
@@ -178,7 +185,8 @@ defmodule Mutare.Schema do
           ineffective_skip_lifting: [Lifting.skip_entry()],
           ineffective_call_routes: [Mutare.CallRouting.Registry.resolved_entry()],
           ineffective_argument_marks: [Mutare.Mutator.mark_declaration()],
-          degraded_uses: [degraded_use()]
+          degraded_uses: [degraded_use()],
+          unreadable_route_imports: [unreadable_route_import()]
         }
 
   defstruct snapshot: nil,
@@ -193,7 +201,8 @@ defmodule Mutare.Schema do
             ineffective_skip_lifting: [],
             ineffective_call_routes: [],
             ineffective_argument_marks: [],
-            degraded_uses: []
+            degraded_uses: [],
+            unreadable_route_imports: []
 
   @doc """
   Build a schema by discovering files under `root`.
@@ -423,6 +432,7 @@ defmodule Mutare.Schema do
     |> detect_directive_diagnostics(counted)
     |> detect_ineffective_config(counted, options)
     |> record_degraded_uses(counted)
+    |> record_unreadable_route_imports(counted)
     |> restrict_selection(selection)
     |> exclude_previous()
     |> limit(options.max_mutants)
@@ -1113,6 +1123,28 @@ defmodule Mutare.Schema do
           do: Map.put(entry, :file, rel)
 
     %{schema | degraded_uses: degraded}
+  end
+
+  # The whole-module routes that reached no bare call because their module could not be loaded:
+  # per module, the files where the count pass noted an unresolved bare call under a whole
+  # import of it (`Mutare.Transform.ConfigMatches`, `unreadable_imports`). What was observed
+  # holds for the files scanned, so a narrowed scan reports it too. When to say it is
+  # `Mutare.CLI.Diagnostics`'s.
+  defp record_unreadable_route_imports(%__MODULE__{} = schema, counted) do
+    unreadable =
+      for %Source{rel: rel, report: %CountReport{matches: matches}} <- counted,
+          module_key <- matches.unreadable_imports,
+          reduce: %{} do
+        acc -> Map.update(acc, module_key, [rel], &[rel | &1])
+      end
+
+    %{
+      schema
+      | unreadable_route_imports:
+          unreadable
+          |> Enum.map(fn {module_key, files} -> {module_key, Enum.sort(files)} end)
+          |> Enum.sort()
+    }
   end
 
   # Cap the schema to at most `max` mutants (`--max-mutants`), keeping the first

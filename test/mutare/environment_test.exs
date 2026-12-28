@@ -55,6 +55,10 @@ defmodule Mutare.EnvironmentTest do
 
       assert message =~ "must run as a dependency of the app under test"
       assert message =~ "External-source operation is not supported"
+
+      # A library that is a dependency, in a version without the modules, is the other cause.
+      assert message =~ "the version installed does not define them"
+      assert message =~ "see the documentation of Mutare.Test.MissingEnvironmentMutator"
     end
 
     test "names only the missing modules, not the whole declared set" do

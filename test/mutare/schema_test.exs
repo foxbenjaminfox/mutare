@@ -1820,6 +1820,98 @@ defmodule Mutare.SchemaTest do
            ]
   end
 
+  describe "a whole-module route over a module that can't be loaded" do
+    @unreadable_source """
+    defmodule SchemaUnreadable do
+      import Routed.Not.Loadable
+
+      def f(x), do: field(x, 1)
+    end
+    """
+
+    test "is recorded with the files that import the module and hold a bare call it may own",
+         %{root: root} do
+      refute Code.ensure_loaded?(Routed.Not.Loadable)
+
+      write(root, "lib/a.ex", @unreadable_source)
+      write(root, "lib/b.ex", String.replace(@unreadable_source, "Unreadable", "UnreadableB"))
+
+      # Qualified calls only: the route reaches them, and there is no import to read.
+      write(root, "lib/c.ex", """
+      defmodule SchemaUnreadableC do
+        def f(x), do: Routed.Not.Loadable.field(x, 1)
+      end
+      """)
+
+      # Imported, but every bare call is the module's own definition or `Kernel`'s.
+      write(root, "lib/d.ex", """
+      defmodule SchemaUnreadableD do
+        import Routed.Not.Loadable
+
+        def f(x), do: g(x) + 1
+        defp g(x), do: x
+      end
+      """)
+
+      schema =
+        Schema.build(root, mutators: @probe, call_routes: [{Routed.Not.Loadable, :*, :raw}])
+
+      assert schema.unreadable_route_imports ==
+               [{[:Routed, :Not, :Loadable], ["lib/a.ex", "lib/b.ex"]}]
+
+      # The route did reach `lib/c.ex`, so it is not ineffective.
+      assert schema.ineffective_call_routes == []
+    end
+
+    test "is recorded on a narrowed scan too", %{root: root} do
+      write(root, "lib/a.ex", @unreadable_source)
+
+      schema =
+        Schema.build(root,
+          mutators: @probe,
+          call_routes: [{Routed.Not.Loadable, :*, :raw}],
+          selection_from_flags: true
+        )
+
+      assert [{[:Routed, :Not, :Loadable], ["lib/a.ex"]}] = schema.unreadable_route_imports
+    end
+
+    test "is recorded where a route naming the call claimed it, too", %{root: root} do
+      # The whole-module route still reaches nothing here; the fact lets the CLI say nothing
+      # about it to a user who has named the functions.
+      write(root, "lib/a.ex", @unreadable_source)
+
+      schema =
+        Schema.build(root,
+          mutators: @probe,
+          call_routes: [{Routed.Not.Loadable, :*, :raw}, {Routed.Not.Loadable, :field, :raw}]
+        )
+
+      assert schema.unreadable_route_imports == [{[:Routed, :Not, :Loadable], ["lib/a.ex"]}]
+    end
+
+    test "nothing is recorded for a module that loads, or for one with no whole-module route",
+         %{root: root} do
+      write(root, "lib/a.ex", @unreadable_source)
+
+      write(root, "lib/b.ex", """
+      defmodule SchemaReadable do
+        import Bitwise
+
+        def f(x), do: other(x, 1)
+      end
+      """)
+
+      schema =
+        Schema.build(root,
+          mutators: @probe,
+          call_routes: [{Bitwise, :*, :raw}, {Routed.Not.Loadable, :field, 2, :raw}]
+        )
+
+      assert schema.unreadable_route_imports == []
+    end
+  end
+
   test "a :skip on a structural head counts as matched; a wildcard's positions cascading onto one do not",
        %{root: root} do
     write(root, "lib/a.ex", """

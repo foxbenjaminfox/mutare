@@ -147,6 +147,18 @@ defmodule Mutare.CallRouting do
   can resolve, with or without a pipe, through the same resolution the call-matching mutator
   families use.
 
+  **Modules Mutare cannot load.** Mutare resolves a whole `import Mod` by asking `Mod` what it
+  exports. When `Mod` cannot be loaded in the Mutare process (a module of a project targeted
+  by path, a dependency the project `mix mutare` runs in does not have), a bare call under
+  the import is matched only by a route that names its function: `{Mod, :field, 2, :raw}`,
+  `{Mod, [:field, :index], :skip}`. A whole-module route (`{Mod, :*, :skip}`) does not reach
+  it, because nothing says which bare calls are `Mod`'s; Mutare warns where it meets such an
+  import, until a configured route names one of the module's functions. Qualified calls
+  (`Mod.field(…)`) and a selective import (`import Mod, only: [field: 2]`) name the module in
+  the source, so every route on `Mod` reaches them either way. An extension that routes a
+  library should declare the library's modules in `c:Mutare.Mutator.required_modules/0`, so
+  that a run without them stops at startup.
+
   **Local-call limitation.** Mutare does not resolve an unqualified call to a function defined in
   the calling module to that module. Thus `{SomeModule, :foobar, 0, :skip}` does not skip
   `foobar()` inside `SomeModule`. It does skip `SomeModule.foobar()`, whether called inside or

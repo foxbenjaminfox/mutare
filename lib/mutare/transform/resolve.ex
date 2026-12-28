@@ -646,7 +646,12 @@ defmodule Mutare.Transform.Resolve do
 
   defp resolve_bare_call(fun, meta, args, env) do
     meta = stamp_import(fun, meta, args, env)
-    {meta, bare_module_key(fun, length(args), meta, env)}
+    arity = length(args)
+
+    case bare_resolution(fun, arity, meta, env) do
+      {:read, module_key} -> {meta, module_key}
+      {:asserted, module_key} -> {note_unreadable_imports(meta, fun, arity, env), module_key}
+    end
   end
 
   defp stamp_import(fun, meta, args, env) do
@@ -853,20 +858,28 @@ defmodule Mutare.Transform.Resolve do
   # import the Mutare process can't reflect on: a registered macro (`registered_macro_module/3`)
   # first, then a declared argument mark (`marked_import_module/3`).
   defp bare_module_key(fun, arity, meta, env) do
+    {_how, module_key} = bare_resolution(fun, arity, meta, env)
+    module_key
+  end
+
+  # The key, and how it was come by: `:read` off an import, `Kernel` or the special forms, or
+  # `:asserted` by a registry where none of those answered — `nil` when no registry did either.
+  defp bare_resolution(fun, arity, meta, env) do
     case Imports.resolved_import(meta) do
       {module_key, _kind} ->
-        module_key
+        {:read, module_key}
 
       nil ->
         cond do
           not Imports.kernel_displaced?(meta) and kernel_export?(fun, arity) ->
-            [:Kernel]
+            {:read, [:Kernel]}
 
           StructuralForms.special_form?(fun) ->
-            StructuralForms.special_forms_key()
+            {:read, StructuralForms.special_forms_key()}
 
           true ->
-            registered_macro_module(fun, arity, env) || marked_import_module(fun, arity, env)
+            {:asserted,
+             registered_macro_module(fun, arity, env) || marked_import_module(fun, arity, env)}
         end
     end
   end
@@ -875,23 +888,25 @@ defmodule Mutare.Transform.Resolve do
   # process can't load (a DSL defined only in the target project, a dependency absent from this
   # VM) leaves its bare calls unstamped, and `bare_module_key/4` would answer `nil`: a registered
   # `:raw`/`:pattern` macro is then mutated as an ordinary runtime body, poisoning the very DSL
-  # its route meant to exclude. But a route on that module asserts the module provides the call,
-  # and the compile-unambiguity rule makes a bare call under a whole import of it the module's
-  # own. So the registry stands in for reflection — where reflection has no answer, and the
-  # source does not give one itself (`asserted_import/4`).
+  # its route meant to exclude. But a route that **names** the function (`Routes.names?/4`)
+  # asserts the module provides it, and the compile-unambiguity rule makes a bare call under a
+  # whole import of it the module's own. So the registry stands in for reflection — where
+  # reflection has no answer, and the source does not give one itself (`asserted_import/4`).
+  #
+  # A whole-module route (`{Mod, :*, …}`) is no such assertion: it says how the module's calls
+  # are treated, not which calls are the module's, and believed here it would claim every call
+  # nothing else resolves — another unloadable import's, a `<-` or a `when`. It reaches the
+  # module's qualified calls and its selective imports, which name the module in the source,
+  # and no bare call under a whole import (`note_unreadable_imports/4` reports that). Nor does
+  # a name-only route (`{:*, name, …}`) name a module: it routes the call with the module
+  # unresolved.
   #
   # Limited to whole imports: a selective `import Mod, only: [m: 1]` is read straight from the
   # source, so it resolves without reflection and never reaches here.
   #
   # NOTES "A registry stands in for reflection only where reflection has no answer".
-  defp registered_macro_module(fun, arity, env) do
-    asserted_import(
-      fun,
-      arity,
-      env,
-      &(Routes.lookup(env.inputs.call_routes, &1, fun, arity) != nil)
-    )
-  end
+  defp registered_macro_module(fun, arity, env),
+    do: asserted_import(fun, arity, env, &Routes.names?(env.inputs.call_routes, &1, fun, arity))
 
   # The marks-registry twin: a mutator's `argument_marks/1` declaration, or an `argument_marks:`
   # entry, names `{module, fun, arity}` and so asserts the module provides it, which lets
@@ -936,6 +951,31 @@ defmodule Mutare.Transform.Resolve do
   # make the bare call a compile error.
   defp local?(:->, _arity, _env), do: true
   defp local?(fun, arity, env), do: ModulePlan.defines?(env.inputs.definitions, fun, arity)
+
+  # A bare call no import, `Kernel` or special form answered, under a whole import of a module
+  # that can't be loaded and that a whole-module route covers: the route does not reach the
+  # call, which may be one it was written for. Noted on the call, for the scan to say what to
+  # configure instead (`Mutare.Transform.ConfigMatches`, then `Mutare.Schema`) — on one a route
+  # then claimed by name as well, so that a user who has named the module's functions is not
+  # told their whole-module route "matched no call" in a run where it had no way to.
+  defp note_unreadable_imports(meta, fun, arity, env) do
+    case unreadable_routed_imports(fun, arity, env) do
+      [] -> meta
+      module_keys -> Meta.stamp_unreadable_imports(meta, module_keys)
+    end
+  end
+
+  defp unreadable_routed_imports(fun, arity, env) do
+    if local?(fun, arity, env) do
+      []
+    else
+      for {module_key, selector} <- env.inputs.imports,
+          Imports.whole?(selector),
+          Routes.whole_module?(env.inputs.call_routes, module_key),
+          Imports.unreadable?(module_key),
+          do: module_key
+    end
+  end
 
   defp kernel_export?(fun, arity), do: Reflection.defines?(Kernel, fun, arity, :any)
 

@@ -18778,12 +18778,13 @@ under such a route. It now asks `KeywordRouting.decode/2`, as the module-level r
 Nothing else moved: `bench/transform_diff.sh` against the parent commit reports 6123
 identical snapshots.
 
-### A registry stands in for reflection only where reflection has no answer `[fixed; one rule open]` (2026-12-28)
+### A registry stands in for reflection only where reflection has no answer `[fixed]` (2026-12-28)
 
 `Resolve.registered_macro_module/3` was written for a whole import of a module the Mutare
 process can't load: reflection resolves no bare call there, so a route on that module is
-believed instead. It never checked that the module can't be loaded. It ran for any whole
-import, and it took any route `Routes.lookup/4` returned, the whole-module wildcard included.
+believed instead, because it "asserts the module provides the macro". It checked neither
+half of that. It ran for any whole import, loadable or not, and it took any route
+`Routes.lookup/4` returned, the whole-module wildcard included.
 
 `mutare_gettext` met both at once. Its `use` expansion supplies `import Gettext.Macros`, and
 its baseline route is `{Gettext.Macros, :*, :raw}`. `Gettext.Macros` is loadable in a real
@@ -18795,42 +18796,60 @@ call in a `case` branch mutated its message id as an ordinary string, which Gett
 refused to compile. A user measured 1,450 of 15,040 mutants lost and 222 message ids mutated
 across 58 files.
 
-Two answers now come before a registry's (`Resolve.asserted_import/4`, which the marks twin
-shares):
+Three conditions are checks now (`Resolve.asserted_import/4`; the marks twin shares it):
 
-- **Reflection's** (`Imports.unreadable?/1`). A loadable module's exports are the answer. A
-  call `Imports.stamp` left unstamped under its whole import is not that module's, and no
-  registry entry makes it so — a route naming a function the module does not export is a
-  mistaken route, reported as matching no call.
-- **The source's** (`Resolve.local?/3`), which matters where the module can't be loaded and
-  the wildcard still matches every name. `->` is no call. A name the enclosing module defines
-  at this arity (`ModulePlan.defines?/3`, exact pairs only) is that definition, since an
-  import providing it too would make the bare call a compile error. The reading over-reads a
-  displaced `def` and a head in a module-level `quote`, so a module that has one of those
-  beside a bare call to an unloadable import's function of the same name and arity loses the
-  route on that call.
+- **Reflection has no answer** (`Imports.unreadable?/1`). A loadable module's exports are the
+  answer. A call `Imports.stamp` left unstamped under its whole import is not that module's,
+  and no registry entry makes it so — a route naming a function the module does not export is
+  a mistaken route, reported as matching no call.
+- **The source has none either** (`Resolve.local?/3`). `->` is no call. A name the enclosing
+  module defines at this arity (`ModulePlan.defines?/3`, exact pairs only) is that
+  definition, since an import providing it too would make the bare call a compile error. The
+  reading over-reads a displaced `def` and a head in a module-level `quote`, so a module that
+  has one of those beside a bare call to an unloadable import's function of the same name and
+  arity loses the route on that call.
+- **The route names the call** (`Routes.names?/4`: the module's entry at this arity or at
+  any). That is what "asserts the module provides it" meant. A whole-module route says how
+  the module's calls are treated and nothing about which calls are its own; believed over an
+  unloadable module, it took every bare call nothing else resolved — another unloadable
+  import's function (a controller's `put_flash` in an external-path run, where no dependency
+  loads), and the heads `<-`, `when` and `\\`, which can be real calls (a module may define
+  `<-/2`) and are syntax in positions this walk does not tell apart. Beneath a claimed `<-`
+  the right side went unresolved, as a clause's body did beneath `->`. A name-only route
+  names no module: it still routes the call, with the module unresolved, where the fallback
+  used to pin it to the first unloadable whole import in sort order. A mark declaration
+  always names its function, so the marks twin needed nothing here.
 
-Neither declines a configuration that worked, so there is nothing to notify.
+The first two went in first (05f2e150) and decline nothing. The third declines a
+configuration that worked after a fashion — `{MyApp.Dsl, :*, :skip}` beside `import
+MyApp.Dsl`, with `MyApp.Dsl` unloadable — so it came with the two things that make declining
+it fair:
 
-**Open: a whole-module route over an unloadable module still claims what it cannot know.**
-Every bare call no other import resolves and the module does not define is taken for the
-routed module's: another unloadable import's function (a controller's `put_flash` in an
-external-path run, where no dependency loads), and the heads `when`, `<-` and `\\`, which
-can be real calls (a module may define `<-/2`) and are syntax in positions this walk does not
-tell apart. The error is towards withholding mutants, except beneath a claimed `<-`, where
-the body goes unresolved as it did beneath `->`.
+- **A notice with the remedy.** `Resolve` notes, on each bare call that no import, `Kernel`
+  or special form answered, the unreadable whole imports a whole-module route covers
+  (`:mutare_unreadable_imports`); `ConfigMatches` collects them with the count pass's other
+  facts, and `Schema` keeps them per file (`unreadable_route_imports`). The fact is one the
+  scan observed, so a narrowed scan reports it too. What to say is `CLI.Diagnostics`'s. It
+  warns per module, with the files, to name the functions or run where the module loads. A
+  configured route naming any function of the module ends the warning: the calls still
+  unanswered there (a `when`, another import's) would otherwise repeat it for ever at a user
+  who has done what it said. The note is made on a call a route then claimed by name as well,
+  which is what keeps that user from the other warning: their whole-module route "matched no
+  call", since the named route took the calls, and "check the module name" would misdirect.
+  It is withheld for a whole-module route the fact explains. The first version noted only
+  calls left unresolved, and a `--check` of a project whose one such call had just been named
+  printed exactly that misdirection.
+- **The companion.** `mutare_gettext` was the one companion with a whole-module route, and
+  relied on it for the arities with no runtime argument (`gettext/1`, the `_noop` forms,
+  `gettext_comment`). It now declares `required_modules/0` (`[Gettext.Macros]`), as
+  `mutare_ecto` and `mutare_oban` do for their libraries, so a run where the module cannot
+  load stops at startup and its wildcard never sits over an unloadable module. That replaced
+  its documented "no effect on Gettext < 0.26" with a refusal, and the installer lists
+  `Mutare.Gettext` for any project that declares `:gettext`, whatever its version, so
+  `Mutare.EnvironmentError`'s message gained the second cause: the library is a dependency,
+  in a version that does not define the module.
 
-The stricter rule would be that the fallback believes only a route that *names* the call (the
-module's entry at this arity or at any). A whole-module route says how the module's calls are
-treated, not which calls are its own; a name-only route names no module. Written and tested
-on 2026-12-28, then held back, for two reasons:
-
-- `mutare_gettext` (0.2.2, the one companion with a whole-module route) relies on the
-  wildcard for the arities with no runtime argument: `gettext/1`, the `_noop` forms,
-  `gettext_comment`. Where `Gettext.Macros` can't be loaded their message ids would mutate
-  and fail to compile until the package names them. Naming them is right under either rule,
-  so it can ship first.
-- No notice reaches the case. The "matched no call" warning covers `.mutare.exs` entries
-  that matched nothing anywhere, not a route an extension declares. `required_modules/0` is
-  the existing way for an extension to say a library must be loadable, and `mutare_gettext`
-  does not declare it.
+Considered and left: keeping the wildcard's claim and subtracting more of what cannot be the
+module's (operator heads, by a list). The list would name `<-` and `when` as never the
+module's, which is false of a module that defines them, and the claim on other imports'
+functions would stay.

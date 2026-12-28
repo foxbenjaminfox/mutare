@@ -349,6 +349,23 @@ defmodule Mutare.Transform.Meta do
   def stamp_mark_call(meta, key) when is_list(meta), do: [{MetaKeys.mark_call_key(), key} | meta]
 
   @doc """
+  The module keys noted on a bare call that no import, `Kernel` or special form answered
+  (`:mutare_unreadable_imports`): the whole-imported modules that can't be loaded and that a
+  whole-module route covers, so the call may be one the route was meant for. Stamped by `Mutare.Transform.Resolve` purely so
+  `Mutare.Transform.ConfigMatches` can report the routes that reached no bare call.
+  """
+  @spec unreadable_imports(keyword() | term()) :: [term()]
+  def unreadable_imports(meta) when is_list(meta),
+    do: Keyword.get(meta, MetaKeys.unreadable_imports_key(), [])
+
+  def unreadable_imports(_meta), do: []
+
+  @doc "Note the unreadable routed imports on a bare call's meta."
+  @spec stamp_unreadable_imports(keyword(), [term(), ...]) :: keyword()
+  def stamp_unreadable_imports(meta, [_ | _] = module_keys) when is_list(meta),
+    do: [{MetaKeys.unreadable_imports_key(), module_keys} | meta]
+
+  @doc """
   The dispatch `context` enriched with `node`'s position marks (`marks/1`) under `:marks`, or the
   context unchanged when the node carries none.
 
