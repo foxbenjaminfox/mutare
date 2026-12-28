@@ -341,10 +341,12 @@ defmodule Mutare.Manifest do
   # quoted charlist is the one literal Sourceror cannot range, and a clean copy of source
   # that begins or ends with one would have no span; `NodeRange.rangeable/1` gives it the
   # form Sourceror ranges. No recogniser reads a quoted literal's value.
+  # Warnings are off: a deprecated spelling here is the user's, repeated in generated code.
   defp parse(source) do
     Code.string_to_quoted!(source,
       columns: true,
       token_metadata: true,
+      emit_warnings: false,
       literal_encoder: fn literal, meta ->
         {:ok, NodeRange.rangeable({:__block__, meta, [literal]})}
       end

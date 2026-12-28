@@ -31,6 +31,19 @@ defmodule Mutare.ManifestTest do
     |> Kernel.+(1)
   end
 
+  # The metamutant repeats the user's own spellings, which the parser may deprecate. A warning
+  # about generated code tells nobody anything, and printing it writes to the VM-wide stderr
+  # device, which crashes the parse where another process is replacing it.
+  test "from_source/2 says nothing of a deprecated spelling in the source" do
+    source = "defmodule N do\n  def f, do: 'abc'\nend\n"
+
+    assert {_ast, [_deprecation]} =
+             Code.with_diagnostics(fn -> Code.string_to_quoted!(source) end)
+
+    assert {%Manifest{}, []} =
+             Code.with_diagnostics(fn -> Manifest.from_source(source, :mutare_active) end)
+  end
+
   describe "ids_at_line/2 — mapping a compile error to its mutant" do
     test "an in-place poison maps to the mutant at that line" do
       src = "defmodule P do\n  def f(a, b), do: a + b\nend\n"

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Mutare no longer prints Elixir's deprecation warnings about the code it generates (a
+  `'charlist'` in your source, reported at a `nofile` line) when it reads that code back:
+  under `--verify-invariants`, in `Mutare.Test`, and while recovering from a mutant that
+  does not compile.
+
 ## [0.6.4] - 2026-12-28
 
 ### Changed
