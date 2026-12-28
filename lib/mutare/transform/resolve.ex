@@ -871,58 +871,71 @@ defmodule Mutare.Transform.Resolve do
     end
   end
 
-  # `Imports.stamp` resolves a whole `import Mod` by **reflection** (`Code.ensure_loaded?` +
-  # `function_exported?`), so a DSL module defined **only in the target project** — which the
-  # Mutare process can't load — leaves a bare macro call's `meta[:mutare_import]` unstamped, and
-  # `bare_module_key/4` then returns `nil`. But the user's `:call_routes` entry *asserts* the module
-  # provides that macro, and the compile-unambiguity rule means a bare call under a whole import
-  # of that module is unambiguously its macro. So when reflection can't resolve the call, consult
-  # the registry directly: among the **whole**-imported modules in scope, find one that registers
-  # `fun/arity` as a known macro. This is the positive fix for a registered `:raw`/`:pattern` DSL
-  # macro whose module Mutare can't see — without it the unstamped block is classified *unknown*
-  # and mutated as an ordinary runtime body, which can poison the very DSL the registration meant
-  # to exclude (and `Runner.Compile.Recovery`'s second-strike escalation can then drop every sibling mutant in the block).
-  # Limited to whole imports: a selective `import Mod, only: [m: 1]` already resolves without
-  # reflection (the `{:only, set}` is read straight from the source), so it never reaches here.
+  # `Imports.stamp` resolves a whole `import Mod` by **reflection**, so a module the Mutare
+  # process can't load (a DSL defined only in the target project, a dependency absent from this
+  # VM) leaves its bare calls unstamped, and `bare_module_key/4` would answer `nil`: a registered
+  # `:raw`/`:pattern` macro is then mutated as an ordinary runtime body, poisoning the very DSL
+  # its route meant to exclude. But a route on that module asserts the module provides the call,
+  # and the compile-unambiguity rule makes a bare call under a whole import of it the module's
+  # own. So the registry stands in for reflection — where reflection has no answer, and the
+  # source does not give one itself (`asserted_import/4`).
   #
-  # `env.inputs.imports` is a **map**, so its iteration order is undefined; sort the candidates before
-  # picking, so the chosen module is **deterministic** across runs (the stamped identity feeds
-  # `meta[:mutare_route_call]`, and a `:hosted`/`:routing` mutator may key on it — a run-to-run
-  # flip would be a non-reproducible result, and the **mutant-id stability** Mutare relies on for
-  # poison recovery assumes a stable analysis). More than one match is itself degenerate: a bare
-  # call under two whole imports that *both* genuinely export `fun/arity` is an ambiguous call that
-  # would not compile, so a compiling program has at most one real provider — a second match means
-  # the (syntactic, un-reflected) registry over-claims a module that doesn't truly export it. Either
-  # way the treatment is the same, so any deterministic pick is sound; sorting by module key is the
-  # stable, explanation-free choice.
+  # Limited to whole imports: a selective `import Mod, only: [m: 1]` is read straight from the
+  # source, so it resolves without reflection and never reaches here.
+  #
+  # NOTES "A registry stands in for reflection only where reflection has no answer".
   defp registered_macro_module(fun, arity, env) do
-    env.inputs.imports
-    |> Enum.sort()
-    |> Enum.find_value(fn {module_key, selector} ->
-      if Imports.whole?(selector) and
-           Routes.lookup(env.inputs.call_routes, module_key, fun, arity),
-         do: module_key
-    end)
+    asserted_import(
+      fun,
+      arity,
+      env,
+      &(Routes.lookup(env.inputs.call_routes, &1, fun, arity) != nil)
+    )
   end
 
-  # The marks-registry twin of `registered_macro_module/3`: a bare call under a whole import of a
-  # module the Mutare process can't reflect on, whose `{module, fun, arity}` some mutator *declared*
-  # an argument mark for (`argument_marks/1`, or an `argument_marks:` config entry naming a target-project
-  # module). The declaration asserts the module provides `fun/arity`, and the compile-unambiguity
-  # rule does the rest, so `descend_marked/5` can
-  # stamp the configured positions on the imported bare form just as on the remote/selective-import
-  # forms. Wrong-declaration risk runs only in the safe direction — a mark can at most *suppress* a
-  # mutant, never mis-resolve a mutation. Same determinism argument as above (sorted fold); limited
-  # to whole imports for the same reason (a selective import already resolves without reflection).
+  # The marks-registry twin: a mutator's `argument_marks/1` declaration, or an `argument_marks:`
+  # entry, names `{module, fun, arity}` and so asserts the module provides it, which lets
+  # `descend_marked/5` stamp the configured positions on the imported bare form as on the remote
+  # and selective-import forms. A wrong declaration errs only towards suppressing a mutant.
   defp marked_import_module(fun, arity, env) do
-    env.inputs.imports
-    |> Enum.sort()
-    |> Enum.find_value(fn {module_key, selector} ->
-      if Imports.whole?(selector) and
-           ArgumentMarks.declares?(env.inputs.marks, module_key, fun, arity),
-         do: module_key
-    end)
+    asserted_import(fun, arity, env, &ArgumentMarks.declares?(env.inputs.marks, &1, fun, arity))
   end
+
+  # The whole import a registry `asserts?` the call for. Two answers come before a registry's:
+  #
+  #   * **The source's** (`local?/3`). A call it shows to be no import's is none, whatever a
+  #     registry says of the name.
+  #   * **Reflection's** (`Imports.unreadable?/1`). A loadable module's exports say which calls
+  #     are its own, and `Imports.stamp` has stamped those; one left unstamped under its whole
+  #     import is not that module's. Only a module that can't be loaded leaves the question
+  #     open. Asked last: the assertion is a map lookup, and failing to load a module is a
+  #     search of the code path.
+  #
+  # `env.inputs.imports` is a map, so the candidates are sorted: the module stamped feeds
+  # `meta[:mutare_route_call]`, which a classifier or a host may key on, and mutant ids must not
+  # move between runs. More than one match is degenerate — two whole imports that both export
+  # the call make it ambiguous, which does not compile — so any stable pick serves.
+  defp asserted_import(fun, arity, env, asserts?) do
+    if local?(fun, arity, env) do
+      nil
+    else
+      env.inputs.imports
+      |> Enum.sort()
+      |> Enum.find_value(fn {module_key, selector} ->
+        if Imports.whole?(selector) and asserts?.(module_key) and
+             Imports.unreadable?(module_key),
+           do: module_key
+      end)
+    end
+  end
+
+  # What the source shows to be no import's. The arrow of a clause is not a call at all, though
+  # the walk meets it as a bare head; were it claimed for a routed module, the route would
+  # bound the walk and leave the clause's body unresolved. And a call to a name the enclosing
+  # module defines at this arity is that definition, since an import providing it too would
+  # make the bare call a compile error.
+  defp local?(:->, _arity, _env), do: true
+  defp local?(fun, arity, env), do: ModulePlan.defines?(env.inputs.definitions, fun, arity)
 
   defp kernel_export?(fun, arity), do: Reflection.defines?(Kernel, fun, arity, :any)
 

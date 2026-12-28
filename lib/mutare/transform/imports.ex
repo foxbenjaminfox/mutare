@@ -317,12 +317,21 @@ defmodule Mutare.Transform.Imports do
 
   @doc """
   Whether a selection imports a module **wholesale** — an unmodified `import Mod` (base `:all`,
-  nothing excepted). `Mutare.Transform.Resolve` reads this to fall back to the known-macro
-  registry for a macro reached through a whole import of a module it can't reflect on.
+  nothing excepted). `Mutare.Transform.Resolve` reads this to fall back to the registries for
+  a call reached through a whole import of a module reflection cannot read (`unreadable?/1`).
   """
   @spec whole?(selector() | term()) :: boolean()
   def whole?({:all, except}), do: MapSet.size(except) == 0
   def whole?(_selector), do: false
+
+  @doc """
+  Whether reflection cannot read a module's exports: the Mutare process cannot load it (a
+  module defined only in the target project, a dependency absent from this VM). A whole import
+  of such a module resolves no bare call here, and `Mutare.Transform.Resolve` asks the
+  registries instead. A loadable module's exports are the answer, so nothing else is asked.
+  """
+  @spec unreadable?(Aliases.module_key()) :: boolean()
+  def unreadable?(module_key), do: not Code.ensure_loaded?(Aliases.to_module(module_key))
 
   defp kernel_function?(fun, arity), do: Reflection.defines?(Kernel, fun, arity, :any)
 

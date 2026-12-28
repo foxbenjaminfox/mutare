@@ -657,6 +657,16 @@ defmodule Mutare.Transform.ModulePlan do
     definitions
   end
 
+  @doc false
+  # Whether the reading shows `name/arity` defined, for `Mutare.Transform.Resolve`: a bare call
+  # to it is that definition, not an import's. Only an exact pair shows it. A name defined at
+  # an arity the source hides, or `:any`, shows nothing about this arity. The reading's bias
+  # carries over: a head it over-reads (a displaced `def`, one in a module-level `quote`) is
+  # taken for a definition here too.
+  @spec defines?(definitions(), atom(), arity()) :: boolean()
+  def defines?({exact, _wildcard}, name, arity), do: MapSet.member?(exact, {name, arity})
+  def defines?(:any, _name, _arity), do: false
+
   @own_definitions [:def, :defp, :defmacro, :defmacrop, :defguard, :defguardp]
   @nested_scopes [:defmodule, :defimpl, :defprotocol]
 

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A call route no longer takes bare calls that are not its module's. Under a whole `import`
+  of a routed module, a bare call that no import resolved was taken for that module's
+  whenever a route matched its name, and a whole-module route matches every name
+  (`{Gettext.Macros, :*, :raw}`, which `mutare_gettext` declares, did this in every module
+  that uses Gettext). A local function's arguments were then left unmutated. The `->` of a
+  `case`, `cond` or `fn` clause was taken for a routed call too, which left the calls in the
+  clause's body unrouted: a `gettext` message id there was mutated and failed to compile.
+  Mutare now asks a route about an unresolved bare call only when the imported module cannot
+  be loaded, and never for `->` or for a name the calling module defines at that arity. A
+  module that can be loaded says which calls are its own. `argument_marks` entries follow
+  the same rule.
+
 ## [0.6.3] - 2026-12-26
 
 ### Added

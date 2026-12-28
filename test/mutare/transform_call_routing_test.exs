@@ -476,6 +476,138 @@ defmodule Mutare.TransformCallRoutingTest do
     end
   end
 
+  describe "a registry stands in for reflection only where reflection has no answer" do
+    # A bare call no import resolves is a registry's to claim only for a module the Mutare
+    # process can't load, and never where the source says the call is no import's. Each fixture
+    # has the two calls a wrong claim shows up in: a local function, whose arguments would stop
+    # mutating, and a call beneath a clause's `->`, which is a bare head too — claimed, nothing
+    # beneath it is resolved, and a routed call there mutates as an ordinary one.
+    @claims_mutators [Mutare.Mutators.StringLiteral, Mutare.Mutators.IntegerLiteral]
+
+    defp claims_source(import_line, routed_call) do
+      """
+      defmodule Claims do
+        #{import_line}
+
+        def run(x), do: helper(x, "local")
+        defp helper(x, s), do: {x, s}
+
+        def clauses(x) do
+          case x do
+            :a -> #{routed_call}
+            _ -> helper(x, "clause")
+          end
+        end
+      end
+      """
+    end
+
+    defp originals(source, opts) do
+      %{sites: sites} =
+        Mutare.Transform.transform_string_with_sites(
+          source,
+          [mutators: @claims_mutators] ++ opts
+        )
+
+      sites |> Enum.map(& &1.original_code) |> Enum.uniq() |> Enum.sort()
+    end
+
+    test "a whole-module route on a loadable module claims only the module's own calls" do
+      assert Code.ensure_loaded?(Bitwise)
+      source = claims_source("import Bitwise", "bor(x, 4)")
+
+      assert originals(source, []) == [~s("clause"), ~s("local"), "4"]
+
+      # `bor/2` is `Bitwise`'s by reflection, beneath the `->` as anywhere. `helper/2` and `->`
+      # are not, and the module is there to say so.
+      assert originals(source, call_routes: [{Bitwise, :*, :raw}]) ==
+               [~s("clause"), ~s("local")]
+    end
+
+    test "a route naming a function a loadable module does not export claims nothing" do
+      # The module would have to define no `helper/2` of its own for the source to leave the
+      # question open; `other/2` is a call nothing in the source accounts for.
+      source = """
+      defmodule Claims do
+        import Bitwise
+
+        def run(x), do: other(x, "unaccounted")
+      end
+      """
+
+      assert originals(source, call_routes: [{Bitwise, :other, 2, :raw}]) == [~s("unaccounted")]
+    end
+
+    test "over an unloadable module, a route claims neither a local function nor `->`" do
+      refute Code.ensure_loaded?(Not.Loadable.Dsl)
+      source = claims_source("import Not.Loadable.Dsl", "where(x, 4)")
+
+      assert originals(source, []) == [~s("clause"), ~s("local"), "4"]
+
+      # `where/2` is claimed for the module, beneath the `->` as anywhere: by the whole-module
+      # route, and by one naming it.
+      for routes <- [
+            [{Not.Loadable.Dsl, :*, :raw}],
+            [{Not.Loadable.Dsl, :where, 2, :raw}],
+            [{Not.Loadable.Dsl, :*, :raw}, {Not.Loadable.Dsl, :where, 2, [:expression, :raw]}]
+          ] do
+        assert originals(source, call_routes: routes) == [~s("clause"), ~s("local")]
+      end
+    end
+
+    test "a route naming a function the enclosing module defines leaves the local call alone" do
+      source = claims_source("import Not.Loadable.Dsl", "where(x, 4)")
+
+      assert originals(source, call_routes: [{Not.Loadable.Dsl, :helper, 2, :raw}]) ==
+               [~s("clause"), ~s("local"), "4"]
+
+      # Per arity: the module defines `helper/2`, so a `helper/3` is still the import's.
+      source = """
+      defmodule Claims do
+        import Not.Loadable.Dsl
+
+        def run(x), do: helper(x, "local") <> helper(x, "imported", 1)
+        defp helper(x, s), do: {x, s}
+      end
+      """
+
+      assert originals(source, call_routes: [{Not.Loadable.Dsl, :helper, :raw}]) ==
+               [~s("local")]
+    end
+
+    test "a mark is not stamped on a call the module or the source accounts for" do
+      marks = fn module -> [{module, :put, 3, [2], :timeout}] end
+
+      source = fn import_line, definition ->
+        """
+        defmodule Marks do
+          #{import_line}
+
+          def run(c), do: put(c, :k, 300)
+          #{definition}
+        end
+        """
+      end
+
+      local = "defp put(c, k, v), do: {c, k, v}"
+
+      # A loadable module that exports no `put/3`, with and without a local one.
+      assert "300" in originals(source.("import Bitwise", local), argument_marks: marks.(Bitwise))
+      assert "300" in originals(source.("import Bitwise", ""), argument_marks: marks.(Bitwise))
+
+      # An unloadable module: the local `put/3` is the call; without one, the mark's.
+      unloadable = "import Not.Loadable.Dsl"
+
+      assert "300" in originals(source.(unloadable, local),
+               argument_marks: marks.(Not.Loadable.Dsl)
+             )
+
+      refute "300" in originals(source.(unloadable, ""),
+               argument_marks: marks.(Not.Loadable.Dsl)
+             )
+    end
+  end
+
   describe "an Erlang/atom-module known macro is routed (direct, piped, aliased)" do
     # An atom-module DSL macro (`:my_dsl.filter(...)`) resolves and routes exactly like an
     # Elixir-module one — the `Mutare.Transform.Resolve` atom-remote walk clause stamps a genuine
